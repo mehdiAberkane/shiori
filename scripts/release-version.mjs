@@ -11,6 +11,17 @@ const CARGO_LOCK = path.join(ROOT, "src-tauri", "Cargo.lock");
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
+function readOptionalUtf8(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      return null;
+    }
+    throw err;
+  }
+}
+
 function readVersions() {
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON, "utf8"));
   const tauriConf = JSON.parse(fs.readFileSync(TAURI_CONF, "utf8"));
@@ -68,8 +79,8 @@ function bumpVersions(nextVersion) {
   pkg.version = cleaned;
   fs.writeFileSync(PACKAGE_JSON, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
 
-  if (fs.existsSync(PACKAGE_LOCK)) {
-    const lockRaw = fs.readFileSync(PACKAGE_LOCK, "utf8");
+  const lockRaw = readOptionalUtf8(PACKAGE_LOCK);
+  if (lockRaw !== null) {
     const updatedLock = lockRaw.replace(
       /("name": "shiori",\s*"version": )"[^"]+"/g,
       `$1"${cleaned}"`,
@@ -88,8 +99,8 @@ function bumpVersions(nextVersion) {
   );
   fs.writeFileSync(CARGO_TOML, updatedCargo, "utf8");
 
-  if (fs.existsSync(CARGO_LOCK)) {
-    const cargoLockRaw = fs.readFileSync(CARGO_LOCK, "utf8");
+  const cargoLockRaw = readOptionalUtf8(CARGO_LOCK);
+  if (cargoLockRaw !== null) {
     const updatedCargoLock = cargoLockRaw.replace(
       /(name = "shiori"\r?\nversion = )"[^"]+"/,
       `$1"${cleaned}"`,
