@@ -1,0 +1,31 @@
+# Secrets & local environment files
+.env
+.env.*
+!.env.example
+
+# Local databases, caches & personal exports
+*.sqlite
+*.sqlite3
+*.db
+shiori-export*.json
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/WixTools/
+*.pdb
+
+# Editors & OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
