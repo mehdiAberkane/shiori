@@ -8,11 +8,13 @@
 *.sqlite3
 *.db
 shiori-export*.json
+*-sbom.cdx.json
 
 # Node / Frontend
 node_modules/
 dist/
 dist-ssr/
+coverage/
 *.local
 *.tsbuildinfo
 

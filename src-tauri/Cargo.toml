@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Fast Windows manga, comic, image folder and animated GIF reader"
 authors = ["mehdiAberkane"]
 edition = "2024"
+publish = false
 
 [lib]
 name = "shiori_lib"
