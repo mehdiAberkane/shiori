@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
+};
+use crate::metadata_store::{
+    ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
 use crate::models::{
     FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, SUPPORTED_IMAGE_EXTENSIONS,
@@ -214,6 +217,7 @@ pub struct CatalogService {
     max_thumb_cache_bytes: u64,
     thumb_queue: ThumbnailQueue,
     view_cache: ViewVariantCache,
+    metadata_store: Option<Arc<MetadataStore>>,
     picker: Box<dyn FolderPicker>,
     state: Arc<RwLock<CatalogData>>,
 }
@@ -253,9 +257,18 @@ impl CatalogService {
             max_thumb_cache_bytes: DEFAULT_MAX_THUMB_CACHE_BYTES,
             thumb_queue: ThumbnailQueue::new(),
             view_cache: ViewVariantCache::default(),
+            metadata_store: None,
             picker,
             state: Arc::new(RwLock::new(initial_state)),
         })
+    }
+
+    /// Attaches a unified [`MetadataStore`] so scanned folders automatically reconcile
+    /// persisted metadata (progress, favorites, tags, ratings) across renames and moves.
+    #[must_use]
+    pub fn with_metadata_store(mut self, store: Arc<MetadataStore>) -> Self {
+        self.metadata_store = Some(store);
+        self
     }
 
     /// Configures the maximum disk budget (in bytes) for the sharded thumbnail cache.
@@ -836,10 +849,36 @@ impl CatalogService {
             None
         };
 
-        let (library_summary, folder_entries, cover_targets) = {
+        let (library_summary, folder_entries, cover_targets, fingerprints, all_active_ids) = {
             let mut guard = self.state.write().expect("catalog state poisoned");
-            apply_scanned_dirs_to_state(stored, scanned_dirs, true, &mut guard)
+            let fps: Vec<ScannedFolderFingerprint> = scanned_dirs
+                .iter()
+                .map(|dir| {
+                    let parts: Vec<ImageFingerprintPart<'_>> = dir
+                        .images
+                        .iter()
+                        .take(8)
+                        .map(|img| ImageFingerprintPart {
+                            name: &img.name,
+                            size_bytes: img.size_bytes,
+                            modified_ms: img.modified_ms,
+                        })
+                        .collect();
+                    ScannedFolderFingerprint {
+                        folder_id: dir.folder_id.clone(),
+                        fingerprint: compute_folder_fingerprint(&parts),
+                    }
+                })
+                .collect();
+            let (summary, entries, covers) =
+                apply_scanned_dirs_to_state(stored, scanned_dirs, true, &mut guard);
+            let active_ids: HashSet<String> = guard.folder_disk_meta.keys().cloned().collect();
+            (summary, entries, covers, fps, active_ids)
         };
+
+        if let Some(ref store) = self.metadata_store {
+            let _ = store.reconcile_folders(&fingerprints, &all_active_ids);
+        }
 
         if let Some(ref index) = persisted_index {
             let _ = save_library_index_atomic(&self.data_dir, index);
@@ -1873,5 +1912,70 @@ mod tests {
         // Removing the library purges its entire thumbnail cache subdirectory
         service.remove_library(&added.library.id).expect("remove");
         assert!(!lib_cache.exists());
+    }
+
+    #[test]
+    fn preserves_folder_metadata_when_folder_is_renamed_and_rescanned() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let manga_root = workspace.path().join("RenameTest");
+        let ch_old = manga_root.join("Chapitre 1");
+        fs::create_dir_all(&ch_old).expect("ch_old");
+        write_tiny_png(&ch_old.join("01.png"));
+        write_tiny_png(&ch_old.join("02.png"));
+
+        let metadata = Arc::new(
+            MetadataStore::with_coalesce_interval(&data_dir, std::time::Duration::ZERO)
+                .expect("metadata store"),
+        );
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![Some(manga_root.clone())])),
+        )
+        .expect("init")
+        .with_metadata_store(Arc::clone(&metadata));
+
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let old_folder = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Chapitre 1")
+            .expect("old folder");
+
+        metadata
+            .update_progress(&old_folder.id, 1, 2)
+            .expect("progress");
+        metadata
+            .set_favorite(&old_folder.id, true)
+            .expect("favorite");
+        // Rescan once so fingerprint is bound to old_folder.id
+        service
+            .rescan_library(&added.library.id)
+            .expect("bind fingerprint");
+
+        // Rename folder on disk (simulating Windows Explorer rename) and rescan
+        let ch_new = manga_root.join("Tome 1 - Edition Collector");
+        fs::rename(&ch_old, &ch_new).expect("rename dir");
+        let rescanned = service
+            .rescan_library(&added.library.id)
+            .expect("rescan after rename");
+        let new_folder = rescanned
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Tome 1 - Edition Collector")
+            .expect("new folder");
+        assert_ne!(old_folder.id, new_folder.id);
+
+        let recovered = metadata
+            .get_folder_metadata(&new_folder.id)
+            .expect("metadata reconciled to renamed folder");
+        assert!(recovered.favorite);
+        assert_eq!(
+            recovered.progress.as_ref().map(|p| p.last_page_index),
+            Some(1)
+        );
     }
 }

@@ -1,6 +1,7 @@
 import type {
   AppInfo,
   FolderEntry,
+  FolderMetadata,
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
@@ -560,6 +561,78 @@ export function mockSetFolderReadStatus(
   };
   mockProgressByFolder[folderId] = entry;
   return { ...entry };
+}
+
+const mockMetadataByFolder: Record<string, FolderMetadata> = {};
+const mockPreferences: Record<string, unknown> = {};
+
+function ensureMockMetadata(folderId: string): FolderMetadata {
+  const existing = mockMetadataByFolder[folderId];
+  if (existing) {
+    return existing;
+  }
+  const created: FolderMetadata = {
+    folderId,
+    favorite: false,
+    tags: [],
+    updatedAtMs: Date.now(),
+  };
+  mockMetadataByFolder[folderId] = created;
+  return created;
+}
+
+export function mockListFolderMetadata(): Record<string, FolderMetadata> {
+  const out: Record<string, FolderMetadata> = {};
+  for (const [id, meta] of Object.entries(mockMetadataByFolder)) {
+    out[id] = {
+      ...meta,
+      tags: [...meta.tags],
+      progress: mockProgressByFolder[id]
+        ? { ...mockProgressByFolder[id] }
+        : meta.progress,
+    };
+  }
+  return out;
+}
+
+export function mockSetFolderFavorite(
+  folderId: string,
+  favorite: boolean,
+): FolderMetadata {
+  const meta = ensureMockMetadata(folderId);
+  meta.favorite = favorite;
+  meta.updatedAtMs = Date.now();
+  return { ...meta, tags: [...meta.tags] };
+}
+
+export function mockSetFolderTags(
+  folderId: string,
+  tags: string[],
+): FolderMetadata {
+  const meta = ensureMockMetadata(folderId);
+  meta.tags = Array.from(
+    new Set(tags.map((t) => t.trim()).filter((t) => t.length > 0)),
+  ).sort();
+  meta.updatedAtMs = Date.now();
+  return { ...meta, tags: [...meta.tags] };
+}
+
+export function mockSetFolderRating(
+  folderId: string,
+  rating: number | undefined,
+): FolderMetadata {
+  const meta = ensureMockMetadata(folderId);
+  meta.rating = rating;
+  meta.updatedAtMs = Date.now();
+  return { ...meta, tags: [...meta.tags] };
+}
+
+export function mockListPreferences(): Record<string, unknown> {
+  return { ...mockPreferences };
+}
+
+export function mockSetPreference(key: string, value: unknown): void {
+  mockPreferences[key] = value;
 }
 
 export function mockSvgCoverDataUri(imageId: string): string {

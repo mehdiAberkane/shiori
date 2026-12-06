@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod catalog_index;
 mod command_rules;
+pub mod metadata_store;
 pub mod models;
 pub mod natural_sort;
 pub mod protocol;
@@ -13,12 +14,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use catalog::{CatalogService, NativeFolderPicker};
+use metadata_store::MetadataStore;
 use models::{
     AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, ReadingProgress,
     SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
 use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
-use reading_progress::ReadingProgressStore;
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -112,29 +113,29 @@ async fn list_folder_images(
 
 #[tauri::command]
 fn list_reading_progress(
-    progress: State<'_, Arc<ReadingProgressStore>>,
+    metadata: State<'_, Arc<MetadataStore>>,
 ) -> HashMap<String, ReadingProgress> {
-    progress.list_all()
+    metadata.list_reading_progress()
 }
 
 #[tauri::command]
 fn update_reading_progress(
-    progress: State<'_, Arc<ReadingProgressStore>>,
+    metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     page_index: usize,
     total_pages: usize,
 ) -> Result<ReadingProgress, String> {
-    progress.update_progress(&folder_id, page_index, total_pages)
+    metadata.update_progress(&folder_id, page_index, total_pages)
 }
 
 #[tauri::command]
 fn set_folder_read_status(
-    progress: State<'_, Arc<ReadingProgressStore>>,
+    metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     total_pages: usize,
     read: bool,
 ) -> Result<Option<ReadingProgress>, String> {
-    progress.set_read_status(&folder_id, total_pages, read)
+    metadata.set_read_status(&folder_id, total_pages, read)
 }
 
 /// Starts the Tauri application runtime.
@@ -153,15 +154,15 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .expect("failed to resolve app local data directory");
-            let progress = Arc::new(
-                ReadingProgressStore::new(&data_dir)
-                    .expect("failed to initialize reading progress store"),
+            let metadata = Arc::new(
+                MetadataStore::new(&data_dir).expect("failed to initialize metadata store"),
             );
             let catalog = Arc::new(
                 CatalogService::new(data_dir, Box::new(NativeFolderPicker))
-                    .expect("failed to initialize Shiori catalog"),
+                    .expect("failed to initialize Shiori catalog")
+                    .with_metadata_store(Arc::clone(&metadata)),
             );
-            app.manage(progress);
+            app.manage(metadata);
             app.manage(Arc::clone(&catalog));
 
             let bg_handle = app.handle().clone();
