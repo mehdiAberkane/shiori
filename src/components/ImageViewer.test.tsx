@@ -196,7 +196,10 @@ describe("ImageViewer", () => {
   });
 
   it("ignores stale out-of-order page decodes when turning pages rapidly", async () => {
-    const urlSpy = vi
+    const viewSpy = vi
+      .spyOn(backend, "getViewImageUrl")
+      .mockImplementation((id) => `http://shiori.localhost/view/${id}`);
+    const rawSpy = vi
       .spyOn(backend, "getImageUrl")
       .mockImplementation((id) => `http://shiori.localhost/image/${id}`);
 
@@ -218,10 +221,15 @@ describe("ImageViewer", () => {
     });
 
     const resolveUrl = (id: string) => {
-      const key = `http://shiori.localhost/image/${id}`;
-      const list = resolvers.get(key) ?? [];
-      for (const fn of list) fn();
-      resolvers.delete(key);
+      for (const prefix of [
+        "http://shiori.localhost/view/",
+        "http://shiori.localhost/image/",
+      ]) {
+        const key = `${prefix}${id}`;
+        const list = resolvers.get(key) ?? [];
+        for (const fn of list) fn();
+        resolvers.delete(key);
+      }
     };
 
     try {
@@ -255,7 +263,8 @@ describe("ImageViewer", () => {
         expect(screen.queryByRole("img", { name: /02\.png/i })).toBeNull();
       });
     } finally {
-      urlSpy.mockRestore();
+      viewSpy.mockRestore();
+      rawSpy.mockRestore();
     }
   });
 });

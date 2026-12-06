@@ -7,6 +7,7 @@ pub mod protocol;
 pub mod reading_progress;
 pub mod thumb_queue;
 pub mod thumbnails;
+pub mod view_cache;
 
 use std::collections::HashMap;
 use std::sync::Arc;

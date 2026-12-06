@@ -42,25 +42,45 @@ const SHIORI_PROTOCOL_ORIGIN = "http://shiori.localhost";
 
 export type ThumbnailSize = "grid" | "compact";
 
+export const VIEW_WIDTH_TIERS = [1280, 1920, 2560, 3840] as const;
+
+export function selectViewWidthTier(requestedWidthPx: number): number {
+  const safe = Math.max(1, Math.round(requestedWidthPx));
+  for (const tier of VIEW_WIDTH_TIERS) {
+    if (safe <= tier) {
+      return tier;
+    }
+  }
+  return VIEW_WIDTH_TIERS[VIEW_WIDTH_TIERS.length - 1];
+}
+
 export interface AssetVersion {
   modifiedMs: number;
   sizeBytes: number;
 }
 
 export function buildShioriAssetUrl(
-  kind: "image" | "thumb",
+  kind: "image" | "thumb" | "view",
   imageId: string,
   size: ThumbnailSize = "grid",
   version?: AssetVersion,
+  viewWidthPx?: number,
 ): string {
   const base =
     kind === "thumb" && size === "compact"
       ? `${SHIORI_PROTOCOL_ORIGIN}/thumb/compact/${encodeURIComponent(imageId)}`
       : `${SHIORI_PROTOCOL_ORIGIN}/${kind}/${encodeURIComponent(imageId)}`;
-  if (!version) {
-    return base;
+
+  const params: string[] = [];
+  if (kind === "view" && typeof viewWidthPx === "number") {
+    params.push(`w=${selectViewWidthTier(viewWidthPx)}`);
   }
-  return `${base}?v=${encodeURIComponent(`${version.modifiedMs}-${version.sizeBytes}`)}`;
+  if (version) {
+    params.push(
+      `v=${encodeURIComponent(`${version.modifiedMs}-${version.sizeBytes}`)}`,
+    );
+  }
+  return params.length > 0 ? `${base}?${params.join("&")}` : base;
 }
 
 export function getThumbnailUrl(
@@ -79,6 +99,17 @@ export function getImageUrl(imageId: string, version?: AssetVersion): string {
     return mockSvgCoverDataUri(imageId);
   }
   return buildShioriAssetUrl("image", imageId, "grid", version);
+}
+
+export function getViewImageUrl(
+  imageId: string,
+  maxWidthPx: number,
+  version?: AssetVersion,
+): string {
+  if (!isTauri()) {
+    return mockSvgCoverDataUri(imageId);
+  }
+  return buildShioriAssetUrl("view", imageId, "grid", version, maxWidthPx);
 }
 
 export async function getAppInfo(): Promise<AppInfo> {

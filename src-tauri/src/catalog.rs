@@ -23,6 +23,7 @@ use crate::thumbnails::{
     DEFAULT_MAX_THUMB_CACHE_BYTES, cleanup_legacy_thumbnails, detect_animated_gif,
     enforce_cache_size_limit, get_or_create_thumbnail, library_cache_dir, purge_library_thumbnails,
 };
+use crate::view_cache::ViewVariantCache;
 
 const LIBRARIES_FILE_NAME: &str = "libraries.json";
 const THUMBNAILS_DIR_NAME: &str = "thumbnails";
@@ -212,8 +213,9 @@ pub struct CatalogService {
     thumbnails_dir: Arc<PathBuf>,
     max_thumb_cache_bytes: u64,
     thumb_queue: ThumbnailQueue,
+    view_cache: ViewVariantCache,
     picker: Box<dyn FolderPicker>,
-    state: RwLock<CatalogData>,
+    state: Arc<RwLock<CatalogData>>,
 }
 
 impl CatalogService {
@@ -250,8 +252,9 @@ impl CatalogService {
             thumbnails_dir: Arc::new(thumbnails_dir),
             max_thumb_cache_bytes: DEFAULT_MAX_THUMB_CACHE_BYTES,
             thumb_queue: ThumbnailQueue::new(),
+            view_cache: ViewVariantCache::default(),
             picker,
-            state: RwLock::new(initial_state),
+            state: Arc::new(RwLock::new(initial_state)),
         })
     }
 
@@ -270,6 +273,11 @@ impl CatalogService {
     #[must_use]
     pub fn thumb_queue(&self) -> &ThumbnailQueue {
         &self.thumb_queue
+    }
+
+    #[must_use]
+    pub fn view_cache(&self) -> &ViewVariantCache {
+        &self.view_cache
     }
 
     #[must_use]
@@ -842,10 +850,21 @@ impl CatalogService {
         if warm_thumbnails && !cover_targets.is_empty() {
             let thumbs_root = Arc::clone(&self.thumbnails_dir);
             let max_bytes = self.max_thumb_cache_bytes;
+            let state_ref = Arc::clone(&self.state);
+            let lib_id = stored.id.clone();
             let _ = std::thread::Builder::new()
                 .name("shiori-cover-warmup".to_string())
                 .spawn(move || {
+                    let is_still_registered = || {
+                        state_ref
+                            .read()
+                            .ok()
+                            .is_some_and(|g| g.libraries.iter().any(|l| l.id == lib_id))
+                    };
                     cover_targets.par_iter().for_each(|rec| {
+                        if !is_still_registered() {
+                            return;
+                        }
                         let lib_cache = library_cache_dir(&thumbs_root, &rec.library_id);
                         let _ = get_or_create_thumbnail(
                             &lib_cache,
@@ -856,7 +875,11 @@ impl CatalogService {
                             rec.modified_ms,
                         );
                     });
-                    let _ = enforce_cache_size_limit(&thumbs_root, max_bytes);
+                    if is_still_registered() {
+                        let _ = enforce_cache_size_limit(&thumbs_root, max_bytes);
+                    } else {
+                        let _ = purge_library_thumbnails(&thumbs_root, &lib_id);
+                    }
                 });
         }
 

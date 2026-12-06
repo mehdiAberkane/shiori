@@ -5,9 +5,10 @@ use std::path::Path;
 use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
-    MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, get_or_create_thumbnail_sized,
-    library_cache_dir, try_read_cached_thumbnail,
+    MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
+    get_or_create_thumbnail_sized, library_cache_dir, try_read_cached_thumbnail,
 };
+use crate::view_cache::select_view_width_tier;
 
 pub const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable";
 pub const CACHE_CONTROL_REVALIDATE: &str = "private, max-age=3600, must-revalidate";
@@ -128,6 +129,123 @@ pub fn handle_protocol_request_with_headers(
                 etag,
                 req.range,
             )
+        }
+        "view" => {
+            let record = match catalog.resolve_verified_image(image_id) {
+                Ok(rec) => rec,
+                Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+                Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
+            };
+
+            if record.size_bytes > MAX_SOURCE_IMAGE_BYTES {
+                return plain_error(413, b"image exceeds size limit");
+            }
+
+            let requested_width = query.and_then(extract_width_param).unwrap_or(1920);
+            let tier_width = select_view_width_tier(requested_width);
+            let cache_control =
+                cache_control_for_version(query_version, record.modified_ms, record.size_bytes);
+
+            // Animated GIFs and AVIFs always serve the original directly
+            if record.extension == "gif" || record.extension == "avif" {
+                let etag = format!(
+                    "\"img-{}-{}-{}\"",
+                    record.image_id, record.modified_ms, record.size_bytes
+                );
+                if req
+                    .if_none_match
+                    .is_some_and(|inm| if_none_match_matches(inm, &etag))
+                {
+                    return not_modified(cache_control, etag);
+                }
+                return serve_image_file(
+                    &record.absolute_path,
+                    mime_for_extension(record.extension),
+                    cache_control,
+                    etag,
+                    req.range,
+                );
+            }
+
+            let cache_key = format!(
+                "view_{tier_width}_{}_{}_{}",
+                record.image_id, record.size_bytes, record.modified_ms
+            );
+            let etag = format!("\"{cache_key}\"");
+
+            if req
+                .if_none_match
+                .is_some_and(|inm| if_none_match_matches(inm, &etag))
+            {
+                return not_modified(cache_control, etag);
+            }
+
+            if let Some((bytes, mime)) = catalog.view_cache().get(&cache_key) {
+                let len = bytes.len();
+                return ProtocolResponse {
+                    status: 200,
+                    content_type: mime,
+                    cache_control,
+                    etag: Some(etag),
+                    accept_ranges: None,
+                    content_range: None,
+                    content_length: len,
+                    body: bytes,
+                };
+            }
+
+            // Fast header check: if original width <= tier_width, serve original directly without re-encoding
+            if let Ok((orig_w, _)) = image::image_dimensions(&record.absolute_path)
+                && orig_w <= tier_width
+            {
+                return serve_image_file(
+                    &record.absolute_path,
+                    mime_for_extension(record.extension),
+                    cache_control,
+                    etag,
+                    req.range,
+                );
+            }
+
+            let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.size_bytes);
+            let cancel = CancellationToken::new();
+
+            match catalog.thumb_queue().run_deduplicated(
+                &cache_key,
+                estimated_bytes,
+                &cancel,
+                || match generate_view_variant_bytes(&record.absolute_path, tier_width)? {
+                    Some((bytes, mime)) => {
+                        catalog
+                            .view_cache()
+                            .insert(cache_key.clone(), bytes.clone(), mime);
+                        Ok((bytes, mime))
+                    }
+                    None => Err("ORIGINAL_SMALL_ENOUGH".to_string()),
+                },
+            ) {
+                Ok((bytes, mime)) => {
+                    let len = bytes.len();
+                    ProtocolResponse {
+                        status: 200,
+                        content_type: mime,
+                        cache_control,
+                        etag: Some(etag),
+                        accept_ranges: None,
+                        content_range: None,
+                        content_length: len,
+                        body: bytes,
+                    }
+                }
+                Err(ref e) if e == "ORIGINAL_SMALL_ENOUGH" => serve_image_file(
+                    &record.absolute_path,
+                    mime_for_extension(record.extension),
+                    cache_control,
+                    etag,
+                    req.range,
+                ),
+                Err(_) => plain_error(500, b"failed to generate view variant"),
+            }
         }
         "thumb" => {
             // Fast path: resolve purely from in-memory index (no `symlink_metadata` chain walk)
@@ -309,6 +427,17 @@ fn extract_version_param(query: &str) -> Option<&str> {
         let (k, v) = pair.split_once('=')?;
         if k == "v" && !v.is_empty() {
             Some(v)
+        } else {
+            None
+        }
+    })
+}
+
+fn extract_width_param(query: &str) -> Option<u32> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == "w" {
+            v.parse::<u32>().ok()
         } else {
             None
         }
@@ -600,5 +729,74 @@ mod tests {
         let cached_after_delete = handle_protocol_request(&catalog, &versioned_thumb);
         assert_eq!(cached_after_delete.status, 200);
         assert_eq!(cached_after_delete.body, resp_v.body);
+    }
+
+    #[test]
+    fn view_route_downscales_oversized_images_to_tier_and_serves_small_originals_untouched() {
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let lib_dir = dir.path().join("Manga");
+        fs::create_dir_all(&lib_dir).expect("lib dir");
+
+        let small_path = lib_dir.join("01_small.png");
+        let small_img = RgbaImage::from_pixel(800, 1200, Rgba([20, 60, 100, 255]));
+        DynamicImage::ImageRgba8(small_img)
+            .save_with_format(&small_path, ImageFormat::Png)
+            .expect("save small png");
+
+        let large_path = lib_dir.join("02_large.png");
+        let large_img = RgbaImage::from_pixel(2400, 3200, Rgba([180, 40, 60, 255]));
+        DynamicImage::ImageRgba8(large_img)
+            .save_with_format(&large_path, ImageFormat::Png)
+            .expect("save large png");
+
+        let catalog =
+            CatalogService::new(data_dir, Box::new(SinglePicker(Some(lib_dir)))).expect("catalog");
+        let scan = catalog
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+        let images = catalog
+            .list_folder_images(&scan.folders[0].id)
+            .expect("list images");
+        let small_entry = images
+            .iter()
+            .find(|i| i.name == "01_small.png")
+            .expect("small");
+        let large_entry = images
+            .iter()
+            .find(|i| i.name == "02_large.png")
+            .expect("large");
+
+        // Small image (800 px <= 1280 tier) -> served as original PNG untouched
+        let small_resp = handle_protocol_request(
+            &catalog,
+            &format!(
+                "/view/{}?w=1200&v={}-{}",
+                small_entry.id, small_entry.modified_ms, small_entry.size_bytes
+            ),
+        );
+        assert_eq!(small_resp.status, 200);
+        assert_eq!(small_resp.content_type, "image/png");
+        assert_eq!(small_resp.cache_control, CACHE_CONTROL_IMMUTABLE);
+        assert!(small_resp.body.starts_with(b"\x89PNG"));
+
+        // Large image (2400 px > 1280 tier) -> resized to 1280 px JPEG and cached in LRU memory
+        let large_url = format!(
+            "/view/{}?w=1200&v={}-{}",
+            large_entry.id, large_entry.modified_ms, large_entry.size_bytes
+        );
+        let large_resp = handle_protocol_request(&catalog, &large_url);
+        assert_eq!(large_resp.status, 200);
+        assert_eq!(large_resp.content_type, "image/jpeg");
+        assert_eq!(large_resp.cache_control, CACHE_CONTROL_IMMUTABLE);
+        let decoded = image::load_from_memory(&large_resp.body).expect("decode variant");
+        assert_eq!(decoded.width(), 1280);
+        assert!(catalog.view_cache().current_bytes() >= large_resp.body.len());
+
+        // Second request hits LRU memory cache and returns identical bytes
+        let cached_resp = handle_protocol_request(&catalog, &large_url);
+        assert_eq!(cached_resp.status, 200);
+        assert_eq!(cached_resp.body, large_resp.body);
     }
 }

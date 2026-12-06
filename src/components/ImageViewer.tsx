@@ -28,7 +28,7 @@ import {
   orderSpreadForDisplay,
 } from "../lib/readingModes";
 import { type FitMode, resolveViewerKeyAction } from "../lib/viewerKeys";
-import { getImageUrl } from "../services/backend";
+import { getImageUrl, getViewImageUrl } from "../services/backend";
 import { setWindowFullscreen } from "../services/window";
 import type { ImageEntry } from "../types/catalog";
 import { WebtoonStrip } from "./WebtoonStrip";
@@ -208,6 +208,28 @@ export function ImageViewer({
     onClose();
   }, [isFullscreen, onClose]);
 
+  // Screen-sized display width in physical pixels (halved in double-page mode).
+  // In `actual` (1:1) mode or for animated GIFs, always serve the original image.
+  const resolveDisplayUrl = useCallback(
+    (entry: ImageEntry): string => {
+      if (fitMode === "actual" || entry.isAnimatedGif) {
+        return getImageUrl(entry.id, entry);
+      }
+      const viewportCssWidth =
+        typeof window !== "undefined" && window.innerWidth > 0
+          ? window.innerWidth
+          : 1920;
+      const dpr =
+        typeof window !== "undefined" && window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      const divisor = readingMode === "double" ? 2 : 1;
+      const targetWidth = Math.round((viewportCssWidth * dpr) / divisor);
+      return getViewImageUrl(entry.id, targetWidth, entry);
+    },
+    [fitMode, readingMode],
+  );
+
   // Decode target page/spread off-screen before committing display; ignore stale out-of-order decodes
   useEffect(() => {
     if (totalPages === 0 || readingMode === "webtoon") {
@@ -227,7 +249,7 @@ export function ImageViewer({
     const seq = ++decodeSeqRef.current;
 
     const allAlreadyDecoded = targetEntries.every((entry) =>
-      cache.isDecoded(getImageUrl(entry.id, entry)),
+      cache.isDecoded(resolveDisplayUrl(entry)),
     );
     if (allAlreadyDecoded) {
       setRenderedPageIndex(pageIndex);
@@ -237,7 +259,7 @@ export function ImageViewer({
     void Promise.all(
       targetEntries.map((entry) =>
         cache.ensureDecoded(
-          getImageUrl(entry.id, entry),
+          resolveDisplayUrl(entry),
           estimateDecodedImageBytes(entry.width, entry.height, entry.sizeBytes),
           entry.isAnimatedGif,
         ),
@@ -247,7 +269,7 @@ export function ImageViewer({
         setRenderedPageIndex(pageIndex);
       }
     });
-  }, [cache, currentSpread, images, pageIndex, readingMode, totalPages]);
+  }, [cache, currentSpread, images, pageIndex, readingMode, resolveDisplayUrl, totalPages]);
 
   // Sync memory-bounded prefetch window (+1, +2, -1, +3, +4, -2), cancelling stale pages and skipping animated GIFs
   useEffect(() => {
@@ -265,7 +287,7 @@ export function ImageViewer({
       const entry = images[idx];
       if (!entry) continue;
       candidates.push({
-        url: getImageUrl(entry.id, entry),
+        url: resolveDisplayUrl(entry),
         estimatedBytes: estimateDecodedImageBytes(
           entry.width,
           entry.height,
@@ -276,7 +298,7 @@ export function ImageViewer({
     }
 
     cache.syncWindow(candidates);
-  }, [cache, currentSpread, images, pageIndex, readingMode, totalPages]);
+  }, [cache, currentSpread, images, pageIndex, readingMode, resolveDisplayUrl, totalPages]);
 
   useEffect(() => {
     const owned = ownedCacheRef.current;
@@ -607,7 +629,7 @@ export function ImageViewer({
                 return (
                   <img
                     key={img.id}
-                    src={getImageUrl(img.id, img)}
+                    src={resolveDisplayUrl(img)}
                     alt={`${folderName} — ${img.name}`}
                     decoding="async"
                     draggable={false}
@@ -624,7 +646,7 @@ export function ImageViewer({
             renderedImage && (
               <img
                 key={renderedImage.id}
-                src={getImageUrl(renderedImage.id, renderedImage)}
+                src={resolveDisplayUrl(renderedImage)}
                 alt={`${folderName} — ${renderedImage.name}`}
                 decoding="async"
                 draggable={false}
