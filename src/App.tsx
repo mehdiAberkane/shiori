@@ -12,6 +12,7 @@ import {
   Circle,
   FolderOpen,
   RefreshCw,
+  X,
 } from "lucide-react";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
 import { ImageViewer } from "./components/ImageViewer";
@@ -58,6 +59,8 @@ import {
   subscribeScanEvents,
   updateReadingProgress,
 } from "./services/backend";
+
+export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
 
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -116,6 +119,16 @@ export function App() {
   }, []);
 
   useEffect(() => () => flushPendingProgress(), [flushPendingProgress]);
+
+  useEffect(() => {
+    if (!statusBanner) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setStatusBanner(null);
+    }, STATUS_BANNER_AUTO_HIDE_MS);
+    return () => clearTimeout(timer);
+  }, [statusBanner]);
 
   useEffect(() => {
     selectedLibraryIdRef.current = selectedLibraryId;
@@ -788,11 +801,31 @@ export function App() {
         {(statusBanner || errorMessage || scanProgress) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/80 px-6 py-2.5 text-xs">
             {errorMessage ? (
-              <p role="alert" className="text-rose-400">
-                {errorMessage}
-              </p>
+              <div className="flex items-center gap-2">
+                <p role="alert" className="text-rose-400">
+                  {errorMessage}
+                </p>
+                <button
+                  type="button"
+                  aria-label="Fermer le message"
+                  onClick={() => setErrorMessage(null)}
+                  className="rounded p-0.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             ) : statusBanner ? (
-              <p className="text-emerald-400">{statusBanner}</p>
+              <div className="flex items-center gap-2">
+                <p className="text-emerald-400">{statusBanner}</p>
+                <button
+                  type="button"
+                  aria-label="Fermer le message"
+                  onClick={() => setStatusBanner(null)}
+                  className="rounded p-0.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             ) : (
               <span />
             )}

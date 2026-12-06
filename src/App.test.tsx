@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   emitMockScanDone,
@@ -7,7 +7,7 @@ import {
 } from "./dev/mockBackend";
 import * as backend from "./services/backend";
 import type { ImageEntry } from "./types/catalog";
-import { App } from "./App";
+import { App, STATUS_BANNER_AUTO_HIDE_MS } from "./App";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -377,5 +377,34 @@ describe("App folder navigation history", () => {
     fireEvent.click(markUnreadBtn);
     expect(await screen.findByRole("button", { name: /Marquer comme lu/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Lire le chapitre/i })).toBeTruthy();
+  });
+
+  it("auto-hides status banner after delay and allows immediate manual dismissal (SHI-37)", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Trigger status banner by removing library -> can be dismissed immediately via close button
+    fireEvent.click(
+      screen.getByRole("button", { name: /Retirer Collection Manga/i }),
+    );
+    expect(await screen.findByText("Bibliothèque retirée de Shiori.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Fermer le message" }));
+    expect(screen.queryByText("Bibliothèque retirée de Shiori.")).toBeNull();
+
+    // Trigger status banner again with fake timers -> auto-hides after STATUS_BANNER_AUTO_HIDE_MS
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: /Ajouter un dossier racine/i }),
+      );
+      expect(await screen.findByText(/indexée en/i)).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STATUS_BANNER_AUTO_HIDE_MS + 100);
+      });
+      expect(screen.queryByText(/indexée en/i)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
