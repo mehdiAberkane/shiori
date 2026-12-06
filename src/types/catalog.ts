@@ -43,3 +43,20 @@ export interface LibraryScanSummary {
   scanDurationMs: number;
   thumbnailsWarmed: number;
 }
+
+export interface ScanProgressEvent {
+  libraryId: string;
+  libraryName: string;
+  scannedDirs: number;
+  totalDirs: number;
+}
+
+export interface ScanDoneEvent {
+  libraryId: string;
+  libraryName: string;
+  available: boolean;
+  folderCount: number;
+  imageCount: number;
+  scanDurationMs: number;
+  changed: boolean;
+}

@@ -40,6 +40,7 @@ import {
   type FolderEntry,
   type ImageEntry,
   type LibrarySummary,
+  type ScanProgressEvent,
   addLibrary,
   getAppInfo,
   listFolderImages,
@@ -47,6 +48,7 @@ import {
   listLibraryFolders,
   removeLibrary,
   rescanLibrary,
+  subscribeScanEvents,
 } from "./services/backend";
 
 export function App() {
@@ -65,6 +67,7 @@ export function App() {
   const [sortMode, setSortMode] = useState<FolderSortMode>("natural");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -72,6 +75,21 @@ export function App() {
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
   const folderRequestSeqRef = useRef(0);
   const libraryRequestSeqRef = useRef(0);
+  const selectedLibraryIdRef = useRef<string | null>(selectedLibraryId);
+  const currentFolderIdRef = useRef<string | null>(currentFolderId);
+  const foldersCountRef = useRef<number>(folders.length);
+
+  useEffect(() => {
+    selectedLibraryIdRef.current = selectedLibraryId;
+  }, [selectedLibraryId]);
+
+  useEffect(() => {
+    currentFolderIdRef.current = currentFolderId;
+  }, [currentFolderId]);
+
+  useEffect(() => {
+    foldersCountRef.current = folders.length;
+  }, [folders.length]);
 
   const commitFolderHistory = useCallback((next: FolderHistoryState) => {
     folderHistoryRef.current = next;
@@ -253,6 +271,82 @@ export function App() {
       active = false;
     };
   }, [loadLibraryDetails]);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    void subscribeScanEvents({
+      onProgress: (event) => {
+        if (active) {
+          setScanProgress(event);
+        }
+      },
+      onDone: (event) => {
+        if (!active) return;
+        setScanProgress((prev) =>
+          prev?.libraryId === event.libraryId ? null : prev,
+        );
+
+        void listLibraries()
+          .then(async (libs) => {
+            if (!active) return;
+            setLibraries(libs);
+
+            const isSelected = selectedLibraryIdRef.current === event.libraryId;
+            if (!isSelected) {
+              return;
+            }
+            if (!event.changed && foldersCountRef.current > 0) {
+              return;
+            }
+
+            // Softly refresh folders/images without resetting navigation history or closing the viewer
+            const nextFolders = await listLibraryFolders(event.libraryId);
+            if (!active || selectedLibraryIdRef.current !== event.libraryId) {
+              return;
+            }
+            const nextIndex = buildFolderIndex(nextFolders);
+            setFolders(nextFolders);
+
+            const activeFolderId = currentFolderIdRef.current;
+            const resolvedFolder =
+              (activeFolderId ? nextIndex.byId.get(activeFolderId) : null) ??
+              nextIndex.rootFolder ??
+              nextFolders[0] ??
+              null;
+
+            if (!activeFolderId && resolvedFolder) {
+              setCurrentFolderId(resolvedFolder.id);
+              commitFolderHistory(createFolderHistory(resolvedFolder.id));
+              setExpandedIds(new Set([resolvedFolder.id]));
+            }
+
+            if (resolvedFolder && resolvedFolder.imageCount > 0) {
+              const reqSeq = ++folderRequestSeqRef.current;
+              const nextImages = await listFolderImages(resolvedFolder.id);
+              if (active && reqSeq === folderRequestSeqRef.current) {
+                setImages(nextImages);
+              }
+            }
+          })
+          .catch(() => {
+            // Ignore transient background refresh errors
+          });
+      },
+    }).then((unsub) => {
+      if (active) {
+        unsubscribe = unsub;
+      } else {
+        unsub();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [commitFolderHistory]);
 
   useEffect(() => {
     if (viewerPageIndex !== null) {
@@ -585,14 +679,26 @@ export function App() {
       </aside>
 
       <main className="flex flex-1 flex-col overflow-hidden">
-        {(statusBanner || errorMessage) && (
-          <div className="border-b border-zinc-800/80 bg-zinc-900/80 px-6 py-2.5 text-xs">
+        {(statusBanner || errorMessage || scanProgress) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/80 px-6 py-2.5 text-xs">
             {errorMessage ? (
               <p role="alert" className="text-rose-400">
                 {errorMessage}
               </p>
-            ) : (
+            ) : statusBanner ? (
               <p className="text-emerald-400">{statusBanner}</p>
+            ) : (
+              <span />
+            )}
+            {scanProgress && (
+              <p
+                role="status"
+                className="inline-flex items-center gap-1.5 text-zinc-400"
+              >
+                <RefreshCw className="h-3 w-3 animate-spin text-rose-400" aria-hidden="true" />
+                Indexation de « {scanProgress.libraryName} » ({scanProgress.scannedDirs} /{" "}
+                {scanProgress.totalDirs} dossiers)…
+              </p>
             )}
           </div>
         )}

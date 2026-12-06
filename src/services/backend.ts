@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
   mockGetAppInfo,
@@ -8,6 +9,7 @@ import {
   mockRemoveLibrary,
   mockRescanLibrary,
   mockSvgCoverDataUri,
+  subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type {
   AppInfo,
@@ -15,6 +17,8 @@ import type {
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
+  ScanDoneEvent,
+  ScanProgressEvent,
 } from "../types/catalog";
 
 export type {
@@ -23,6 +27,8 @@ export type {
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
+  ScanDoneEvent,
+  ScanProgressEvent,
 };
 
 const SHIORI_PROTOCOL_ORIGIN = "http://shiori.localhost";
@@ -92,4 +98,37 @@ export async function listFolderImages(folderId: string): Promise<ImageEntry[]> 
     return mockListFolderImages(folderId);
   }
   return invoke<ImageEntry[]>("list_folder_images", { folderId });
+}
+
+export async function subscribeScanEvents(handlers: {
+  onProgress?: (event: ScanProgressEvent) => void;
+  onDone?: (event: ScanDoneEvent) => void;
+}): Promise<() => void> {
+  if (!isTauri()) {
+    return subscribeMockScanEvents(handlers);
+  }
+
+  const unlisteners: Array<() => void> = [];
+  if (handlers.onProgress) {
+    const onProgress = handlers.onProgress;
+    unlisteners.push(
+      await listen<ScanProgressEvent>("scan-progress", (event) => {
+        onProgress(event.payload);
+      }),
+    );
+  }
+  if (handlers.onDone) {
+    const onDone = handlers.onDone;
+    unlisteners.push(
+      await listen<ScanDoneEvent>("scan-done", (event) => {
+        onDone(event.payload);
+      }),
+    );
+  }
+
+  return () => {
+    for (const unlisten of unlisteners) {
+      unlisten();
+    }
+  };
 }

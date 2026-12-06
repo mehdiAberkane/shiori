@@ -4,7 +4,35 @@ import type {
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
+  ScanDoneEvent,
+  ScanProgressEvent,
 } from "../types/catalog";
+
+interface ScanEventHandlers {
+  onProgress?: (event: ScanProgressEvent) => void;
+  onDone?: (event: ScanDoneEvent) => void;
+}
+
+const mockScanSubscribers = new Set<ScanEventHandlers>();
+
+export function subscribeMockScanEvents(handlers: ScanEventHandlers): () => void {
+  mockScanSubscribers.add(handlers);
+  return () => {
+    mockScanSubscribers.delete(handlers);
+  };
+}
+
+export function emitMockScanProgress(event: ScanProgressEvent): void {
+  for (const sub of mockScanSubscribers) {
+    sub.onProgress?.(event);
+  }
+}
+
+export function emitMockScanDone(event: ScanDoneEvent): void {
+  for (const sub of mockScanSubscribers) {
+    sub.onDone?.(event);
+  }
+}
 
 interface MockDataset {
   libraries: LibrarySummary[];
@@ -447,6 +475,21 @@ export function mockRescanLibrary(libraryId: string): LibraryScanSummary {
     throw new Error("unknown library identifier");
   }
   const folders = state.foldersByLibrary[libraryId] ?? [];
+  emitMockScanProgress({
+    libraryId: library.id,
+    libraryName: library.name,
+    scannedDirs: folders.length,
+    totalDirs: folders.length,
+  });
+  emitMockScanDone({
+    libraryId: library.id,
+    libraryName: library.name,
+    available: library.available,
+    folderCount: library.folderCount,
+    imageCount: library.imageCount,
+    scanDurationMs: 8,
+    changed: false,
+  });
   return {
     library: { ...library },
     folders: folders.map((f) => ({ ...f })),
