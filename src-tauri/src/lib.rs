@@ -259,7 +259,7 @@ mod tests {
     fn app_info_exposes_expected_metadata_and_formats() {
         let info = build_app_info();
         assert_eq!(info.name, "Shiori");
-        assert_eq!(info.version, "0.1.0");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert!(info.supported_formats.contains(&"png"));
         assert!(info.supported_formats.contains(&"jpg"));
         assert!(info.supported_formats.contains(&"gif"));
