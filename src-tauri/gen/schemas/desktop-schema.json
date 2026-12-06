@@ -123,16 +123,88 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the add_library command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-add-library",
+          "markdownDescription": "Enables the add_library command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_app_info command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-app-info",
           "markdownDescription": "Enables the get_app_info command without any pre-configured scope."
         },
         {
+          "description": "Enables the list_folder_images command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-folder-images",
+          "markdownDescription": "Enables the list_folder_images command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_libraries command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-libraries",
+          "markdownDescription": "Enables the list_libraries command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_library_folders command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-library-folders",
+          "markdownDescription": "Enables the list_library_folders command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_library command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-library",
+          "markdownDescription": "Enables the remove_library command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rescan_library command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-rescan-library",
+          "markdownDescription": "Enables the rescan_library command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the add_library command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-add-library",
+          "markdownDescription": "Denies the add_library command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_app_info command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-app-info",
           "markdownDescription": "Denies the get_app_info command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_folder_images command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-folder-images",
+          "markdownDescription": "Denies the list_folder_images command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_libraries command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-libraries",
+          "markdownDescription": "Denies the list_libraries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_library_folders command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-library-folders",
+          "markdownDescription": "Denies the list_library_folders command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_library command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-library",
+          "markdownDescription": "Denies the remove_library command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rescan_library command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-rescan-library",
+          "markdownDescription": "Denies the rescan_library command without any pre-configured scope."
         },
         {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",

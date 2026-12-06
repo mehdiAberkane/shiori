@@ -5,6 +5,12 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "allow-get-app-info"
+    "allow-get-app-info",
+    "allow-list-libraries",
+    "allow-add-library",
+    "allow-remove-library",
+    "allow-rescan-library",
+    "allow-list-library-folders",
+    "allow-list-folder-images"
   ]
 }

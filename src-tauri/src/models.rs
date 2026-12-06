@@ -1,0 +1,59 @@
+use serde::{Deserialize, Serialize};
+
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "avif", "gif"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub supported_formats: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySummary {
+    pub id: String,
+    pub name: String,
+    pub root_display: String,
+    pub available: bool,
+    pub folder_count: usize,
+    pub image_count: usize,
+    pub added_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntry {
+    pub id: String,
+    pub library_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub relative_path: String,
+    pub image_count: usize,
+    pub subfolder_count: usize,
+    pub total_image_count: usize,
+    pub cover_image_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageEntry {
+    pub id: String,
+    pub folder_id: String,
+    pub library_id: String,
+    pub name: String,
+    pub extension: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub is_animated_gif: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScanSummary {
+    pub library: LibrarySummary,
+    pub folders: Vec<FolderEntry>,
+    pub scan_duration_ms: u64,
+    pub thumbnails_warmed: usize,
+}
