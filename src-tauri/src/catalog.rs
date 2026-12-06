@@ -583,6 +583,54 @@ impl CatalogService {
         }
     }
 
+    /// Resolves image metadata purely from the in-memory index without touching the
+    /// filesystem. Used as a fast path for cached thumbnails (disk cache hits never need
+    /// to walk the source directory chain with `symlink_metadata`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `AccessError::NotFound` if `image_id` is not indexed.
+    pub fn resolve_cached_image_meta(
+        &self,
+        image_id: &str,
+    ) -> Result<VerifiedImageRecord, AccessError> {
+        let compact_id = CompactImageId::from_str_id(image_id);
+        let guard = self.state.read().expect("catalog state poisoned");
+        let locator = guard
+            .images_by_id
+            .get(&compact_id)
+            .ok_or(AccessError::NotFound)?;
+        let folder_id: &str = &locator.folder_id;
+        let img = guard
+            .images_by_folder
+            .get(folder_id)
+            .and_then(|imgs| imgs.get(locator.index))
+            .ok_or(AccessError::NotFound)?;
+        let meta = guard
+            .folder_disk_meta
+            .get(folder_id)
+            .ok_or(AccessError::NotFound)?;
+        Ok(VerifiedImageRecord {
+            image_id: image_id.to_string(),
+            extension: img.extension,
+            size_bytes: img.size_bytes,
+            modified_ms: img.modified_ms,
+            library_id: Arc::clone(&meta.library_id),
+            absolute_path: meta.image_absolute_path(&img.name),
+            library_root: Arc::clone(&meta.library_root),
+        })
+    }
+
+    /// Enforces strict filesystem containment under the library root for an already
+    /// resolved record, rejecting symlinks or disappeared files.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AccessError::NotFound` or `AccessError::Forbidden`.
+    pub fn verify_image_record(&self, record: &VerifiedImageRecord) -> Result<(), AccessError> {
+        verify_regular_file_under_root(&record.absolute_path, &record.library_root)
+    }
+
     /// Resolves an image by identifier and enforces strict containment under its
     /// registered library root, rejecting symlinks or disappeared files.
     ///
@@ -593,35 +641,8 @@ impl CatalogService {
         &self,
         image_id: &str,
     ) -> Result<VerifiedImageRecord, AccessError> {
-        let compact_id = CompactImageId::from_str_id(image_id);
-        let record = {
-            let guard = self.state.read().expect("catalog state poisoned");
-            let locator = guard
-                .images_by_id
-                .get(&compact_id)
-                .ok_or(AccessError::NotFound)?;
-            let folder_id: &str = &locator.folder_id;
-            let img = guard
-                .images_by_folder
-                .get(folder_id)
-                .and_then(|imgs| imgs.get(locator.index))
-                .ok_or(AccessError::NotFound)?;
-            let meta = guard
-                .folder_disk_meta
-                .get(folder_id)
-                .ok_or(AccessError::NotFound)?;
-            VerifiedImageRecord {
-                image_id: image_id.to_string(),
-                extension: img.extension,
-                size_bytes: img.size_bytes,
-                modified_ms: img.modified_ms,
-                library_id: Arc::clone(&meta.library_id),
-                absolute_path: meta.image_absolute_path(&img.name),
-                library_root: Arc::clone(&meta.library_root),
-            }
-        };
-
-        verify_regular_file_under_root(&record.absolute_path, &record.library_root)?;
+        let record = self.resolve_cached_image_meta(image_id)?;
+        self.verify_image_record(&record)?;
         Ok(record)
     }
 

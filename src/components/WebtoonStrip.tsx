@@ -128,7 +128,7 @@ export function WebtoonStrip({
             className="flex items-center justify-center bg-zinc-950/60"
           >
             <img
-              src={getImageUrl(image.id)}
+              src={getImageUrl(image.id, image)}
               alt={`${folderName} — page ${index + 1} (${image.name})`}
               decoding="async"
               draggable={false}
