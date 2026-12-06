@@ -57,3 +57,24 @@ pub struct LibraryScanSummary {
     pub scan_duration_ms: u64,
     pub thumbnails_warmed: usize,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub library_id: String,
+    pub library_name: String,
+    pub scanned_dirs: usize,
+    pub total_dirs: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDoneEvent {
+    pub library_id: String,
+    pub library_name: String,
+    pub available: bool,
+    pub folder_count: usize,
+    pub image_count: usize,
+    pub scan_duration_ms: u64,
+    pub changed: bool,
+}

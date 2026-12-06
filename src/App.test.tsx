@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetMockBackend } from "./dev/mockBackend";
+import {
+  emitMockScanDone,
+  emitMockScanProgress,
+  resetMockBackend,
+} from "./dev/mockBackend";
 import * as backend from "./services/backend";
 import type { ImageEntry } from "./types/catalog";
 import { App } from "./App";
@@ -276,5 +280,43 @@ describe("App folder navigation history", () => {
       expect(screen.getByText("chap2-latest-page.webp")).toBeTruthy();
       expect(screen.queryByText("chap1-stale-page.webp")).toBeNull();
     });
+  });
+
+  it("displays background scan-progress and refreshes softly on scan-done without losing navigation", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Navigate into Berserk so we have active navigation state
+    fireEvent.click(screen.getAllByRole("button", { name: /^Berserk\b/i })[0]);
+    const backBtn = screen.getByRole("button", { name: "Précédent" }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
+    });
+
+    // Background scan progress event appears in status bar
+    emitMockScanProgress({
+      libraryId: "lib_demo_mangas",
+      libraryName: "Collection Manga (Démo)",
+      scannedDirs: 12,
+      totalDirs: 40,
+    });
+    expect(
+      await screen.findByText(/Indexation de « Collection Manga \(Démo\) » \(12 \/ 40 dossiers\)/i),
+    ).toBeTruthy();
+
+    // Background scan done clears the indicator while preserving navigation history
+    emitMockScanDone({
+      libraryId: "lib_demo_mangas",
+      libraryName: "Collection Manga (Démo)",
+      available: true,
+      folderCount: 6,
+      imageCount: 8,
+      scanDurationMs: 14,
+      changed: true,
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+    expect(backBtn.disabled).toBe(false);
   });
 });

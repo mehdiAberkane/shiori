@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod catalog_index;
 mod command_rules;
 pub mod models;
 pub mod natural_sort;
@@ -10,11 +11,11 @@ use std::sync::Arc;
 use catalog::{CatalogService, NativeFolderPicker};
 use models::{
     AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary,
-    SUPPORTED_IMAGE_EXTENSIONS,
+    SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
 use protocol::handle_protocol_request;
 use tauri::http::{Response, StatusCode, header};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[must_use]
 pub fn build_app_info() -> AppInfo {
@@ -55,13 +56,34 @@ fn remove_library(
 
 #[tauri::command]
 async fn rescan_library(
+    app: AppHandle,
     catalog: State<'_, Arc<CatalogService>>,
     library_id: String,
 ) -> Result<LibraryScanSummary, String> {
     let service = Arc::clone(&catalog);
-    tauri::async_runtime::spawn_blocking(move || service.rescan_library(&library_id))
-        .await
-        .map_err(|e| format!("library rescan task failed: {e}"))?
+    let progress_app = app.clone();
+    let (summary, changed) = tauri::async_runtime::spawn_blocking(move || {
+        service.rescan_library_with_progress(&library_id, move |progress| {
+            let _ = progress_app.emit("scan-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("library rescan task failed: {e}"))??;
+
+    let _ = app.emit(
+        "scan-done",
+        ScanDoneEvent {
+            library_id: summary.library.id.clone(),
+            library_name: summary.library.name.clone(),
+            available: summary.library.available,
+            folder_count: summary.library.folder_count,
+            image_count: summary.library.image_count,
+            scan_duration_ms: summary.scan_duration_ms,
+            changed,
+        },
+    );
+
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -103,7 +125,20 @@ pub fn run() {
                 CatalogService::new(data_dir, Box::new(NativeFolderPicker))
                     .expect("failed to initialize Shiori catalog"),
             );
-            app.manage(catalog);
+            app.manage(Arc::clone(&catalog));
+
+            let bg_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                catalog.scan_all_libraries_in_background(
+                    |progress| {
+                        let _ = bg_handle.emit("scan-progress", progress);
+                    },
+                    |done| {
+                        let _ = bg_handle.emit("scan-done", done);
+                    },
+                );
+            });
+
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("shiori", |ctx, request, responder| {
