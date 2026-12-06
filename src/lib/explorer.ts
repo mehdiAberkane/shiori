@@ -8,6 +8,7 @@ export interface FolderIndex {
   byId: Map<string, FolderEntry>;
   childrenByParent: Map<string | null, FolderEntry[]>;
   searchableById: Map<string, string>;
+  naturalRankById: Map<string, number>;
   allNonRoot: FolderEntry[];
 }
 
@@ -76,11 +77,22 @@ export function buildFolderIndex(folders: FolderEntry[]): FolderIndex {
     list.sort((a, b) => compareNatural(a.name, b.name));
   }
 
+  // Precompute natural sort rank once per index so search/filter sorting avoids repeated Intl.Collator calls
+  allNonRoot.sort((a, b) => compareNatural(a.name, b.name));
+  const naturalRankById = new Map<string, number>();
+  if (rootFolder) {
+    naturalRankById.set(rootFolder.id, -1);
+  }
+  for (let i = 0; i < allNonRoot.length; i += 1) {
+    naturalRankById.set(allNonRoot[i].id, i);
+  }
+
   return {
     rootFolder,
     byId,
     childrenByParent,
     searchableById,
+    naturalRankById,
     allNonRoot,
   };
 }
@@ -111,6 +123,7 @@ export function sortFolders(
   folders: readonly FolderEntry[],
   mode: FolderSortMode,
   direction: SortDirection,
+  naturalRankById?: ReadonlyMap<string, number>,
 ): FolderEntry[] {
   const factor = direction === "asc" ? 1 : -1;
   return [...folders].sort((a, b) => {
@@ -122,6 +135,13 @@ export function sortFolders(
     }
     if (diff !== 0) {
       return diff * factor;
+    }
+    if (naturalRankById) {
+      const rankA = naturalRankById.get(a.id);
+      const rankB = naturalRankById.get(b.id);
+      if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
+        return (rankA - rankB) * factor;
+      }
     }
     return compareNatural(a.name, b.name) * factor;
   });
@@ -142,12 +162,17 @@ export function getVisibleFolders(
       const hay = index.searchableById.get(folder.id) ?? "";
       return tokens.every((token) => hay.includes(token));
     });
-    return sortFolders(matches, sortMode, sortDirection);
+    return sortFolders(matches, sortMode, sortDirection, index.naturalRankById);
   }
 
   const targetParentId = currentFolderId ?? index.rootFolder?.id ?? null;
   const directChildren = index.childrenByParent.get(targetParentId) ?? [];
-  return sortFolders(directChildren, sortMode, sortDirection);
+  return sortFolders(
+    directChildren,
+    sortMode,
+    sortDirection,
+    index.naturalRankById,
+  );
 }
 
 export function getAdjacentFolder(

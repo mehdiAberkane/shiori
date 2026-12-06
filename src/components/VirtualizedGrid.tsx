@@ -1,4 +1,10 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { computeVirtualWindow } from "../lib/explorer";
 
 export interface VirtualizedGridProps<T> {
@@ -34,7 +40,8 @@ export function computeGridColumnCount(
 
 /**
  * Dependency-free virtualized responsive grid that only mounts cards intersecting
- * the scroll viewport (plus `overscanRows`).
+ * the scroll viewport (plus `overscanRows`). Listens passively to scroll events and
+ * only triggers a React state update when the first visible row changes.
  */
 export function VirtualizedGrid<T>({
   items,
@@ -49,7 +56,7 @@ export function VirtualizedGrid<T>({
   renderItem,
 }: VirtualizedGridProps<T>) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [firstVisibleRow, setFirstVisibleRow] = useState(0);
   const [viewport, setViewport] = useState({
     width: 0,
     height: defaultViewportHeight,
@@ -60,10 +67,14 @@ export function VirtualizedGrid<T>({
     if (!el) return;
 
     const updateSize = () => {
-      setViewport({
-        width: el.clientWidth,
-        height: el.clientHeight > 0 ? el.clientHeight : defaultViewportHeight,
-      });
+      const nextWidth = el.clientWidth;
+      const nextHeight =
+        el.clientHeight > 0 ? el.clientHeight : defaultViewportHeight;
+      setViewport((prev) =>
+        prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight },
+      );
     };
 
     updateSize();
@@ -76,6 +87,19 @@ export function VirtualizedGrid<T>({
     observer.observe(el);
     return () => observer.disconnect();
   }, [defaultViewportHeight]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+
+    const onScroll = () => {
+      const nextRow = Math.floor(Math.max(0, el.scrollTop) / rowHeight);
+      setFirstVisibleRow((prev) => (prev === nextRow ? prev : nextRow));
+    };
+
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [rowHeight]);
 
   const columns = computeGridColumnCount(
     viewport.width,
@@ -91,10 +115,17 @@ export function VirtualizedGrid<T>({
         columns,
         rowHeight,
         viewportHeight: viewport.height,
-        scrollTop,
+        scrollTop: firstVisibleRow * rowHeight,
         overscanRows,
       }),
-    [items.length, columns, rowHeight, viewport.height, scrollTop, overscanRows],
+    [
+      items.length,
+      columns,
+      rowHeight,
+      viewport.height,
+      firstVisibleRow,
+      overscanRows,
+    ],
   );
 
   const visibleItems = useMemo(
@@ -105,12 +136,7 @@ export function VirtualizedGrid<T>({
   const cardHeight = Math.max(40, rowHeight - gap);
 
   return (
-    <div
-      ref={scrollRef}
-      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-      data-testid={testId}
-      className={className}
-    >
+    <div ref={scrollRef} data-testid={testId} className={className}>
       <div
         className="relative w-full"
         style={{ height: `${windowSlice.totalHeight}px` }}

@@ -1,0 +1,173 @@
+import { type RefObject, memo } from "react";
+import {
+  ArrowDownAZ,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpZA,
+  ChevronRight,
+  Search,
+  X,
+} from "lucide-react";
+import type { FolderSortMode, SortDirection } from "../lib/explorer";
+import type { FolderEntry } from "../types/catalog";
+
+interface ExplorerToolbarProps {
+  canGoBack: boolean;
+  canGoForward: boolean;
+  parentFolder: FolderEntry | null;
+  breadcrumb: FolderEntry[];
+  searchQuery: string;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  sortMode: FolderSortMode;
+  sortDirection: SortDirection;
+  onHistoryBack: () => void;
+  onHistoryForward: () => void;
+  onOpenFolder: (folder: FolderEntry) => void;
+  onSearchChange: (value: string) => void;
+  onClearSearch: () => void;
+  onSortModeChange: (mode: FolderSortMode) => void;
+  onToggleSortDirection: () => void;
+}
+
+export const ExplorerToolbar = memo(function ExplorerToolbar({
+  canGoBack,
+  canGoForward,
+  parentFolder,
+  breadcrumb,
+  searchQuery,
+  searchInputRef,
+  sortMode,
+  sortDirection,
+  onHistoryBack,
+  onHistoryForward,
+  onOpenFolder,
+  onSearchChange,
+  onClearSearch,
+  onSortModeChange,
+  onToggleSortDirection,
+}: ExplorerToolbarProps) {
+  return (
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-900/40 px-6 py-3">
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={!canGoBack}
+            aria-label="Précédent"
+            title="Précédent (Alt+← ou bouton souris)"
+            onClick={onHistoryBack}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-35"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            aria-label="Suivant"
+            title="Suivant (Alt+→ ou bouton souris)"
+            onClick={onHistoryForward}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-35"
+          >
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!parentFolder}
+            aria-label="Dossier parent"
+            title="Dossier parent (Retour arrière)"
+            onClick={() => parentFolder && onOpenFolder(parentFolder)}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-35"
+          >
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <nav aria-label="Fil d'Ariane" className="min-w-0">
+          <ol className="flex flex-wrap items-center gap-1 text-xs">
+            {breadcrumb.map((crumb, idx) => {
+              const isLast = idx === breadcrumb.length - 1;
+              return (
+                <li key={crumb.id} className="flex items-center gap-1">
+                  {idx > 0 && (
+                    <ChevronRight
+                      className="h-3.5 w-3.5 text-zinc-600"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenFolder(crumb)}
+                    className={`max-w-[200px] truncate rounded px-1.5 py-0.5 transition-colors ${
+                      isLast
+                        ? "font-semibold text-white"
+                        : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                    }`}
+                  >
+                    {crumb.name}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+            aria-hidden="true"
+          />
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Rechercher un dossier… (Ctrl+F)"
+            aria-label="Rechercher un dossier"
+            className="w-64 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pr-7 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500/60 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="Effacer la recherche"
+              onClick={onClearSearch}
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <select
+          aria-label="Trier les dossiers"
+          value={sortMode}
+          onChange={(e) => onSortModeChange(e.target.value as FolderSortMode)}
+          className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500/60 focus:outline-none"
+        >
+          <option value="natural">Tri naturel</option>
+          <option value="pages">Nombre de pages</option>
+          <option value="subfolders">Sous-dossiers</option>
+        </select>
+
+        <button
+          type="button"
+          aria-label={
+            sortDirection === "asc"
+              ? "Ordre croissant (inverser)"
+              : "Ordre décroissant (inverser)"
+          }
+          onClick={onToggleSortDirection}
+          className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+        >
+          {sortDirection === "asc" ? (
+            <ArrowDownAZ className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <ArrowUpZA className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+    </header>
+  );
+});
