@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ImagePrefetchCache, type PrefetchableImage } from "../lib/prefetch";
+import * as backend from "../services/backend";
 import type { ImageEntry } from "../types/catalog";
 import { ImageViewer } from "./ImageViewer";
 
@@ -191,5 +193,69 @@ describe("ImageViewer", () => {
     const mountedImages = within(strip).getAllByRole("img");
     expect(mountedImages.length).toBeGreaterThan(0);
     expect(mountedImages.length).toBeLessThan(15);
+  });
+
+  it("ignores stale out-of-order page decodes when turning pages rapidly", async () => {
+    const urlSpy = vi
+      .spyOn(backend, "getImageUrl")
+      .mockImplementation((id) => `http://shiori.localhost/image/${id}`);
+
+    const resolvers = new Map<string, Array<() => void>>();
+
+    const controlledCache = new ImagePrefetchCache(64 * 1024 * 1024, () => {
+      const fake: PrefetchableImage = {
+        src: "",
+        decode() {
+          const key = fake.src;
+          return new Promise<void>((resolve) => {
+            const list = resolvers.get(key) ?? [];
+            list.push(resolve);
+            resolvers.set(key, list);
+          });
+        },
+      };
+      return fake;
+    });
+
+    const resolveUrl = (id: string) => {
+      const key = `http://shiori.localhost/image/${id}`;
+      const list = resolvers.get(key) ?? [];
+      for (const fn of list) fn();
+      resolvers.delete(key);
+    };
+
+    try {
+      render(
+        <ImageViewer
+          folderName="Course PNG"
+          images={sampleImages}
+          initialIndex={0}
+          onClose={vi.fn()}
+          prefetchCache={controlledCache}
+        />,
+      );
+
+      expect(screen.getByRole("img", { name: /01-cover\.webp/i })).toBeTruthy();
+
+      // Rapidly turn to page 2, then page 3 before page 2 finishes decoding
+      fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+      fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+      expect(screen.getByText("3 / 4")).toBeTruthy();
+
+      // Resolve page 3 first -> page 3 is displayed
+      resolveUrl("img_3");
+      await waitFor(() => {
+        expect(screen.getByRole("img", { name: /03\.png/i })).toBeTruthy();
+      });
+
+      // Now resolve the stale page 2 decode -> page 3 MUST remain displayed
+      resolveUrl("img_2");
+      await waitFor(() => {
+        expect(screen.getByRole("img", { name: /03\.png/i })).toBeTruthy();
+        expect(screen.queryByRole("img", { name: /02\.png/i })).toBeNull();
+      });
+    } finally {
+      urlSpy.mockRestore();
+    }
   });
 });

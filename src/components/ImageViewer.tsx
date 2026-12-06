@@ -13,7 +13,13 @@ import {
   Minimize2,
   Square,
 } from "lucide-react";
-import { ImagePrefetchCache, computePrefetchOrder } from "../lib/prefetch";
+import {
+  DEFAULT_PREFETCH_MEMORY_BUDGET_BYTES,
+  ImagePrefetchCache,
+  type PrefetchCandidate,
+  computePrefetchOrder,
+  estimateDecodedImageBytes,
+} from "../lib/prefetch";
 import {
   type ReadingDirection,
   type ReadingMode,
@@ -37,6 +43,7 @@ interface ImageViewerProps {
   nextChapterName?: string | null;
   onPreviousChapter?: () => void;
   onNextChapter?: () => void;
+  prefetchCache?: ImagePrefetchCache;
 }
 
 const FIT_OPTIONS: ReadonlyArray<{ mode: FitMode; label: string; keyHint: string }> = [
@@ -88,9 +95,11 @@ export function ImageViewer({
   nextChapterName,
   onPreviousChapter,
   onNextChapter,
+  prefetchCache,
 }: ImageViewerProps) {
   const safeInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
   const [pageIndex, setPageIndex] = useState(safeInitial);
+  const [renderedPageIndex, setRenderedPageIndex] = useState(safeInitial);
   const [readingMode, setReadingMode] = useState<ReadingMode>("single");
   const [readingDirection, setReadingDirection] = useState<ReadingDirection>("rtl");
   const [isolateCover, setIsolateCover] = useState(true);
@@ -101,10 +110,12 @@ export function ImageViewer({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const jumpSeqRef = useRef(1);
-  const cacheRef = useRef<ImagePrefetchCache | null>(null);
-  if (!cacheRef.current) {
-    cacheRef.current = new ImagePrefetchCache(10);
+  const decodeSeqRef = useRef(0);
+  const ownedCacheRef = useRef<ImagePrefetchCache | null>(null);
+  if (!prefetchCache && !ownedCacheRef.current) {
+    ownedCacheRef.current = new ImagePrefetchCache(DEFAULT_PREFETCH_MEMORY_BUDGET_BYTES);
   }
+  const cache = prefetchCache ?? ownedCacheRef.current!;
 
   const totalPages = images.length;
 
@@ -120,14 +131,22 @@ export function ImageViewer({
 
   const currentSpread = spreads[currentSpreadIndex] ?? null;
 
+  const renderedSpreadIndex = useMemo(
+    () => findSpreadIndexForPage(spreads, renderedPageIndex),
+    [spreads, renderedPageIndex],
+  );
+
+  const renderedSpread = spreads[renderedSpreadIndex] ?? null;
+
   const displayedIndices = useMemo(() => {
-    if (readingMode !== "double" || !currentSpread) {
-      return [pageIndex];
+    if (readingMode !== "double" || !renderedSpread) {
+      return [renderedPageIndex];
     }
-    return orderSpreadForDisplay(currentSpread.indices, readingDirection);
-  }, [currentSpread, pageIndex, readingDirection, readingMode]);
+    return orderSpreadForDisplay(renderedSpread.indices, readingDirection);
+  }, [renderedPageIndex, renderedSpread, readingDirection, readingMode]);
 
   const currentImage = images[pageIndex] ?? null;
+  const renderedImage = images[renderedPageIndex] ?? currentImage;
 
   const goToPage = useCallback(
     (nextIndex: number) => {
@@ -189,19 +208,80 @@ export function ImageViewer({
     onClose();
   }, [isFullscreen, onClose]);
 
-  // Prefetch surrounding pages (+1, +2, -1, +3, +4, -2) into bounded LRU memory cache
+  // Decode target page/spread off-screen before committing display; ignore stale out-of-order decodes
   useEffect(() => {
-    const cache = cacheRef.current;
-    if (!cache || totalPages === 0) return;
-    const indices = computePrefetchOrder(pageIndex, totalPages, 4, 2);
-    const urls = indices.map((idx) => getImageUrl(images[idx].id));
-    cache.warm(urls);
-  }, [images, pageIndex, totalPages]);
+    if (totalPages === 0 || readingMode === "webtoon") {
+      return;
+    }
+
+    const targetIndices =
+      readingMode === "double" && currentSpread ? currentSpread.indices : [pageIndex];
+    const targetEntries = targetIndices
+      .map((idx) => images[idx])
+      .filter((entry): entry is ImageEntry => Boolean(entry));
+
+    if (targetEntries.length === 0) {
+      return;
+    }
+
+    const seq = ++decodeSeqRef.current;
+
+    const allAlreadyDecoded = targetEntries.every((entry) =>
+      cache.isDecoded(getImageUrl(entry.id)),
+    );
+    if (allAlreadyDecoded) {
+      setRenderedPageIndex(pageIndex);
+      return;
+    }
+
+    void Promise.all(
+      targetEntries.map((entry) =>
+        cache.ensureDecoded(
+          getImageUrl(entry.id),
+          estimateDecodedImageBytes(entry.width, entry.height, entry.sizeBytes),
+          entry.isAnimatedGif,
+        ),
+      ),
+    ).then(() => {
+      if (seq === decodeSeqRef.current) {
+        setRenderedPageIndex(pageIndex);
+      }
+    });
+  }, [cache, currentSpread, images, pageIndex, readingMode, totalPages]);
+
+  // Sync memory-bounded prefetch window (+1, +2, -1, +3, +4, -2), cancelling stale pages and skipping animated GIFs
+  useEffect(() => {
+    if (totalPages === 0) return;
+    const neighborIndices = computePrefetchOrder(pageIndex, totalPages, 4, 2);
+    const activeIndices =
+      readingMode === "double" && currentSpread ? currentSpread.indices : [pageIndex];
+    const combined = [...activeIndices, ...neighborIndices];
+
+    const candidates: PrefetchCandidate[] = [];
+    const seen = new Set<number>();
+    for (const idx of combined) {
+      if (seen.has(idx)) continue;
+      seen.add(idx);
+      const entry = images[idx];
+      if (!entry) continue;
+      candidates.push({
+        url: getImageUrl(entry.id),
+        estimatedBytes: estimateDecodedImageBytes(
+          entry.width,
+          entry.height,
+          entry.sizeBytes,
+        ),
+        isAnimatedGif: entry.isAnimatedGif,
+      });
+    }
+
+    cache.syncWindow(candidates);
+  }, [cache, currentSpread, images, pageIndex, readingMode, totalPages]);
 
   useEffect(() => {
-    const cache = cacheRef.current;
+    const owned = ownedCacheRef.current;
     return () => {
-      cache?.clear();
+      owned?.clear();
     };
   }, []);
 
@@ -541,14 +621,16 @@ export function ImageViewer({
               })}
             </div>
           ) : (
-            <img
-              key={currentImage.id}
-              src={getImageUrl(currentImage.id)}
-              alt={`${folderName} — ${currentImage.name}`}
-              decoding="async"
-              draggable={false}
-              className={getImageClassForFit(fitMode)}
-            />
+            renderedImage && (
+              <img
+                key={renderedImage.id}
+                src={getImageUrl(renderedImage.id)}
+                alt={`${folderName} — ${renderedImage.name}`}
+                decoding="async"
+                draggable={false}
+                className={getImageClassForFit(fitMode)}
+              />
+            )
           )}
 
           {canGoPrev && (
