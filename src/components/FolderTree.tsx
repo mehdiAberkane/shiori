@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import type { FolderIndex } from "../lib/explorer";
 import type { FolderEntry } from "../types/catalog";
@@ -23,7 +23,7 @@ interface TreeBranchProps {
   onSelectFolder: (folder: FolderEntry) => void;
 }
 
-function TreeBranch({
+const TreeBranch = memo(function TreeBranch({
   folder,
   depth,
   index,
@@ -121,9 +121,9 @@ function TreeBranch({
       )}
     </li>
   );
-}
+});
 
-export function FolderTree({
+export const FolderTree = memo(function FolderTree({
   index,
   currentFolderId,
   expandedIds,
@@ -152,4 +152,4 @@ export function FolderTree({
       </ul>
     </nav>
   );
-}
+});
