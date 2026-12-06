@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  BookMarked,
   Film,
   FolderOpen,
   FolderPlus,
@@ -182,9 +181,12 @@ export function App() {
       <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50">
         <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
-              <BookMarked className="h-5 w-5" aria-hidden="true" />
-            </div>
+            <img
+              src="/app-icon.png"
+              alt=""
+              aria-hidden="true"
+              className="h-9 w-9 shrink-0 object-contain"
+            />
             <div>
               <h1 className="text-base font-semibold leading-tight text-white">
                 Shiori <span className="text-zinc-500">栞</span>
