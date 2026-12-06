@@ -19,6 +19,7 @@ use crate::models::{
     ScanDoneEvent, ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
+use crate::thumb_queue::ThumbnailQueue;
 use crate::thumbnails::{
     cleanup_legacy_thumbnails, detect_animated_gif_fast, get_or_create_thumbnail,
 };
@@ -92,6 +93,7 @@ struct CatalogData {
 pub struct CatalogService {
     data_dir: PathBuf,
     thumbnails_dir: PathBuf,
+    thumb_queue: ThumbnailQueue,
     picker: Box<dyn FolderPicker>,
     state: RwLock<CatalogData>,
 }
@@ -128,6 +130,7 @@ impl CatalogService {
         Ok(Self {
             data_dir,
             thumbnails_dir,
+            thumb_queue: ThumbnailQueue::new(),
             picker,
             state: RwLock::new(initial_state),
         })
@@ -136,6 +139,11 @@ impl CatalogService {
     #[must_use]
     pub fn thumbnails_dir(&self) -> &Path {
         &self.thumbnails_dir
+    }
+
+    #[must_use]
+    pub fn thumb_queue(&self) -> &ThumbnailQueue {
+        &self.thumb_queue
     }
 
     #[must_use]

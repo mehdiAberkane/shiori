@@ -1,7 +1,11 @@
 use std::fs;
 
 use crate::catalog::{AccessError, CatalogService};
-use crate::thumbnails::{MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, get_or_create_thumbnail_sized};
+use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
+use crate::thumbnails::{
+    MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, get_or_create_thumbnail_sized,
+    try_read_cached_thumbnail,
+};
 
 pub struct ProtocolResponse {
     pub status: u16,
@@ -66,22 +70,55 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
                 Err(_) => plain_error(404, b"failed to read image file"),
             }
         }
-        "thumb" => match get_or_create_thumbnail_sized(
-            catalog.thumbnails_dir(),
-            &record.entry.id,
-            &record.absolute_path,
-            &record.entry.extension,
-            record.entry.size_bytes,
-            record.entry.modified_ms,
-            thumb_size,
-        ) {
-            Ok((bytes, mime)) => ProtocolResponse {
-                status: 200,
-                content_type: mime,
-                body: bytes,
-            },
-            Err(_) => plain_error(500, b"failed to generate thumbnail"),
-        },
+        "thumb" => {
+            // Fast path: disk cache hits bypass the generation queue completely
+            if let Some((bytes, mime)) = try_read_cached_thumbnail(
+                catalog.thumbnails_dir(),
+                &record.entry.id,
+                record.entry.size_bytes,
+                record.entry.modified_ms,
+                thumb_size,
+            ) {
+                return ProtocolResponse {
+                    status: 200,
+                    content_type: mime,
+                    body: bytes,
+                };
+            }
+
+            let cache_key = cache_stem_for(
+                &record.entry.id,
+                record.entry.size_bytes,
+                record.entry.modified_ms,
+                thumb_size,
+            );
+            let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.entry.size_bytes);
+            let cancel = CancellationToken::new();
+
+            match catalog.thumb_queue().run_deduplicated(
+                &cache_key,
+                estimated_bytes,
+                &cancel,
+                || {
+                    get_or_create_thumbnail_sized(
+                        catalog.thumbnails_dir(),
+                        &record.entry.id,
+                        &record.absolute_path,
+                        &record.entry.extension,
+                        record.entry.size_bytes,
+                        record.entry.modified_ms,
+                        thumb_size,
+                    )
+                },
+            ) {
+                Ok((bytes, mime)) => ProtocolResponse {
+                    status: 200,
+                    content_type: mime,
+                    body: bytes,
+                },
+                Err(_) => plain_error(500, b"failed to generate thumbnail"),
+            }
+        }
         _ => plain_error(404, b"unknown protocol endpoint"),
     }
 }

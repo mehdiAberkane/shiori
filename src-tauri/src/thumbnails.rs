@@ -133,6 +133,31 @@ pub fn get_or_create_thumbnail(
     )
 }
 
+/// Fast-path disk cache lookup that bypasses any generation queue or concurrency semaphore.
+#[must_use]
+pub fn try_read_cached_thumbnail(
+    cache_dir: &Path,
+    image_id: &str,
+    size_bytes: u64,
+    modified_ms: u64,
+    size: ThumbnailSize,
+) -> Option<(Vec<u8>, &'static str)> {
+    let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
+    let jpg_cache_path = cache_dir.join(format!("{stem}.jpg"));
+    if let Ok(existing) = fs::read(&jpg_cache_path)
+        && !existing.is_empty()
+    {
+        return Some((existing, "image/jpeg"));
+    }
+    let webp_cache_path = cache_dir.join(format!("{stem}.webp"));
+    if let Ok(existing) = fs::read(&webp_cache_path)
+        && !existing.is_empty()
+    {
+        return Some((existing, "image/webp"));
+    }
+    None
+}
+
 /// Sized variant of [`get_or_create_thumbnail`] supporting both grid (`360px`) and compact (`96px`)
 /// thumbnails.
 ///
@@ -156,20 +181,12 @@ pub fn get_or_create_thumbnail_sized(
         return Err("image file exceeds maximum allowed size".to_string());
     }
 
-    let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
-    let jpg_cache_path = cache_dir.join(format!("{stem}.jpg"));
-    if let Ok(existing) = fs::read(&jpg_cache_path)
-        && !existing.is_empty()
+    if let Some(hit) = try_read_cached_thumbnail(cache_dir, image_id, size_bytes, modified_ms, size)
     {
-        return Ok((existing, "image/jpeg"));
-    }
-    let webp_cache_path = cache_dir.join(format!("{stem}.webp"));
-    if let Ok(existing) = fs::read(&webp_cache_path)
-        && !existing.is_empty()
-    {
-        return Ok((existing, "image/webp"));
+        return Ok(hit);
     }
 
+    let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
     let (bytes, mime, cache_ext) = generate_thumbnail_bytes(source_path, extension, size)?;
     let target = cache_dir.join(format!("{stem}.{cache_ext}"));
     let _ = write_cache_atomic(cache_dir, &target, &bytes);

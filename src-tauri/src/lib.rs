@@ -4,6 +4,7 @@ mod command_rules;
 pub mod models;
 pub mod natural_sort;
 pub mod protocol;
+pub mod thumb_queue;
 pub mod thumbnails;
 
 use std::sync::Arc;
