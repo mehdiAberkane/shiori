@@ -38,6 +38,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 420_000,
       modifiedMs: 1_760_000_000_000,
       isAnimatedGif: false,
+      width: 800,
+      height: 1200,
     },
     {
       id: "img_demo_ch1_2",
@@ -48,6 +50,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 680_000,
       modifiedMs: 1_760_000_000_000,
       isAnimatedGif: false,
+      width: 800,
+      height: 1200,
     },
     {
       id: "img_demo_ch1_10",
@@ -58,6 +62,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 2_150_000,
       modifiedMs: 1_760_000_000_000,
       isAnimatedGif: true,
+      width: 1600,
+      height: 1100,
     },
   ];
 
@@ -71,6 +77,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 510_000,
       modifiedMs: 1_760_000_100_000,
       isAnimatedGif: false,
+      width: 800,
+      height: 1200,
     },
     {
       id: "img_demo_ch2_2",
@@ -81,6 +89,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 530_000,
       modifiedMs: 1_760_000_100_000,
       isAnimatedGif: false,
+      width: 800,
+      height: 1200,
     },
   ];
 
@@ -94,6 +104,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 310_000,
       modifiedMs: 1_760_000_200_000,
       isAnimatedGif: false,
+      width: null,
+      height: null,
     },
   ];
 
@@ -107,6 +119,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 890_000,
       modifiedMs: 1_760_000_300_000,
       isAnimatedGif: false,
+      width: 800,
+      height: 1200,
     },
     {
       id: "img_demo_ber_2",
@@ -117,6 +131,8 @@ function buildInitialMockData(): MockDataset {
       sizeBytes: 910_000,
       modifiedMs: 1_760_000_300_000,
       isAnimatedGif: false,
+      width: 800,
+      height: 1200,
     },
   ];
 
@@ -301,6 +317,8 @@ export function seedLargeMockLibrary(chapterCount: number): string {
         sizeBytes: 300_000,
         modifiedMs: 1_760_000_000_000,
         isAnimatedGif: false,
+        width: 800,
+        height: 1200,
       },
     ];
   }
@@ -363,6 +381,8 @@ export function mockAddLibrary(): LibraryScanSummary | null {
         sizeBytes: 450_000,
         modifiedMs: 1_760_100_000_000,
         isAnimatedGif: isGif,
+        width: 800,
+        height: 1200,
       });
     }
 

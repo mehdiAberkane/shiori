@@ -47,6 +47,8 @@ pub struct ImageEntry {
     pub size_bytes: u64,
     pub modified_ms: u64,
     pub is_animated_gif: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

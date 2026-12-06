@@ -73,11 +73,14 @@ fn list_library_folders(
 }
 
 #[tauri::command]
-fn list_folder_images(
+async fn list_folder_images(
     catalog: State<'_, Arc<CatalogService>>,
     folder_id: String,
 ) -> Result<Vec<ImageEntry>, String> {
-    catalog.list_folder_images(&folder_id)
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.list_folder_images(&folder_id))
+        .await
+        .map_err(|e| format!("folder images task failed: {e}"))?
 }
 
 /// Starts the Tauri application runtime.
