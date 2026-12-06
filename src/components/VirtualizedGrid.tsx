@@ -1,0 +1,133 @@
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { computeVirtualWindow } from "../lib/explorer";
+
+export interface VirtualizedGridProps<T> {
+  items: readonly T[];
+  minCardWidth: number;
+  rowHeight: number;
+  gap: number;
+  defaultColumns?: number;
+  defaultViewportHeight?: number;
+  overscanRows?: number;
+  testId?: string;
+  className?: string;
+  renderItem: (item: T, index: number, cardHeight: number) => ReactNode;
+}
+
+const DEFAULT_VIEWPORT_HEIGHT = 720;
+const DEFAULT_COLUMNS = 4;
+
+export function computeGridColumnCount(
+  containerWidth: number,
+  minCardWidth: number,
+  gap: number,
+  defaultColumns = DEFAULT_COLUMNS,
+): number {
+  if (containerWidth <= 0) {
+    return defaultColumns;
+  }
+  return Math.max(
+    2,
+    Math.floor((containerWidth + gap) / (minCardWidth + gap)),
+  );
+}
+
+/**
+ * Dependency-free virtualized responsive grid that only mounts cards intersecting
+ * the scroll viewport (plus `overscanRows`).
+ */
+export function VirtualizedGrid<T>({
+  items,
+  minCardWidth,
+  rowHeight,
+  gap,
+  defaultColumns = DEFAULT_COLUMNS,
+  defaultViewportHeight = DEFAULT_VIEWPORT_HEIGHT,
+  overscanRows = 2,
+  testId,
+  className = "h-full overflow-y-auto px-6 py-4",
+  renderItem,
+}: VirtualizedGridProps<T>) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState({
+    width: 0,
+    height: defaultViewportHeight,
+  });
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      setViewport({
+        width: el.clientWidth,
+        height: el.clientHeight > 0 ? el.clientHeight : defaultViewportHeight,
+      });
+    };
+
+    updateSize();
+
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [defaultViewportHeight]);
+
+  const columns = computeGridColumnCount(
+    viewport.width,
+    minCardWidth,
+    gap,
+    defaultColumns,
+  );
+
+  const windowSlice = useMemo(
+    () =>
+      computeVirtualWindow({
+        itemCount: items.length,
+        columns,
+        rowHeight,
+        viewportHeight: viewport.height,
+        scrollTop,
+        overscanRows,
+      }),
+    [items.length, columns, rowHeight, viewport.height, scrollTop, overscanRows],
+  );
+
+  const visibleItems = useMemo(
+    () => items.slice(windowSlice.startIndex, windowSlice.endIndex),
+    [items, windowSlice.startIndex, windowSlice.endIndex],
+  );
+
+  const cardHeight = Math.max(40, rowHeight - gap);
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      data-testid={testId}
+      className={className}
+    >
+      <div
+        className="relative w-full"
+        style={{ height: `${windowSlice.totalHeight}px` }}
+      >
+        <div
+          className="absolute inset-x-0 grid"
+          style={{
+            gap: `${gap}px`,
+            transform: `translateY(${windowSlice.offsetY}px)`,
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+          }}
+        >
+          {visibleItems.map((item, offset) =>
+            renderItem(item, windowSlice.startIndex + offset, cardHeight),
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -7,7 +7,6 @@ import {
   ArrowUpZA,
   BookOpen,
   ChevronRight,
-  Film,
   FolderOpen,
   FolderPlus,
   HardDrive,
@@ -19,6 +18,7 @@ import {
 import { FolderTree } from "./components/FolderTree";
 import { ImageViewer } from "./components/ImageViewer";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
+import { VirtualizedImageGrid } from "./components/VirtualizedImageGrid";
 import {
   type FolderSortMode,
   type SortDirection,
@@ -42,7 +42,6 @@ import {
   type LibrarySummary,
   addLibrary,
   getAppInfo,
-  getThumbnailUrl,
   listFolderImages,
   listLibraries,
   listLibraryFolders,
@@ -71,6 +70,8 @@ export function App() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
+  const folderRequestSeqRef = useRef(0);
+  const libraryRequestSeqRef = useRef(0);
 
   const commitFolderHistory = useCallback((next: FolderHistoryState) => {
     folderHistoryRef.current = next;
@@ -125,6 +126,7 @@ export function App() {
       indexOverride = folderIndex,
       options?: { recordHistory?: boolean },
     ) => {
+      const requestSeq = ++folderRequestSeqRef.current;
       setErrorMessage(null);
       setCurrentFolderId(folder.id);
       if (options?.recordHistory !== false) {
@@ -134,6 +136,7 @@ export function App() {
       }
       setViewerPageIndex(null);
       setSearchQuery("");
+      setImages([]);
 
       const trail = getBreadcrumb(indexOverride, folder.id);
       setExpandedIds((prev) => {
@@ -147,12 +150,16 @@ export function App() {
       if (folder.imageCount > 0) {
         try {
           const nextImages = await listFolderImages(folder.id);
+          if (requestSeq !== folderRequestSeqRef.current) {
+            return;
+          }
           setImages(nextImages);
         } catch (err: unknown) {
+          if (requestSeq !== folderRequestSeqRef.current) {
+            return;
+          }
           setErrorMessage(String(err));
         }
-      } else {
-        setImages([]);
       }
     },
     [commitFolderHistory, folderIndex],
@@ -192,21 +199,34 @@ export function App() {
 
   const loadLibraryDetails = useCallback(
     async (libraryId: string) => {
+      const libSeq = ++libraryRequestSeqRef.current;
+      const folderSeq = ++folderRequestSeqRef.current;
+
       const nextFolders = await listLibraryFolders(libraryId);
+      if (libSeq !== libraryRequestSeqRef.current) {
+        return;
+      }
+
       const nextIndex = buildFolderIndex(nextFolders);
       setFolders(nextFolders);
       setSearchQuery("");
+      setViewerPageIndex(null);
 
       const startFolder = nextIndex.rootFolder ?? nextFolders[0] ?? null;
       setCurrentFolderId(startFolder?.id ?? null);
       commitFolderHistory(createFolderHistory(startFolder?.id ?? null));
       setExpandedIds(startFolder ? new Set([startFolder.id]) : new Set());
+      setImages([]);
 
       if (startFolder && startFolder.imageCount > 0) {
         const nextImages = await listFolderImages(startFolder.id);
+        if (
+          libSeq !== libraryRequestSeqRef.current ||
+          folderSeq !== folderRequestSeqRef.current
+        ) {
+          return;
+        }
         setImages(nextImages);
-      } else {
-        setImages([]);
       }
     },
     [commitFolderHistory],
@@ -356,14 +376,21 @@ export function App() {
       setFolders(result.folders);
       setSearchQuery("");
 
+      const libSeq = ++libraryRequestSeqRef.current;
+      const folderSeq = ++folderRequestSeqRef.current;
       const startFolder = nextIndex.rootFolder ?? result.folders[0] ?? null;
       setCurrentFolderId(startFolder?.id ?? null);
       commitFolderHistory(createFolderHistory(startFolder?.id ?? null));
       setExpandedIds(startFolder ? new Set([startFolder.id]) : new Set());
+      setImages([]);
       if (startFolder && startFolder.imageCount > 0) {
-        setImages(await listFolderImages(startFolder.id));
-      } else {
-        setImages([]);
+        const nextImages = await listFolderImages(startFolder.id);
+        if (
+          libSeq === libraryRequestSeqRef.current &&
+          folderSeq === folderRequestSeqRef.current
+        ) {
+          setImages(nextImages);
+        }
       }
       setStatusBanner(
         `Bibliothèque « ${result.library.name} » indexée en ${result.scanDurationMs} ms (${result.library.imageCount} images, ${result.thumbnailsWarmed} miniatures WebP prêtes).`,
@@ -407,6 +434,8 @@ export function App() {
         if (nextId) {
           await loadLibraryDetails(nextId);
         } else {
+          libraryRequestSeqRef.current += 1;
+          folderRequestSeqRef.current += 1;
           setFolders([]);
           setCurrentFolderId(null);
           commitFolderHistory(createFolderHistory(null));
@@ -743,13 +772,13 @@ export function App() {
               {!isSearching && currentFolder && images.length > 0 && (
                 <section
                   aria-label="Images du dossier sélectionné"
-                  className={`overflow-y-auto px-6 py-4 ${
+                  className={`flex min-h-0 flex-col ${
                     visibleFolders.length > 0
-                      ? "max-h-64 shrink-0 border-t border-zinc-800/80 bg-zinc-900/30"
+                      ? "h-72 shrink-0 border-t border-zinc-800/80 bg-zinc-900/30"
                       : "flex-1"
                   }`}
                 >
-                  <div className="mb-3 flex items-center justify-between gap-3">
+                  <div className="flex shrink-0 items-center justify-between gap-3 px-6 pt-4 pb-3">
                     <h3 className="text-sm font-semibold text-zinc-300">
                       Pages de « {currentFolder.name} » ({images.length})
                     </h3>
@@ -762,36 +791,11 @@ export function App() {
                       Lire le chapitre
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                    {images.map((img, idx) => (
-                      <button
-                        key={img.id}
-                        type="button"
-                        onClick={() => setViewerPageIndex(idx)}
-                        className="group flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60 text-left transition hover:border-rose-500/60"
-                      >
-                        <div className="aspect-[3/4] w-full overflow-hidden bg-zinc-950">
-                          <img
-                            src={getThumbnailUrl(img.id)}
-                            alt={img.name}
-                            loading="lazy"
-                            decoding="async"
-                            className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
-                          />
-                        </div>
-                        <div className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-xs">
-                          <span className="truncate font-medium text-zinc-200">
-                            {img.name}
-                          </span>
-                          {img.isAnimatedGif && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
-                              <Film className="h-3 w-3" aria-hidden="true" />
-                              GIF
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    ))}
+                  <div className="min-h-0 flex-1">
+                    <VirtualizedImageGrid
+                      images={images}
+                      onOpenPage={setViewerPageIndex}
+                    />
                   </div>
                 </section>
               )}
