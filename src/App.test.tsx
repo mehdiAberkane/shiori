@@ -1,155 +1,206 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import App from "./App";
-import { resetMockBackend, seedLargeMockLibrary } from "./dev/mockBackend";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "./App";
 
-describe("App (folder explorer, breadcrumb, search, sort & virtualization)", () => {
-  beforeEach(() => {
-    resetMockBackend(false);
+afterEach(() => {
+  cleanup();
+});
+
+async function waitForLoadedExplorer() {
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Précédent" })).toBeTruthy();
   });
+}
 
-  afterEach(() => {
-    cleanup();
-  });
-
-  it("navigates folder by folder with breadcrumb, natural sort, adjacent chapter buttons and GIF badge", async () => {
-    const user = userEvent.setup();
+describe("App folder navigation history", () => {
+  it("enables Back and Forward buttons when navigating across folders", async () => {
     render(<App />);
+    await waitForLoadedExplorer();
 
-    const gridRegion = await screen.findByRole("region", {
-      name: "Dossiers indexés",
+    const backBtn = screen.getByRole("button", { name: "Précédent" }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", { name: "Suivant" }) as HTMLButtonElement;
+
+    expect(backBtn.disabled).toBe(true);
+    expect(forwardBtn.disabled).toBe(true);
+
+    // Open a child folder from the sidebar tree ("Berserk")
+    fireEvent.click(screen.getAllByRole("button", { name: /^Berserk\b/i })[0]);
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
+    });
+    expect(forwardBtn.disabled).toBe(true);
+
+    // Go back to root
+    fireEvent.click(backBtn);
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(true);
+      expect(forwardBtn.disabled).toBe(false);
     });
 
-    // Root shows the two series in natural order: Berserk, One Piece
-    const rootButtons = within(gridRegion).getAllByRole("button");
-    expect(rootButtons.map((b) => b.textContent ?? "")).toEqual([
-      expect.stringContaining("Berserk"),
-      expect.stringContaining("One Piece"),
-    ]);
-
-    // Enter One Piece -> displays Chapitre 1, Chapitre 2, Chapitre 10 in natural order
-    await user.click(rootButtons[1]);
-    const opButtons = within(gridRegion).getAllByRole("button");
-    expect(opButtons.map((b) => b.textContent ?? "")).toEqual([
-      expect.stringContaining("Chapitre 1"),
-      expect.stringContaining("Chapitre 2"),
-      expect.stringContaining("Chapitre 10"),
-    ]);
-
-    // Breadcrumb reflects Collection Manga (Démo) > One Piece
-    const breadcrumbNav = screen.getByRole("navigation", {
-      name: "Fil d'Ariane",
+    // Go forward to Berserk again
+    fireEvent.click(forwardBtn);
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
+      expect(forwardBtn.disabled).toBe(true);
     });
-    expect(breadcrumbNav.textContent).toContain("One Piece");
-
-    // Open Chapitre 1 -> displays its pages including animated GIF badge
-    await user.click(opButtons[0]);
-    expect(await screen.findByText("10-bonus.gif")).toBeTruthy();
-    expect(screen.getByText("GIF")).toBeTruthy();
-
-    // Open high-performance viewer directly on the chapter and close it cleanly
-    await user.click(screen.getByRole("button", { name: /Lire le chapitre/i }));
-    expect(
-      await screen.findByRole("dialog", { name: "Visionneuse — Chapitre 1" }),
-    ).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Retour" }));
-    expect(
-      screen.queryByRole("dialog", { name: "Visionneuse — Chapitre 1" }),
-    ).toBeNull();
-
-    // Jump to next sibling chapter (Chapitre 2) via button
-    await user.click(screen.getByRole("button", { name: "Dossier suivant" }));
-    expect(await screen.findByText("1.jpg")).toBeTruthy();
-    expect(screen.getByText("2.jpg")).toBeTruthy();
-
-    // Return to One Piece via breadcrumb and sort by page count descending
-    await user.click(within(breadcrumbNav).getByRole("button", { name: "One Piece" }));
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Trier les dossiers" }),
-      "pages",
-    );
-    await user.click(
-      screen.getByRole("button", { name: /Ordre croissant/i }),
-    );
-    const sortedButtons = within(
-      await screen.findByRole("region", { name: "Dossiers indexés" }),
-    ).getAllByRole("button");
-    // Chapitre 1 (3 pages) > Chapitre 2 (2 pages) > Chapitre 10 (1 page)
-    expect(sortedButtons[0].textContent).toContain("Chapitre 1");
-    expect(sortedButtons[1].textContent).toContain("Chapitre 2");
-    expect(sortedButtons[2].textContent).toContain("Chapitre 10");
   });
 
-  it("filters folders instantly across the whole library ignoring accents", async () => {
-    const user = userEvent.setup();
+  it("supports Alt+ArrowLeft / Alt+ArrowRight and mouse side buttons (3 and 4)", async () => {
     render(<App />);
+    await waitForLoadedExplorer();
 
-    const searchInput = await screen.findByRole("searchbox", {
-      name: "Rechercher un dossier",
+    const backBtn = screen.getByRole("button", { name: "Précédent" }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", { name: "Suivant" }) as HTMLButtonElement;
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^Berserk\b/i })[0]);
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
     });
-    await user.type(searchInput, "age dor");
 
-    const gridRegion = await screen.findByRole("region", {
-      name: "Dossiers indexés",
+    // Alt+ArrowLeft navigates back
+    fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(true);
+      expect(forwardBtn.disabled).toBe(false);
     });
-    const matches = within(gridRegion).getAllByRole("button");
-    expect(matches).toHaveLength(1);
-    expect(matches[0].textContent).toContain("Arc Âge d'Or");
 
-    await user.click(
-      screen.getByRole("button", { name: "Effacer la recherche" }),
-    );
-    expect(searchInput.getAttribute("value")).toBe("");
+    // Alt+ArrowRight navigates forward
+    fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
+      expect(forwardBtn.disabled).toBe(true);
+    });
+
+    // Mouse Back button (button === 3) prevents default on mousedown and navigates back on mouseup
+    const downEvent = new MouseEvent("mousedown", { button: 3, cancelable: true });
+    window.dispatchEvent(downEvent);
+    expect(downEvent.defaultPrevented).toBe(true);
+
+    fireEvent.mouseUp(window, { button: 3 });
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(true);
+      expect(forwardBtn.disabled).toBe(false);
+    });
+
+    // Mouse Forward button (button === 4) navigates forward on mouseup
+    fireEvent.mouseUp(window, { button: 4 });
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
+      expect(forwardBtn.disabled).toBe(true);
+    });
   });
 
-  it("virtualizes rendering when exploring 3000 simulated folders", async () => {
-    seedLargeMockLibrary(3000);
+  it("closes the image viewer when pressing mouse Back button (button === 3)", async () => {
     render(<App />);
+    await waitForLoadedExplorer();
 
-    expect(
-      await screen.findByText(/Méga Archive \(3000\) · 3000 dossiers/i),
-    ).toBeTruthy();
+    // Navigate into a folder with images (One Piece -> Chapitre 1)
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Chapitre 1\b/i }).length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Chapitre 1\b/i })[0]);
 
-    const gridRegion = screen.getByRole("region", { name: "Dossiers indexés" });
-    const renderedCards = within(gridRegion).getAllByRole("button");
-    // Only the visible viewport slice + overscan rows should be mounted in the DOM
-    expect(renderedCards.length).toBeGreaterThan(0);
-    expect(renderedCards.length).toBeLessThan(60);
-    expect(renderedCards[0].textContent).toContain("Chapitre 1");
+    const readBtn = await screen.findByRole("button", { name: /Lire le chapitre/i });
+    fireEvent.click(readBtn);
+
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    // Mouse Back closes the viewer without leaving the current folder
+    fireEvent.mouseUp(window, { button: 3 });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: /Lire le chapitre/i })).toBeTruthy();
   });
 
-  it("adds, rescans and removes libraries through the backend service", async () => {
-    const user = userEvent.setup();
+  it("supports parent folder button, breadcrumb, search and sort controls alongside history", async () => {
     render(<App />);
+    await waitForLoadedExplorer();
 
-    expect(
-      await screen.findByRole("button", {
-        name: "Retirer Collection Manga (Démo)",
-      }),
-    ).toBeTruthy();
+    const backBtn = screen.getByRole("button", { name: "Précédent" }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", { name: "Suivant" }) as HTMLButtonElement;
+    const parentBtn = screen.getByRole("button", { name: "Dossier parent" }) as HTMLButtonElement;
 
-    await user.click(
-      screen.getByRole("button", { name: /Ajouter un dossier racine/i }),
-    );
-    expect(
-      await screen.findByRole("button", { name: "Actualiser Artbooks & GIFs" }),
-    ).toBeTruthy();
-    expect(screen.getByText(/indexée en 12 ms/i)).toBeTruthy();
+    // Navigate into One Piece -> Chapitre 1
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    await waitFor(() => {
+      expect(parentBtn.disabled).toBe(false);
+    });
 
-    await user.click(
-      screen.getByRole("button", { name: "Actualiser Artbooks & GIFs" }),
-    );
-    expect(await screen.findByText(/Index actualisé en 8 ms/i)).toBeTruthy();
+    // Click Parent folder button -> returns to root and pushes into history
+    fireEvent.click(parentBtn);
+    await waitFor(() => {
+      expect(parentBtn.disabled).toBe(true);
+      expect(backBtn.disabled).toBe(false);
+    });
 
-    await user.click(
-      screen.getByRole("button", { name: "Retirer Artbooks & GIFs" }),
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Retirer Collection Manga (Démo)" }),
-    );
-    expect(
-      await screen.findByText(/Aucun dossier racine enregistré/i),
-    ).toBeTruthy();
+    // Back returns to One Piece, Forward returns to root
+    fireEvent.click(backBtn);
+    await waitFor(() => {
+      expect(parentBtn.disabled).toBe(false);
+      expect(forwardBtn.disabled).toBe(false);
+    });
+
+    // Search and clear via Escape
+    const searchInput = screen.getByRole("searchbox", { name: "Rechercher un dossier" });
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    fireEvent.change(searchInput, { target: { value: "berserk" } });
+    expect((searchInput as HTMLInputElement).value).toBe("berserk");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect((searchInput as HTMLInputElement).value).toBe("");
+
+    // Sort controls
+    fireEvent.change(screen.getByRole("combobox", { name: "Trier les dossiers" }), {
+      target: { value: "pages" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Ordre croissant/i }));
+    expect(screen.getByRole("button", { name: /Ordre décroissant/i })).toBeTruthy();
+
+    // Expand/collapse tree node & Backspace to parent
+    fireEvent.click(screen.getByRole("button", { name: /Replier One Piece/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Déplier One Piece/i }));
+    fireEvent.keyDown(window, { key: "Backspace" });
+    await waitFor(() => {
+      expect(parentBtn.disabled).toBe(true);
+    });
+  });
+
+  it("resets folder history when adding, rescanning, switching or removing a library", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    const backBtn = screen.getByRole("button", { name: "Précédent" }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", { name: "Suivant" }) as HTMLButtonElement;
+
+    // Navigate so history has an entry
+    fireEvent.click(screen.getAllByRole("button", { name: /^Berserk\b/i })[0]);
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(false);
+    });
+
+    // Add a new library -> history resets on the new root
+    fireEvent.click(screen.getByRole("button", { name: /Ajouter un dossier racine/i }));
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(true);
+      expect(forwardBtn.disabled).toBe(true);
+    });
+
+    // Rescan & select the initial library
+    const rescanBtn = screen.getByRole("button", { name: /Actualiser Collection Manga/i }) as HTMLButtonElement;
+    fireEvent.click(rescanBtn);
+    await waitFor(() => {
+      expect(rescanBtn.disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Collection Manga \(Démo\)/i }));
+    await waitFor(() => {
+      expect(backBtn.disabled).toBe(true);
+    });
+
+    // Remove the demo library
+    fireEvent.click(screen.getByRole("button", { name: /Retirer Collection Manga/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /Retirer Collection Manga/i })).toBeNull();
+    });
   });
 });

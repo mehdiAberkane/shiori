@@ -23,10 +23,18 @@ import {
   type FolderSortMode,
   type SortDirection,
   buildFolderIndex,
-  getAdjacentFolder,
   getBreadcrumb,
   getVisibleFolders,
 } from "./lib/explorer";
+import {
+  type FolderHistoryState,
+  canGoBackFolderHistory,
+  canGoForwardFolderHistory,
+  createFolderHistory,
+  goBackFolderHistory,
+  goForwardFolderHistory,
+  pushFolderHistory,
+} from "./lib/folderHistory";
 import {
   type AppInfo,
   type FolderEntry,
@@ -48,6 +56,9 @@ export function App() {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
   const [folders, setFolders] = useState<FolderEntry[]>([]);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [folderHistory, setFolderHistory] = useState<FolderHistoryState>(() =>
+    createFolderHistory(null),
+  );
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [images, setImages] = useState<ImageEntry[]>([]);
   const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
@@ -59,6 +70,12 @@ export function App() {
   const [busy, setBusy] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
+
+  const commitFolderHistory = useCallback((next: FolderHistoryState) => {
+    folderHistoryRef.current = next;
+    setFolderHistory(next);
+  }, []);
 
   const folderIndex = useMemo(() => buildFolderIndex(folders), [folders]);
 
@@ -87,20 +104,34 @@ export function App() {
     [folderIndex, currentFolder, searchQuery, sortMode, sortDirection],
   );
 
-  const previousSibling = useMemo(
-    () => getAdjacentFolder(folderIndex, currentFolder?.id ?? null, -1),
-    [folderIndex, currentFolder],
+  const validFolderIds = useMemo(
+    () => new Set(folderIndex.byId.keys()),
+    [folderIndex],
   );
 
-  const nextSibling = useMemo(
-    () => getAdjacentFolder(folderIndex, currentFolder?.id ?? null, 1),
-    [folderIndex, currentFolder],
+  const canGoBack = useMemo(
+    () => canGoBackFolderHistory(folderHistory, validFolderIds),
+    [folderHistory, validFolderIds],
+  );
+
+  const canGoForward = useMemo(
+    () => canGoForwardFolderHistory(folderHistory, validFolderIds),
+    [folderHistory, validFolderIds],
   );
 
   const openFolderById = useCallback(
-    async (folder: FolderEntry, indexOverride = folderIndex) => {
+    async (
+      folder: FolderEntry,
+      indexOverride = folderIndex,
+      options?: { recordHistory?: boolean },
+    ) => {
       setErrorMessage(null);
       setCurrentFolderId(folder.id);
+      if (options?.recordHistory !== false) {
+        commitFolderHistory(
+          pushFolderHistory(folderHistoryRef.current, folder.id),
+        );
+      }
       setViewerPageIndex(null);
       setSearchQuery("");
 
@@ -124,26 +155,62 @@ export function App() {
         setImages([]);
       }
     },
-    [folderIndex],
+    [commitFolderHistory, folderIndex],
   );
 
-  const loadLibraryDetails = useCallback(async (libraryId: string) => {
-    const nextFolders = await listLibraryFolders(libraryId);
-    const nextIndex = buildFolderIndex(nextFolders);
-    setFolders(nextFolders);
-    setSearchQuery("");
-
-    const startFolder = nextIndex.rootFolder ?? nextFolders[0] ?? null;
-    setCurrentFolderId(startFolder?.id ?? null);
-    setExpandedIds(startFolder ? new Set([startFolder.id]) : new Set());
-
-    if (startFolder && startFolder.imageCount > 0) {
-      const nextImages = await listFolderImages(startFolder.id);
-      setImages(nextImages);
-    } else {
-      setImages([]);
+  const handleHistoryBack = useCallback(() => {
+    const transition = goBackFolderHistory(
+      folderHistoryRef.current,
+      validFolderIds,
+    );
+    if (!transition) {
+      return;
     }
-  }, []);
+    const target = folderIndex.byId.get(transition.folderId);
+    if (!target) {
+      return;
+    }
+    commitFolderHistory(transition.state);
+    void openFolderById(target, folderIndex, { recordHistory: false });
+  }, [commitFolderHistory, folderIndex, openFolderById, validFolderIds]);
+
+  const handleHistoryForward = useCallback(() => {
+    const transition = goForwardFolderHistory(
+      folderHistoryRef.current,
+      validFolderIds,
+    );
+    if (!transition) {
+      return;
+    }
+    const target = folderIndex.byId.get(transition.folderId);
+    if (!target) {
+      return;
+    }
+    commitFolderHistory(transition.state);
+    void openFolderById(target, folderIndex, { recordHistory: false });
+  }, [commitFolderHistory, folderIndex, openFolderById, validFolderIds]);
+
+  const loadLibraryDetails = useCallback(
+    async (libraryId: string) => {
+      const nextFolders = await listLibraryFolders(libraryId);
+      const nextIndex = buildFolderIndex(nextFolders);
+      setFolders(nextFolders);
+      setSearchQuery("");
+
+      const startFolder = nextIndex.rootFolder ?? nextFolders[0] ?? null;
+      setCurrentFolderId(startFolder?.id ?? null);
+      commitFolderHistory(createFolderHistory(startFolder?.id ?? null));
+      setExpandedIds(startFolder ? new Set([startFolder.id]) : new Set());
+
+      if (startFolder && startFolder.imageCount > 0) {
+        const nextImages = await listFolderImages(startFolder.id);
+        setImages(nextImages);
+      } else {
+        setImages([]);
+      }
+    },
+    [commitFolderHistory],
+  );
 
   useEffect(() => {
     let active = true;
@@ -198,12 +265,12 @@ export function App() {
           event.preventDefault();
           void openFolderById(parent);
         }
-      } else if (event.altKey && event.key === "ArrowLeft" && previousSibling) {
+      } else if (event.altKey && event.key === "ArrowLeft") {
         event.preventDefault();
-        void openFolderById(previousSibling);
-      } else if (event.altKey && event.key === "ArrowRight" && nextSibling) {
+        handleHistoryBack();
+      } else if (event.altKey && event.key === "ArrowRight") {
         event.preventDefault();
-        void openFolderById(nextSibling);
+        handleHistoryForward();
       }
     };
 
@@ -212,12 +279,45 @@ export function App() {
   }, [
     currentFolder,
     folderIndex,
-    nextSibling,
+    handleHistoryBack,
+    handleHistoryForward,
     openFolderById,
-    previousSibling,
     searchQuery,
     viewerPageIndex,
   ]);
+
+  useEffect(() => {
+    const blockBrowserHistoryButtons = (event: MouseEvent) => {
+      if (event.button === 3 || event.button === 4) {
+        event.preventDefault();
+      }
+    };
+
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button === 3) {
+        event.preventDefault();
+        if (viewerPageIndex !== null) {
+          setViewerPageIndex(null);
+        } else {
+          handleHistoryBack();
+        }
+      } else if (event.button === 4) {
+        event.preventDefault();
+        if (viewerPageIndex === null) {
+          handleHistoryForward();
+        }
+      }
+    };
+
+    window.addEventListener("mousedown", blockBrowserHistoryButtons);
+    window.addEventListener("auxclick", blockBrowserHistoryButtons);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousedown", blockBrowserHistoryButtons);
+      window.removeEventListener("auxclick", blockBrowserHistoryButtons);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [handleHistoryBack, handleHistoryForward, viewerPageIndex]);
 
   const handleSelectLibrary = async (libraryId: string) => {
     setErrorMessage(null);
@@ -258,6 +358,7 @@ export function App() {
 
       const startFolder = nextIndex.rootFolder ?? result.folders[0] ?? null;
       setCurrentFolderId(startFolder?.id ?? null);
+      commitFolderHistory(createFolderHistory(startFolder?.id ?? null));
       setExpandedIds(startFolder ? new Set([startFolder.id]) : new Set());
       if (startFolder && startFolder.imageCount > 0) {
         setImages(await listFolderImages(startFolder.id));
@@ -308,6 +409,7 @@ export function App() {
         } else {
           setFolders([]);
           setCurrentFolderId(null);
+          commitFolderHistory(createFolderHistory(null));
           setExpandedIds(new Set());
           setImages([]);
         }
@@ -472,6 +574,26 @@ export function App() {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  disabled={!canGoBack}
+                  aria-label="Précédent"
+                  title="Précédent (Alt+← ou bouton souris)"
+                  onClick={handleHistoryBack}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-35"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canGoForward}
+                  aria-label="Suivant"
+                  title="Suivant (Alt+→ ou bouton souris)"
+                  onClick={handleHistoryForward}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-35"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
                   disabled={!parentFolder}
                   aria-label="Dossier parent"
                   title="Dossier parent (Retour arrière)"
@@ -479,28 +601,6 @@ export function App() {
                   className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-35"
                 >
                   <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!previousSibling}
-                  aria-label="Dossier précédent"
-                  title="Dossier précédent (Alt+←)"
-                  onClick={() =>
-                    previousSibling && void openFolderById(previousSibling)
-                  }
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-35"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!nextSibling}
-                  aria-label="Dossier suivant"
-                  title="Dossier suivant (Alt+→)"
-                  onClick={() => nextSibling && void openFolderById(nextSibling)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-35"
-                >
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
 
