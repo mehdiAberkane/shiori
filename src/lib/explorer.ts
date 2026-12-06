@@ -1,0 +1,212 @@
+import type { FolderEntry } from "../types/catalog";
+
+export type FolderSortMode = "natural" | "pages" | "subfolders";
+export type SortDirection = "asc" | "desc";
+
+export interface FolderIndex {
+  rootFolder: FolderEntry | null;
+  byId: Map<string, FolderEntry>;
+  childrenByParent: Map<string | null, FolderEntry[]>;
+  searchableById: Map<string, string>;
+  allNonRoot: FolderEntry[];
+}
+
+export interface VirtualWindow {
+  startRow: number;
+  endRow: number;
+  startIndex: number;
+  endIndex: number;
+  totalRows: number;
+  totalHeight: number;
+  offsetY: number;
+}
+
+const naturalCollator = new Intl.Collator("fr", {
+  numeric: true,
+  sensitivity: "base",
+});
+
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/['’]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+export function compareNatural(a: string, b: string): number {
+  const cmp = naturalCollator.compare(a, b);
+  if (cmp !== 0) {
+    return cmp;
+  }
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+export function buildFolderIndex(folders: FolderEntry[]): FolderIndex {
+  const byId = new Map<string, FolderEntry>();
+  const childrenByParent = new Map<string | null, FolderEntry[]>();
+  const searchableById = new Map<string, string>();
+  const allNonRoot: FolderEntry[] = [];
+  let rootFolder: FolderEntry | null = null;
+
+  for (const folder of folders) {
+    byId.set(folder.id, folder);
+    searchableById.set(
+      folder.id,
+      normalizeSearchText(`${folder.name} ${folder.relativePath}`),
+    );
+
+    if (folder.parentId === null && folder.relativePath === "") {
+      rootFolder = folder;
+    } else {
+      allNonRoot.push(folder);
+    }
+
+    const bucket = childrenByParent.get(folder.parentId);
+    if (bucket) {
+      bucket.push(folder);
+    } else {
+      childrenByParent.set(folder.parentId, [folder]);
+    }
+  }
+
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => compareNatural(a.name, b.name));
+  }
+
+  return {
+    rootFolder,
+    byId,
+    childrenByParent,
+    searchableById,
+    allNonRoot,
+  };
+}
+
+export function getBreadcrumb(
+  index: FolderIndex,
+  folderId: string | null,
+): FolderEntry[] {
+  if (!folderId) {
+    return index.rootFolder ? [index.rootFolder] : [];
+  }
+
+  const trail: FolderEntry[] = [];
+  const visited = new Set<string>();
+  let cursor = index.byId.get(folderId) ?? null;
+
+  while (cursor && !visited.has(cursor.id)) {
+    visited.add(cursor.id);
+    trail.push(cursor);
+    cursor = cursor.parentId ? (index.byId.get(cursor.parentId) ?? null) : null;
+  }
+
+  trail.reverse();
+  return trail;
+}
+
+export function sortFolders(
+  folders: readonly FolderEntry[],
+  mode: FolderSortMode,
+  direction: SortDirection,
+): FolderEntry[] {
+  const factor = direction === "asc" ? 1 : -1;
+  return [...folders].sort((a, b) => {
+    let diff = 0;
+    if (mode === "pages") {
+      diff = a.totalImageCount - b.totalImageCount;
+    } else if (mode === "subfolders") {
+      diff = a.subfolderCount - b.subfolderCount;
+    }
+    if (diff !== 0) {
+      return diff * factor;
+    }
+    return compareNatural(a.name, b.name) * factor;
+  });
+}
+
+export function getVisibleFolders(
+  index: FolderIndex,
+  currentFolderId: string | null,
+  query: string,
+  sortMode: FolderSortMode,
+  sortDirection: SortDirection,
+): FolderEntry[] {
+  const normalizedQuery = normalizeSearchText(query);
+
+  if (normalizedQuery.length > 0) {
+    const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+    const matches = index.allNonRoot.filter((folder) => {
+      const hay = index.searchableById.get(folder.id) ?? "";
+      return tokens.every((token) => hay.includes(token));
+    });
+    return sortFolders(matches, sortMode, sortDirection);
+  }
+
+  const targetParentId = currentFolderId ?? index.rootFolder?.id ?? null;
+  const directChildren = index.childrenByParent.get(targetParentId) ?? [];
+  return sortFolders(directChildren, sortMode, sortDirection);
+}
+
+export function getAdjacentFolder(
+  index: FolderIndex,
+  folderId: string | null,
+  step: -1 | 1,
+): FolderEntry | null {
+  if (!folderId) return null;
+  const current = index.byId.get(folderId);
+  if (!current || current.parentId === null) return null;
+  const siblings = index.childrenByParent.get(current.parentId) ?? [];
+  const pos = siblings.findIndex((f) => f.id === folderId);
+  if (pos === -1) return null;
+  const target = siblings[pos + step];
+  return target ?? null;
+}
+
+export function computeVirtualWindow(params: {
+  itemCount: number;
+  columns: number;
+  rowHeight: number;
+  viewportHeight: number;
+  scrollTop: number;
+  overscanRows?: number;
+}): VirtualWindow {
+  const columns = Math.max(1, params.columns);
+  const overscan = params.overscanRows ?? 2;
+  const totalRows = Math.ceil(params.itemCount / columns);
+  const totalHeight = totalRows * params.rowHeight;
+
+  if (params.itemCount === 0 || totalRows === 0) {
+    return {
+      startRow: 0,
+      endRow: 0,
+      startIndex: 0,
+      endIndex: 0,
+      totalRows: 0,
+      totalHeight: 0,
+      offsetY: 0,
+    };
+  }
+
+  const safeScrollTop = Math.max(0, params.scrollTop);
+  const safeViewport = Math.max(params.rowHeight, params.viewportHeight);
+  const firstVisibleRow = Math.floor(safeScrollTop / params.rowHeight);
+  const visibleRowCount = Math.ceil(safeViewport / params.rowHeight);
+
+  const startRow = Math.max(0, firstVisibleRow - overscan);
+  const endRow = Math.min(totalRows, firstVisibleRow + visibleRowCount + overscan);
+  const startIndex = startRow * columns;
+  const endIndex = Math.min(params.itemCount, endRow * columns);
+
+  return {
+    startRow,
+    endRow,
+    startIndex,
+    endIndex,
+    totalRows,
+    totalHeight,
+    offsetY: startRow * params.rowHeight,
+  };
+}
