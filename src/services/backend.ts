@@ -33,15 +33,27 @@ export type {
 
 const SHIORI_PROTOCOL_ORIGIN = "http://shiori.localhost";
 
-export function buildShioriAssetUrl(kind: "image" | "thumb", imageId: string): string {
+export type ThumbnailSize = "grid" | "compact";
+
+export function buildShioriAssetUrl(
+  kind: "image" | "thumb",
+  imageId: string,
+  size: ThumbnailSize = "grid",
+): string {
+  if (kind === "thumb" && size === "compact") {
+    return `${SHIORI_PROTOCOL_ORIGIN}/thumb/compact/${encodeURIComponent(imageId)}`;
+  }
   return `${SHIORI_PROTOCOL_ORIGIN}/${kind}/${encodeURIComponent(imageId)}`;
 }
 
-export function getThumbnailUrl(imageId: string): string {
+export function getThumbnailUrl(
+  imageId: string,
+  size: ThumbnailSize = "grid",
+): string {
   if (!isTauri()) {
     return mockSvgCoverDataUri(imageId);
   }
-  return buildShioriAssetUrl("thumb", imageId);
+  return buildShioriAssetUrl("thumb", imageId, size);
 }
 
 export function getImageUrl(imageId: string): string {
