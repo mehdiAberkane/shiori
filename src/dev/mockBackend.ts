@@ -1,0 +1,356 @@
+import type {
+  AppInfo,
+  FolderEntry,
+  ImageEntry,
+  LibraryScanSummary,
+  LibrarySummary,
+} from "../types/catalog";
+
+interface MockDataset {
+  libraries: LibrarySummary[];
+  foldersByLibrary: Record<string, FolderEntry[]>;
+  imagesByFolder: Record<string, ImageEntry[]>;
+  coverLabelsByImage: Record<string, { title: string; accent: string }>;
+  pendingDialogQueue: Array<{
+    name: string;
+    rootDisplay: string;
+    chapters: Array<{ name: string; pages: number; hasGif?: boolean }>;
+  } | null>;
+}
+
+function buildInitialMockData(): MockDataset {
+  const libId = "lib_demo_mangas";
+  const rootFolderId = "fld_demo_root";
+  const ch1Id = "fld_demo_ch1";
+  const ch2Id = "fld_demo_ch2";
+  const ch10Id = "fld_demo_ch10";
+
+  const ch1Images: ImageEntry[] = [
+    {
+      id: "img_demo_ch1_1",
+      folderId: ch1Id,
+      libraryId: libId,
+      name: "01.webp",
+      extension: "webp",
+      sizeBytes: 420_000,
+      modifiedMs: 1_760_000_000_000,
+      isAnimatedGif: false,
+    },
+    {
+      id: "img_demo_ch1_2",
+      folderId: ch1Id,
+      libraryId: libId,
+      name: "02.png",
+      extension: "png",
+      sizeBytes: 680_000,
+      modifiedMs: 1_760_000_000_000,
+      isAnimatedGif: false,
+    },
+    {
+      id: "img_demo_ch1_10",
+      folderId: ch1Id,
+      libraryId: libId,
+      name: "10-bonus.gif",
+      extension: "gif",
+      sizeBytes: 2_150_000,
+      modifiedMs: 1_760_000_000_000,
+      isAnimatedGif: true,
+    },
+  ];
+
+  const ch2Images: ImageEntry[] = [
+    {
+      id: "img_demo_ch2_1",
+      folderId: ch2Id,
+      libraryId: libId,
+      name: "1.jpg",
+      extension: "jpg",
+      sizeBytes: 510_000,
+      modifiedMs: 1_760_000_100_000,
+      isAnimatedGif: false,
+    },
+    {
+      id: "img_demo_ch2_2",
+      folderId: ch2Id,
+      libraryId: libId,
+      name: "2.jpg",
+      extension: "jpg",
+      sizeBytes: 530_000,
+      modifiedMs: 1_760_000_100_000,
+      isAnimatedGif: false,
+    },
+  ];
+
+  const ch10Images: ImageEntry[] = [
+    {
+      id: "img_demo_ch10_1",
+      folderId: ch10Id,
+      libraryId: libId,
+      name: "001.avif",
+      extension: "avif",
+      sizeBytes: 310_000,
+      modifiedMs: 1_760_000_200_000,
+      isAnimatedGif: false,
+    },
+  ];
+
+  return {
+    libraries: [
+      {
+        id: libId,
+        name: "Collection Manga (Démo)",
+        rootDisplay: "D:\\Bibliothèque\\Mangas",
+        available: true,
+        folderCount: 3,
+        imageCount: 6,
+        addedAtMs: 1_760_000_000_000,
+      },
+    ],
+    foldersByLibrary: {
+      [libId]: [
+        {
+          id: rootFolderId,
+          libraryId: libId,
+          parentId: null,
+          name: "Collection Manga (Démo)",
+          relativePath: "",
+          imageCount: 0,
+          subfolderCount: 3,
+          totalImageCount: 6,
+          coverImageId: "img_demo_ch1_1",
+        },
+        {
+          id: ch1Id,
+          libraryId: libId,
+          parentId: rootFolderId,
+          name: "Chapitre 1",
+          relativePath: "Chapitre 1",
+          imageCount: 3,
+          subfolderCount: 0,
+          totalImageCount: 3,
+          coverImageId: "img_demo_ch1_1",
+        },
+        {
+          id: ch2Id,
+          libraryId: libId,
+          parentId: rootFolderId,
+          name: "Chapitre 2",
+          relativePath: "Chapitre 2",
+          imageCount: 2,
+          subfolderCount: 0,
+          totalImageCount: 2,
+          coverImageId: "img_demo_ch2_1",
+        },
+        {
+          id: ch10Id,
+          libraryId: libId,
+          parentId: rootFolderId,
+          name: "Chapitre 10",
+          relativePath: "Chapitre 10",
+          imageCount: 1,
+          subfolderCount: 0,
+          totalImageCount: 1,
+          coverImageId: "img_demo_ch10_1",
+        },
+      ],
+    },
+    imagesByFolder: {
+      [rootFolderId]: [],
+      [ch1Id]: ch1Images,
+      [ch2Id]: ch2Images,
+      [ch10Id]: ch10Images,
+    },
+    coverLabelsByImage: {
+      img_demo_ch1_1: { title: "Ch. 1", accent: "#fb7185" },
+      img_demo_ch2_1: { title: "Ch. 2", accent: "#38bdf8" },
+      img_demo_ch10_1: { title: "Ch. 10", accent: "#a78bfa" },
+    },
+    pendingDialogQueue: [
+      {
+        name: "Artbooks & GIFs",
+        rootDisplay: "E:\\Images\\Artbooks",
+        chapters: [
+          { name: "Volume 1", pages: 4, hasGif: true },
+          { name: "Volume 2", pages: 3 },
+        ],
+      },
+      {
+        name: "Webtoons Saisons",
+        rootDisplay: "E:\\Images\\Webtoons",
+        chapters: [{ name: "Épisode 1", pages: 5 }],
+      },
+    ],
+  };
+}
+
+let state: MockDataset = buildInitialMockData();
+let dynamicCounter = 1;
+
+export function resetMockBackend(empty = false): void {
+  state = buildInitialMockData();
+  dynamicCounter = 1;
+  if (empty) {
+    state.libraries = [];
+    state.foldersByLibrary = {};
+    state.imagesByFolder = {};
+  }
+}
+
+export function mockGetAppInfo(): AppInfo {
+  return {
+    name: "Shiori",
+    version: "0.1.0",
+    supportedFormats: ["png", "jpg", "jpeg", "webp", "avif", "gif"],
+  };
+}
+
+export function mockListLibraries(): LibrarySummary[] {
+  return state.libraries.map((lib) => ({ ...lib }));
+}
+
+export function mockAddLibrary(): LibraryScanSummary | null {
+  const next = state.pendingDialogQueue.shift();
+  if (!next) {
+    return null;
+  }
+
+  const index = dynamicCounter++;
+  const libId = `lib_mock_${index}`;
+  const rootId = `fld_mock_root_${index}`;
+  const folders: FolderEntry[] = [];
+  let totalImages = 0;
+  let firstCover: string | null = null;
+
+  for (let cIdx = 0; cIdx < next.chapters.length; cIdx++) {
+    const ch = next.chapters[cIdx];
+    const folderId = `fld_mock_${index}_${cIdx + 1}`;
+    const images: ImageEntry[] = [];
+
+    for (let p = 1; p <= ch.pages; p++) {
+      const isGif = Boolean(ch.hasGif && p === ch.pages);
+      const ext = isGif ? "gif" : "webp";
+      const imageId = `img_mock_${index}_${cIdx + 1}_${p}`;
+      images.push({
+        id: imageId,
+        folderId,
+        libraryId: libId,
+        name: `${String(p).padStart(2, "0")}.${ext}`,
+        extension: ext,
+        sizeBytes: 450_000,
+        modifiedMs: 1_760_100_000_000,
+        isAnimatedGif: isGif,
+      });
+    }
+
+    const coverId = images[0]?.id ?? null;
+    if (!firstCover && coverId) {
+      firstCover = coverId;
+    }
+    if (coverId) {
+      state.coverLabelsByImage[coverId] = {
+        title: ch.name,
+        accent: "#34d399",
+      };
+    }
+
+    totalImages += images.length;
+    state.imagesByFolder[folderId] = images;
+    folders.push({
+      id: folderId,
+      libraryId: libId,
+      parentId: rootId,
+      name: ch.name,
+      relativePath: ch.name,
+      imageCount: images.length,
+      subfolderCount: 0,
+      totalImageCount: images.length,
+      coverImageId: coverId,
+    });
+  }
+
+  const rootFolder: FolderEntry = {
+    id: rootId,
+    libraryId: libId,
+    parentId: null,
+    name: next.name,
+    relativePath: "",
+    imageCount: 0,
+    subfolderCount: folders.length,
+    totalImageCount: totalImages,
+    coverImageId: firstCover,
+  };
+  state.imagesByFolder[rootId] = [];
+
+  const allFolders = [rootFolder, ...folders];
+  const summary: LibrarySummary = {
+    id: libId,
+    name: next.name,
+    rootDisplay: next.rootDisplay,
+    available: true,
+    folderCount: folders.length,
+    imageCount: totalImages,
+    addedAtMs: 1_760_100_000_000,
+  };
+
+  state.libraries.push(summary);
+  state.foldersByLibrary[libId] = allFolders;
+
+  return {
+    library: summary,
+    folders: allFolders,
+    scanDurationMs: 12,
+    thumbnailsWarmed: folders.length,
+  };
+}
+
+export function mockRemoveLibrary(libraryId: string): LibrarySummary[] {
+  const idx = state.libraries.findIndex((l) => l.id === libraryId);
+  if (idx === -1) {
+    throw new Error("unknown library identifier");
+  }
+  state.libraries.splice(idx, 1);
+  const removedFolders = state.foldersByLibrary[libraryId] ?? [];
+  for (const folder of removedFolders) {
+    delete state.imagesByFolder[folder.id];
+  }
+  delete state.foldersByLibrary[libraryId];
+  return mockListLibraries();
+}
+
+export function mockRescanLibrary(libraryId: string): LibraryScanSummary {
+  const library = state.libraries.find((l) => l.id === libraryId);
+  if (!library) {
+    throw new Error("unknown library identifier");
+  }
+  const folders = state.foldersByLibrary[libraryId] ?? [];
+  return {
+    library: { ...library },
+    folders: folders.map((f) => ({ ...f })),
+    scanDurationMs: 8,
+    thumbnailsWarmed: folders.filter((f) => f.coverImageId !== null).length,
+  };
+}
+
+export function mockListLibraryFolders(libraryId: string): FolderEntry[] {
+  if (!state.libraries.some((l) => l.id === libraryId)) {
+    throw new Error("unknown library identifier");
+  }
+  return (state.foldersByLibrary[libraryId] ?? []).map((f) => ({ ...f }));
+}
+
+export function mockListFolderImages(folderId: string): ImageEntry[] {
+  const imgs = state.imagesByFolder[folderId];
+  if (!imgs) {
+    throw new Error("unknown folder identifier");
+  }
+  return imgs.map((i) => ({ ...i }));
+}
+
+export function mockSvgCoverDataUri(imageId: string): string {
+  const meta = state.coverLabelsByImage[imageId] ?? {
+    title: "Shiori",
+    accent: "#fb7185",
+  };
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 340"><rect width="240" height="340" fill="#18181b"/><rect x="16" y="16" width="208" height="308" rx="14" fill="#27272a" stroke="${meta.accent}" stroke-width="4"/><text x="120" y="178" fill="#f4f4f5" font-family="sans-serif" font-size="24" font-weight="bold" text-anchor="middle">${meta.title}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}

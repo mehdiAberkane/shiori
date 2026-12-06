@@ -1,14 +1,20 @@
-use serde::Serialize;
+pub mod catalog;
+mod command_rules;
+pub mod models;
+pub mod natural_sort;
+pub mod protocol;
+pub mod thumbnails;
 
-const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "avif", "gif"];
+use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    pub name: &'static str,
-    pub version: &'static str,
-    pub supported_formats: Vec<&'static str>,
-}
+use catalog::{CatalogService, NativeFolderPicker};
+use models::{
+    AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary,
+    SUPPORTED_IMAGE_EXTENSIONS,
+};
+use protocol::handle_protocol_request;
+use tauri::http::{Response, StatusCode, header};
+use tauri::{Manager, State};
 
 #[must_use]
 pub fn build_app_info() -> AppInfo {
@@ -24,17 +30,114 @@ fn get_app_info() -> AppInfo {
     build_app_info()
 }
 
+#[tauri::command]
+fn list_libraries(catalog: State<'_, Arc<CatalogService>>) -> Vec<LibrarySummary> {
+    catalog.list_libraries()
+}
+
+#[tauri::command]
+async fn add_library(
+    catalog: State<'_, Arc<CatalogService>>,
+) -> Result<Option<LibraryScanSummary>, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.add_library_via_dialog())
+        .await
+        .map_err(|e| format!("library scan task failed: {e}"))?
+}
+
+#[tauri::command]
+fn remove_library(
+    catalog: State<'_, Arc<CatalogService>>,
+    library_id: String,
+) -> Result<Vec<LibrarySummary>, String> {
+    catalog.remove_library(&library_id)
+}
+
+#[tauri::command]
+async fn rescan_library(
+    catalog: State<'_, Arc<CatalogService>>,
+    library_id: String,
+) -> Result<LibraryScanSummary, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.rescan_library(&library_id))
+        .await
+        .map_err(|e| format!("library rescan task failed: {e}"))?
+}
+
+#[tauri::command]
+fn list_library_folders(
+    catalog: State<'_, Arc<CatalogService>>,
+    library_id: String,
+) -> Result<Vec<FolderEntry>, String> {
+    catalog.list_library_folders(&library_id)
+}
+
+#[tauri::command]
+fn list_folder_images(
+    catalog: State<'_, Arc<CatalogService>>,
+    folder_id: String,
+) -> Result<Vec<ImageEntry>, String> {
+    catalog.list_folder_images(&folder_id)
+}
+
 /// Starts the Tauri application runtime.
 ///
 /// # Panics
 ///
-/// Panics if the Tauri context or window runtime fails to initialize.
+/// Panics if the Tauri context, local data directory, or window runtime fails to initialize.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
     let _ = serde_json::Value::Null;
+
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_info])
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .expect("failed to resolve app local data directory");
+            let catalog = Arc::new(
+                CatalogService::new(data_dir, Box::new(NativeFolderPicker))
+                    .expect("failed to initialize Shiori catalog"),
+            );
+            app.manage(catalog);
+            Ok(())
+        })
+        .register_asynchronous_uri_scheme_protocol("shiori", |ctx, request, responder| {
+            let Some(catalog) = ctx.app_handle().try_state::<Arc<CatalogService>>() else {
+                let fallback = Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .body(b"catalog unavailable".to_vec())
+                    .expect("fallback response");
+                responder.respond(fallback);
+                return;
+            };
+            let service = Arc::clone(&catalog);
+            let uri_path = request.uri().path().to_string();
+
+            tauri::async_runtime::spawn_blocking(move || {
+                let out = handle_protocol_request(&service, &uri_path);
+                let status =
+                    StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let response = Response::builder()
+                    .status(status)
+                    .header(header::CONTENT_TYPE, out.content_type)
+                    .header(header::CACHE_CONTROL, "private, max-age=3600")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(out.body)
+                    .expect("valid protocol HTTP response");
+                responder.respond(response);
+            });
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_info,
+            list_libraries,
+            add_library,
+            remove_library,
+            rescan_library,
+            list_library_folders,
+            list_folder_images,
+        ])
         .run(context)
         .expect("error while running Shiori Tauri application");
 }
@@ -52,5 +155,6 @@ mod tests {
         assert!(info.supported_formats.contains(&"jpg"));
         assert!(info.supported_formats.contains(&"gif"));
         assert!(info.supported_formats.contains(&"webp"));
+        assert!(info.supported_formats.contains(&"avif"));
     }
 }
