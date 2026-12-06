@@ -2,13 +2,28 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use crate::models::ImageEntry;
-
 const INDEX_MAGIC: &[u8; 8] = b"SHIORI01";
 const INDEXES_DIR_NAME: &str = "indexes";
 const MAX_PERSISTED_DIRS: usize = 500_000;
 const MAX_PERSISTED_IMAGES_PER_DIR: usize = 1_000_000;
 const MAX_STRING_BYTES: usize = 65_536;
+
+const FLAG_IS_ANIMATED_GIF: u8 = 0b0000_0001;
+const FLAG_HAS_DIMENSIONS: u8 = 0b0000_0010;
+const FLAG_GIF_CHECKED: u8 = 0b0000_0100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedImage {
+    pub id: String,
+    pub name: String,
+    pub extension: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub is_animated_gif: bool,
+    pub gif_checked: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedDir {
@@ -16,7 +31,7 @@ pub struct PersistedDir {
     pub name: String,
     pub relative_path: String,
     pub dir_modified_ms: u64,
-    pub images: Vec<ImageEntry>,
+    pub images: Vec<PersistedImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,10 +121,13 @@ fn encode_index<W: Write>(w: &mut W, index: &PersistedLibraryIndex) -> std::io::
             w.write_all(&img.modified_ms.to_le_bytes())?;
             let mut flags = 0u8;
             if img.is_animated_gif {
-                flags |= 0b0000_0001;
+                flags |= FLAG_IS_ANIMATED_GIF;
             }
             if img.width.is_some() && img.height.is_some() {
-                flags |= 0b0000_0010;
+                flags |= FLAG_HAS_DIMENSIONS;
+            }
+            if img.gif_checked {
+                flags |= FLAG_GIF_CHECKED;
             }
             w.write_all(&[flags])?;
             if let (Some(width), Some(height)) = (img.width, img.height) {
@@ -209,20 +227,23 @@ fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
             let size_bytes = r.read_u64()?;
             let modified_ms = r.read_u64()?;
             let flags = r.read_u8()?;
-            let is_animated_gif = (flags & 0b0000_0001) != 0;
-            let (width, height) = if (flags & 0b0000_0010) != 0 {
+            let is_animated_gif = (flags & FLAG_IS_ANIMATED_GIF) != 0;
+            let gif_checked =
+                !extension.eq_ignore_ascii_case("gif") || (flags & FLAG_GIF_CHECKED) != 0;
+            let (width, height) = if (flags & FLAG_HAS_DIMENSIONS) != 0 {
                 (Some(r.read_u32()?), Some(r.read_u32()?))
             } else {
                 (None, None)
             };
 
-            images.push(ImageEntry {
+            images.push(PersistedImage {
                 id,
                 name: img_name,
                 extension,
                 size_bytes,
                 modified_ms,
                 is_animated_gif,
+                gif_checked,
                 width,
                 height,
             });
@@ -261,23 +282,25 @@ mod tests {
                 relative_path: "One Piece/Chapitre 1".to_string(),
                 dir_modified_ms: 1_760_000_000_000,
                 images: vec![
-                    ImageEntry {
+                    PersistedImage {
                         id: "img_1".to_string(),
                         name: "01.webp".to_string(),
                         extension: "webp".to_string(),
                         size_bytes: 123_456,
                         modified_ms: 1_760_000_000_123,
                         is_animated_gif: false,
+                        gif_checked: true,
                         width: Some(800),
                         height: Some(1200),
                     },
-                    ImageEntry {
+                    PersistedImage {
                         id: "img_2".to_string(),
                         name: "02.gif".to_string(),
                         extension: "gif".to_string(),
                         size_bytes: 654_321,
                         modified_ms: 1_760_000_000_456,
                         is_animated_gif: true,
+                        gif_checked: true,
                         width: None,
                         height: None,
                     },

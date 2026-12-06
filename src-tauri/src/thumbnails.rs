@@ -1,8 +1,9 @@
 use std::fs;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
 use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 pub const MAX_THUMB_DIMENSION: u32 = 360;
 pub const COMPACT_THUMB_DIMENSION: u32 = 96;
 pub const MAX_SOURCE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+pub const DEFAULT_MAX_THUMB_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 pub const CACHE_VERSION_PREFIX: &str = "v2_";
 const JPEG_THUMB_QUALITY: u8 = 78;
 const MAX_DECODE_DIMENSION: u32 = 16_384;
@@ -74,10 +76,43 @@ pub fn cache_stem_for(
     format!("{CACHE_VERSION_PREFIX}{}_{hex}", size.cache_tag())
 }
 
-/// Removes legacy unversioned thumbnail files (e.g. old lossless `.webp` files from v1)
-/// from `cache_dir` so disk space is reclaimed after upgrading to the v2 pipeline.
-pub fn cleanup_legacy_thumbnails(cache_dir: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(cache_dir) else {
+/// Extracts the 2-character hex shard subdirectory prefix from a cache stem (`v2_<size>_<hex>`).
+fn shard_prefix(stem: &str) -> &str {
+    stem.rsplit('_')
+        .next()
+        .and_then(|hex| hex.get(..2))
+        .filter(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or("00")
+}
+
+/// Returns the sharded subdirectory (`<cache_dir>/<prefix2>`) for a given cache stem.
+#[must_use]
+pub fn sharded_cache_dir(cache_dir: &Path, stem: &str) -> PathBuf {
+    cache_dir.join(shard_prefix(stem))
+}
+
+/// Returns the per-library cache root (`<thumbnails_root>/<library_id>`).
+#[must_use]
+pub fn library_cache_dir(thumbnails_root: &Path, library_id: &str) -> PathBuf {
+    if is_safe_cache_segment(library_id) {
+        thumbnails_root.join(library_id)
+    } else {
+        thumbnails_root.join("_invalid")
+    }
+}
+
+fn is_safe_cache_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 80
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Removes legacy flat thumbnail files at the root of `thumbnails_root` (both v1 lossless WebP
+/// and pre-sharding flat v2 files) so disk space is reclaimed after upgrading to sharded storage.
+pub fn cleanup_legacy_thumbnails(thumbnails_root: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(thumbnails_root) else {
         return 0;
     };
     let mut removed = 0usize;
@@ -88,15 +123,96 @@ pub fn cleanup_legacy_thumbnails(cache_dir: &Path) -> usize {
         if !file_type.is_file() {
             continue;
         }
-        let file_name = entry.file_name();
-        let Some(name_str) = file_name.to_str() else {
-            continue;
-        };
-        if !name_str.starts_with(CACHE_VERSION_PREFIX) && fs::remove_file(entry.path()).is_ok() {
+        if fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+/// Purges all cached thumbnails belonging to a removed library.
+/// Returns the number of thumbnail files deleted.
+pub fn purge_library_thumbnails(thumbnails_root: &Path, library_id: &str) -> usize {
+    if !is_safe_cache_segment(library_id) {
+        return 0;
+    }
+    let lib_dir = thumbnails_root.join(library_id);
+    if !lib_dir.is_dir() {
+        return 0;
+    }
+    let mut files = Vec::new();
+    collect_cache_files(&lib_dir, 0, &mut files);
+    let count = files.len();
+    let _ = fs::remove_dir_all(&lib_dir);
+    count
+}
+
+/// Enforces a maximum byte budget across all cached thumbnails under `thumbnails_root`,
+/// evicting the oldest files (by modification timestamp) first until total size `<= max_bytes`.
+/// Returns the number of evicted files.
+pub fn enforce_cache_size_limit(thumbnails_root: &Path, max_bytes: u64) -> usize {
+    if !thumbnails_root.is_dir() {
+        return 0;
+    }
+
+    let mut files: Vec<(PathBuf, u64, u128)> = Vec::new();
+    collect_cache_files(thumbnails_root, 0, &mut files);
+
+    let mut total_bytes: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    if total_bytes <= max_bytes {
+        return 0;
+    }
+
+    // Oldest modification time first; tie-break by path for deterministic eviction
+    files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+    let mut evicted = 0usize;
+    for (path, size, _) in files {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+            evicted += 1;
+            if let Some(parent) = path.parent()
+                && parent != thumbnails_root
+            {
+                // Best-effort cleanup of empty shard directories
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+    evicted
+}
+
+fn collect_cache_files(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64, u128)>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_cache_files(&path, depth + 1, out);
+        } else if file_type.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            let mtime_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            out.push((path, meta.len(), mtime_nanos));
+        }
+    }
 }
 
 /// Returns cached thumbnail bytes for the requested `ThumbnailSize` (creating and caching
@@ -143,13 +259,14 @@ pub fn try_read_cached_thumbnail(
     size: ThumbnailSize,
 ) -> Option<(Vec<u8>, &'static str)> {
     let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
-    let jpg_cache_path = cache_dir.join(format!("{stem}.jpg"));
+    let shard_dir = sharded_cache_dir(cache_dir, &stem);
+    let jpg_cache_path = shard_dir.join(format!("{stem}.jpg"));
     if let Ok(existing) = fs::read(&jpg_cache_path)
         && !existing.is_empty()
     {
         return Some((existing, "image/jpeg"));
     }
-    let webp_cache_path = cache_dir.join(format!("{stem}.webp"));
+    let webp_cache_path = shard_dir.join(format!("{stem}.webp"));
     if let Ok(existing) = fs::read(&webp_cache_path)
         && !existing.is_empty()
     {
@@ -187,9 +304,10 @@ pub fn get_or_create_thumbnail_sized(
     }
 
     let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
+    let shard_dir = sharded_cache_dir(cache_dir, &stem);
     let (bytes, mime, cache_ext) = generate_thumbnail_bytes(source_path, extension, size)?;
-    let target = cache_dir.join(format!("{stem}.{cache_ext}"));
-    let _ = write_cache_atomic(cache_dir, &target, &bytes);
+    let target = shard_dir.join(format!("{stem}.{cache_ext}"));
+    let _ = write_cache_atomic(&shard_dir, &target, &bytes);
 
     Ok((bytes, mime))
 }
@@ -353,37 +471,98 @@ fn write_cache_atomic(cache_dir: &Path, target: &Path, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Quickly inspects up to the first 128 KiB of a GIF file to detect whether it contains
-/// more than one Graphics Control Extension, avoiding full pixel decoding during folder scans.
+/// Parses GIF block headers in streaming mode (skipping LZW sub-blocks via `seek_relative`
+/// without decoding pixels or capping at 128 KiB) to accurately detect whether a GIF contains
+/// at least two image frames.
 #[must_use]
-pub fn detect_animated_gif_fast(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(mut file) = fs::File::open(path) else {
+pub fn detect_animated_gif(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else {
         return false;
     };
-    let mut buf = vec![0u8; 131_072];
-    let Ok(read_len) = file.read(&mut buf) else {
+    let mut reader = BufReader::with_capacity(8 * 1024, file);
+
+    let mut header = [0u8; 13];
+    if reader.read_exact(&mut header).is_err() {
         return false;
-    };
-    buf.truncate(read_len);
-    if buf.len() < 13 || (&buf[..6] != b"GIF89a" && &buf[..6] != b"GIF87a") {
+    }
+    if &header[..6] != b"GIF89a" && &header[..6] != b"GIF87a" {
         return false;
     }
 
-    let mut gce_count = 0usize;
-    let mut idx = 13usize;
-    while idx + 2 < buf.len() {
-        if buf[idx] == 0x21 && buf[idx + 1] == 0xF9 && buf[idx + 2] == 0x04 {
-            gce_count += 1;
-            if gce_count >= 2 {
-                return true;
-            }
-            idx += 8;
-        } else {
-            idx += 1;
+    // Skip Global Color Table if present (bit 7 of packed field at byte 10)
+    let packed = header[10];
+    if (packed & 0x80) != 0 {
+        let gct_entries = 1i64 << ((packed & 0x07) + 1);
+        if reader.seek_relative(gct_entries * 3).is_err() {
+            return false;
         }
     }
-    false
+
+    let mut frame_count = 0usize;
+    let mut marker = [0u8; 1];
+
+    loop {
+        if reader.read_exact(&mut marker).is_err() {
+            return false;
+        }
+        match marker[0] {
+            // Image Descriptor
+            0x2C => {
+                frame_count += 1;
+                if frame_count >= 2 {
+                    return true;
+                }
+                let mut desc = [0u8; 9];
+                if reader.read_exact(&mut desc).is_err() {
+                    return false;
+                }
+                // Skip Local Color Table if present
+                let lct_packed = desc[8];
+                if (lct_packed & 0x80) != 0 {
+                    let lct_entries = 1i64 << ((lct_packed & 0x07) + 1);
+                    if reader.seek_relative(lct_entries * 3).is_err() {
+                        return false;
+                    }
+                }
+                // Skip LZW Minimum Code Size byte + compressed image data sub-blocks
+                if reader.seek_relative(1).is_err() {
+                    return false;
+                }
+                if !skip_gif_sub_blocks(&mut reader) {
+                    return false;
+                }
+            }
+            // Extension Introducer
+            0x21 => {
+                // Skip extension label byte + extension sub-blocks
+                if reader.seek_relative(1).is_err() {
+                    return false;
+                }
+                if !skip_gif_sub_blocks(&mut reader) {
+                    return false;
+                }
+            }
+            // Trailer (end of GIF stream)
+            0x3B => return false,
+            _ => return false,
+        }
+    }
+}
+
+fn skip_gif_sub_blocks<R: Read + Seek>(reader: &mut BufReader<R>) -> bool {
+    let mut len_buf = [0u8; 1];
+    loop {
+        if reader.read_exact(&mut len_buf).is_err() {
+            return false;
+        }
+        let block_len = len_buf[0];
+        if block_len == 0 {
+            return true;
+        }
+        if reader.seek_relative(i64::from(block_len)).is_err() {
+            return false;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -479,15 +658,20 @@ mod tests {
         let cache_dir = dir.path().join("thumbs");
         fs::create_dir_all(&cache_dir).expect("cache dir");
 
-        // Seed legacy v1 cache file + a v2 cache file
+        // Seed legacy flat files + a sharded v2 cache file under a library subdirectory
         let legacy = cache_dir.join("deadbeef0123456789abcdef01234567.webp");
-        let modern = cache_dir.join("v2_360_0123456789abcdef0123456789abcdef.jpg");
+        let legacy_flat_v2 = cache_dir.join("v2_360_0123456789abcdef0123456789abcdef.jpg");
+        let sharded_dir = cache_dir.join("lib_demo").join("01");
+        fs::create_dir_all(&sharded_dir).expect("sharded dir");
+        let modern = sharded_dir.join("v2_360_0123456789abcdef0123456789abcdef.jpg");
         fs::write(&legacy, b"legacy-lossless-webp").expect("write legacy");
-        fs::write(&modern, b"v2-thumb").expect("write modern");
+        fs::write(&legacy_flat_v2, b"legacy-flat-v2").expect("write legacy flat v2");
+        fs::write(&modern, b"v2-sharded-thumb").expect("write modern");
 
         let removed = cleanup_legacy_thumbnails(&cache_dir);
-        assert_eq!(removed, 1);
+        assert_eq!(removed, 2);
         assert!(!legacy.exists());
+        assert!(!legacy_flat_v2.exists());
         assert!(modern.exists());
 
         // AVIF produces a compact JPEG placeholder instead of returning raw AVIF bytes
@@ -534,7 +718,7 @@ mod tests {
             encoder.encode_frames(vec![f1, f2]).expect("encode gif");
         }
 
-        assert!(detect_animated_gif_fast(&gif_path));
+        assert!(detect_animated_gif(&gif_path));
 
         let size = fs::metadata(&gif_path).expect("meta").len();
         let (thumb, mime) =
@@ -542,6 +726,74 @@ mod tests {
                 .expect("gif thumb");
         assert_eq!(mime, "image/jpeg");
         assert!(!thumb.is_empty());
+    }
+
+    #[test]
+    fn detects_animated_gif_when_first_frame_exceeds_128_kib() {
+        let dir = tempdir().expect("tempdir");
+        let gif_path = dir.path().join("large_first_frame.gif");
+
+        // Build a valid GIF89a whose first frame LZW payload exceeds 200 KiB
+        // (well past the legacy 128 KiB scan limit), followed by a second frame.
+        let mut bytes: Vec<u8> = Vec::with_capacity(220 * 1024);
+        bytes.extend_from_slice(b"GIF89a");
+        // Logical Screen Descriptor: 1x1, GCT flag=1, 2 colors (6 bytes GCT)
+        bytes.extend_from_slice(&[1, 0, 1, 0, 0x80, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        // Frame 1 descriptor + LZW min code size + 850 sub-blocks of 250 bytes (~212 KiB)
+        bytes.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2]);
+        for _ in 0..850 {
+            bytes.push(250);
+            bytes.extend(std::iter::repeat_n(0x44u8, 250));
+        }
+        bytes.push(0); // end of Frame 1 sub-blocks
+        // Frame 2 descriptor + tiny LZW block + trailer
+        bytes.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+
+        fs::write(&gif_path, &bytes).expect("write large gif");
+        assert!(bytes.len() > 200 * 1024);
+        assert!(detect_animated_gif(&gif_path));
+
+        // Single-frame GIF with >200 KiB payload must still return false
+        let static_path = dir.path().join("large_static.gif");
+        let mut static_bytes = bytes[..bytes.len() - 16].to_vec();
+        static_bytes.push(0x3B);
+        fs::write(&static_path, &static_bytes).expect("write large static gif");
+        assert!(!detect_animated_gif(&static_path));
+    }
+
+    #[test]
+    fn enforces_cache_size_limit_evicting_oldest_and_purges_library_cache() {
+        let dir = tempdir().expect("tempdir");
+        let thumbs_root = dir.path().join("thumbnails");
+        let lib_a = library_cache_dir(&thumbs_root, "lib_alpha");
+        let lib_b = library_cache_dir(&thumbs_root, "lib_beta");
+        fs::create_dir_all(lib_a.join("aa")).expect("lib a shard");
+        fs::create_dir_all(lib_b.join("bb")).expect("lib b shard");
+
+        let oldest = lib_a.join("aa").join("v2_360_aa01.jpg");
+        let middle = lib_a.join("aa").join("v2_360_aa02.jpg");
+        let newest = lib_b.join("bb").join("v2_360_bb01.jpg");
+
+        fs::write(&oldest, vec![1u8; 4_000]).expect("write oldest");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        fs::write(&middle, vec![2u8; 4_000]).expect("write middle");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        fs::write(&newest, vec![3u8; 4_000]).expect("write newest");
+
+        // Total is 12,000 bytes; cap at 8,500 bytes -> must evict `oldest` only
+        let evicted = enforce_cache_size_limit(&thumbs_root, 8_500);
+        assert_eq!(evicted, 1);
+        assert!(!oldest.exists());
+        assert!(middle.exists());
+        assert!(newest.exists());
+
+        // Purging lib_alpha deletes `middle` while preserving `lib_beta`
+        let purged = purge_library_thumbnails(&thumbs_root, "lib_alpha");
+        assert_eq!(purged, 1);
+        assert!(!middle.exists());
+        assert!(!lib_a.exists());
+        assert!(newest.exists());
     }
 
     #[test]
