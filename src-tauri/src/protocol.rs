@@ -1,4 +1,6 @@
-use std::fs;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
@@ -7,27 +9,69 @@ use crate::thumbnails::{
     library_cache_dir, try_read_cached_thumbnail,
 };
 
+pub const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable";
+pub const CACHE_CONTROL_REVALIDATE: &str = "private, max-age=3600, must-revalidate";
+pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
+
+pub struct ProtocolRequest<'a> {
+    pub path_and_query: &'a str,
+    pub if_none_match: Option<&'a str>,
+    pub range: Option<&'a str>,
+}
+
 pub struct ProtocolResponse {
     pub status: u16,
     pub content_type: &'static str,
+    pub cache_control: &'static str,
+    pub etag: Option<String>,
+    pub accept_ranges: Option<&'static str>,
+    pub content_range: Option<String>,
+    pub content_length: usize,
     pub body: Vec<u8>,
 }
 
-/// Pure, synchronous handler for `shiori://localhost/<kind>/<image_id>` (and
-/// `http://shiori.localhost/<kind>/<image_id>` on Windows WebView2).
-///
-/// Supported routes:
-/// - `/image/<image_id>` -> full original image bytes with exact MIME type
-/// - `/thumb/<image_id>` -> cached 360px grid thumbnail bytes (JPEG or WebP if transparent)
-/// - `/thumb/compact/<image_id>` -> cached 96px compact thumbnail bytes
+/// Convenience wrapper for requests without conditional or range headers.
 #[must_use]
 pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> ProtocolResponse {
-    let trimmed = uri_path.trim_matches('/');
+    handle_protocol_request_with_headers(
+        catalog,
+        ProtocolRequest {
+            path_and_query: uri_path,
+            if_none_match: None,
+            range: None,
+        },
+    )
+}
+
+/// Pure, synchronous handler for `shiori://localhost/<kind>/<image_id>[?v=<mtime>-<size>]`
+/// (and `http://shiori.localhost/...` on Windows WebView2).
+///
+/// Supported routes:
+/// - `/image/<image_id>` -> full or `206` ranged original image bytes with `ETag`, `Accept-Ranges`
+/// - `/thumb/<image_id>` -> cached 360px grid thumbnail bytes (JPEG or WebP if transparent)
+/// - `/thumb/compact/<image_id>` -> cached 96px compact thumbnail bytes
+///
+/// Caching behavior:
+/// - Versioned URLs (`?v=<modified_ms>-<size_bytes>`) matching the current file receive
+///   `Cache-Control: private, max-age=31536000, immutable`.
+/// - Unversioned URLs receive `ETag` + `must-revalidate` and return `304 Not Modified` on match.
+/// - Cached thumbnails are served directly from disk without re-walking the source directory tree.
+#[must_use]
+pub fn handle_protocol_request_with_headers(
+    catalog: &CatalogService,
+    req: ProtocolRequest<'_>,
+) -> ProtocolResponse {
+    let (raw_path, query) = match req.path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (req.path_and_query, None),
+    };
+
+    let trimmed = raw_path.trim_matches('/');
     let Some((kind, raw_rest)) = trimmed.split_once('/') else {
         return plain_error(400, b"invalid shiori protocol route");
     };
 
-    let (thumb_size, raw_id) = if kind == "thumb" {
+    let (thumb_size, image_id) = if kind == "thumb" {
         if let Some(id) = raw_rest.strip_prefix("compact/") {
             (ThumbnailSize::Compact, id)
         } else if let Some(id) = raw_rest.strip_prefix("grid/") {
@@ -39,8 +83,6 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
         (ThumbnailSize::Grid, raw_rest)
     };
 
-    // Strip any query string or extra segment, and enforce safe identifier charset
-    let image_id = raw_id.split('?').next().unwrap_or("");
     if image_id.is_empty()
         || image_id.len() > 80
         || !image_id
@@ -50,30 +92,71 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
         return plain_error(400, b"invalid image identifier");
     }
 
-    let record = match catalog.resolve_verified_image(image_id) {
-        Ok(rec) => rec,
-        Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
-        Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
-    };
+    let query_version = query.and_then(extract_version_param);
 
     match kind {
         "image" => {
+            let record = match catalog.resolve_verified_image(image_id) {
+                Ok(rec) => rec,
+                Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+                Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
+            };
+
             if record.size_bytes > MAX_SOURCE_IMAGE_BYTES {
                 return plain_error(413, b"image exceeds size limit");
             }
-            match fs::read(&record.absolute_path) {
-                Ok(bytes) => ProtocolResponse {
-                    status: 200,
-                    content_type: mime_for_extension(record.extension),
-                    body: bytes,
-                },
-                Err(_) => plain_error(404, b"failed to read image file"),
+
+            let cache_control =
+                cache_control_for_version(query_version, record.modified_ms, record.size_bytes);
+            let etag = format!(
+                "\"img-{}-{}-{}\"",
+                record.image_id, record.modified_ms, record.size_bytes
+            );
+
+            if req
+                .if_none_match
+                .is_some_and(|inm| if_none_match_matches(inm, &etag))
+            {
+                return not_modified(cache_control, etag);
             }
+
+            let content_type = mime_for_extension(record.extension);
+            serve_image_file(
+                &record.absolute_path,
+                content_type,
+                cache_control,
+                etag,
+                req.range,
+            )
         }
         "thumb" => {
+            // Fast path: resolve purely from in-memory index (no `symlink_metadata` chain walk)
+            let record = match catalog.resolve_cached_image_meta(image_id) {
+                Ok(rec) => rec,
+                Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+                Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
+            };
+
+            let cache_control =
+                cache_control_for_version(query_version, record.modified_ms, record.size_bytes);
+            let cache_key = cache_stem_for(
+                &record.image_id,
+                record.size_bytes,
+                record.modified_ms,
+                thumb_size,
+            );
+            let etag = format!("\"{cache_key}\"");
+
+            if req
+                .if_none_match
+                .is_some_and(|inm| if_none_match_matches(inm, &etag))
+            {
+                return not_modified(cache_control, etag);
+            }
+
             let lib_cache = library_cache_dir(catalog.thumbnails_dir(), &record.library_id);
 
-            // Fast path: disk cache hits bypass the generation queue completely
+            // Disk cache hits bypass both symlink verification and the generation queue
             if let Some((bytes, mime)) = try_read_cached_thumbnail(
                 &lib_cache,
                 &record.image_id,
@@ -81,23 +164,30 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
                 record.modified_ms,
                 thumb_size,
             ) {
+                let len = bytes.len();
                 return ProtocolResponse {
                     status: 200,
                     content_type: mime,
+                    cache_control,
+                    etag: Some(etag),
+                    accept_ranges: None,
+                    content_range: None,
+                    content_length: len,
                     body: bytes,
                 };
+            }
+
+            // Cache miss: strict containment verification is mandatory before reading the original
+            match catalog.verify_image_record(&record) {
+                Ok(()) => {}
+                Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+                Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
             }
 
             if record.extension == "gif" {
                 catalog.ensure_gif_animated_checked(&record.image_id, &record.absolute_path);
             }
 
-            let cache_key = cache_stem_for(
-                &record.image_id,
-                record.size_bytes,
-                record.modified_ms,
-                thumb_size,
-            );
             let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.size_bytes);
             let cancel = CancellationToken::new();
 
@@ -117,16 +207,186 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
                     )
                 },
             ) {
-                Ok((bytes, mime)) => ProtocolResponse {
-                    status: 200,
-                    content_type: mime,
-                    body: bytes,
-                },
+                Ok((bytes, mime)) => {
+                    let len = bytes.len();
+                    ProtocolResponse {
+                        status: 200,
+                        content_type: mime,
+                        cache_control,
+                        etag: Some(etag),
+                        accept_ranges: None,
+                        content_range: None,
+                        content_length: len,
+                        body: bytes,
+                    }
+                }
                 Err(_) => plain_error(500, b"failed to generate thumbnail"),
             }
         }
         _ => plain_error(404, b"unknown protocol endpoint"),
     }
+}
+
+fn serve_image_file(
+    path: &Path,
+    content_type: &'static str,
+    cache_control: &'static str,
+    etag: String,
+    range_header: Option<&str>,
+) -> ProtocolResponse {
+    let Ok(mut file) = File::open(path) else {
+        return plain_error(404, b"failed to read image file");
+    };
+    let Ok(meta) = file.metadata() else {
+        return plain_error(404, b"failed to read image metadata");
+    };
+    let total_len = meta.len();
+    if total_len > MAX_SOURCE_IMAGE_BYTES {
+        return plain_error(413, b"image exceeds size limit");
+    }
+
+    if let Some(range_raw) = range_header {
+        match parse_byte_range(range_raw, total_len) {
+            Ok((start, end)) => {
+                let slice_len_u64 = end - start + 1;
+                let Ok(slice_len) = usize::try_from(slice_len_u64) else {
+                    return plain_error(416, b"invalid byte range");
+                };
+                if file.seek(SeekFrom::Start(start)).is_err() {
+                    return plain_error(500, b"failed to seek image file");
+                }
+                let mut body = Vec::with_capacity(slice_len);
+                if file.take(slice_len_u64).read_to_end(&mut body).is_err() {
+                    return plain_error(500, b"failed to read image range");
+                }
+                let len = body.len();
+                return ProtocolResponse {
+                    status: 206,
+                    content_type,
+                    cache_control,
+                    etag: Some(etag),
+                    accept_ranges: Some("bytes"),
+                    content_range: Some(format!("bytes {start}-{end}/{total_len}")),
+                    content_length: len,
+                    body,
+                };
+            }
+            Err(()) => {
+                return ProtocolResponse {
+                    status: 416,
+                    content_type: "text/plain; charset=utf-8",
+                    cache_control: CACHE_CONTROL_NO_STORE,
+                    etag: None,
+                    accept_ranges: Some("bytes"),
+                    content_range: Some(format!("bytes */{total_len}")),
+                    content_length: 0,
+                    body: Vec::new(),
+                };
+            }
+        }
+    }
+
+    let capacity = usize::try_from(total_len).unwrap_or(0);
+    let mut body = Vec::with_capacity(capacity);
+    if file.read_to_end(&mut body).is_err() {
+        return plain_error(404, b"failed to read image file");
+    }
+    let len = body.len();
+    ProtocolResponse {
+        status: 200,
+        content_type,
+        cache_control,
+        etag: Some(etag),
+        accept_ranges: Some("bytes"),
+        content_range: None,
+        content_length: len,
+        body,
+    }
+}
+
+fn extract_version_param(query: &str) -> Option<&str> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == "v" && !v.is_empty() {
+            Some(v)
+        } else {
+            None
+        }
+    })
+}
+
+fn cache_control_for_version(
+    query_version: Option<&str>,
+    modified_ms: u64,
+    size_bytes: u64,
+) -> &'static str {
+    let Some(v) = query_version else {
+        return CACHE_CONTROL_REVALIDATE;
+    };
+    let Some((m_str, s_str)) = v.split_once('-') else {
+        return CACHE_CONTROL_REVALIDATE;
+    };
+    if m_str.parse::<u64>().ok() == Some(modified_ms)
+        && s_str.parse::<u64>().ok() == Some(size_bytes)
+    {
+        CACHE_CONTROL_IMMUTABLE
+    } else {
+        CACHE_CONTROL_REVALIDATE
+    }
+}
+
+fn if_none_match_matches(header_value: &str, current_etag: &str) -> bool {
+    let trimmed = header_value.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let target = current_etag.trim();
+    trimmed.split(',').any(|candidate| {
+        let tag = candidate.trim();
+        let normalized = tag.strip_prefix("W/").unwrap_or(tag);
+        normalized == target
+    })
+}
+
+/// Parses a single HTTP `Range: bytes=...` specification into an inclusive `(start, end)` pair.
+fn parse_byte_range(header: &str, total_len: u64) -> Result<(u64, u64), ()> {
+    if total_len == 0 {
+        return Err(());
+    }
+    let spec = header.trim().strip_prefix("bytes=").ok_or(())?.trim();
+    if spec.contains(',') {
+        return Err(());
+    }
+    let (start_str, end_str) = spec.split_once('-').ok_or(())?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+
+    if start_str.is_empty() {
+        // Suffix range: `bytes=-N` (last N bytes)
+        let suffix_len: u64 = end_str.parse().map_err(|_| ())?;
+        if suffix_len == 0 {
+            return Err(());
+        }
+        let start = total_len.saturating_sub(suffix_len);
+        return Ok((start, total_len - 1));
+    }
+
+    let start: u64 = start_str.parse().map_err(|_| ())?;
+    if start >= total_len {
+        return Err(());
+    }
+
+    let end = if end_str.is_empty() {
+        total_len - 1
+    } else {
+        let parsed_end: u64 = end_str.parse().map_err(|_| ())?;
+        if parsed_end < start {
+            return Err(());
+        }
+        parsed_end.min(total_len - 1)
+    };
+
+    Ok((start, end))
 }
 
 #[must_use]
@@ -146,10 +406,28 @@ pub fn mime_for_extension(ext: &str) -> &'static str {
     }
 }
 
+fn not_modified(cache_control: &'static str, etag: String) -> ProtocolResponse {
+    ProtocolResponse {
+        status: 304,
+        content_type: "application/octet-stream",
+        cache_control,
+        etag: Some(etag),
+        accept_ranges: None,
+        content_range: None,
+        content_length: 0,
+        body: Vec::new(),
+    }
+}
+
 fn plain_error(status: u16, msg: &[u8]) -> ProtocolResponse {
     ProtocolResponse {
         status,
         content_type: "text/plain; charset=utf-8",
+        cache_control: CACHE_CONTROL_NO_STORE,
+        etag: None,
+        accept_ranges: None,
+        content_range: None,
+        content_length: msg.len(),
         body: msg.to_vec(),
     }
 }
@@ -159,6 +437,7 @@ mod tests {
     use super::*;
     use crate::catalog::FolderPicker;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use std::fs;
     use std::path::PathBuf;
     use tempfile::tempdir;
 
@@ -194,6 +473,8 @@ mod tests {
         let raw_resp = handle_protocol_request(&catalog, &format!("/image/{image_id}"));
         assert_eq!(raw_resp.status, 200);
         assert_eq!(raw_resp.content_type, "image/png");
+        assert_eq!(raw_resp.accept_ranges, Some("bytes"));
+        assert_eq!(raw_resp.content_length, raw_resp.body.len());
         assert!(raw_resp.body.starts_with(b"\x89PNG"));
 
         let thumb_resp = handle_protocol_request(&catalog, &format!("/thumb/{image_id}"));
@@ -211,5 +492,113 @@ mod tests {
 
         let traversal = handle_protocol_request(&catalog, "/image/../../secret");
         assert_eq!(traversal.status, 400);
+    }
+
+    #[test]
+    fn supports_immutable_versioned_cache_etag_304_and_byte_ranges_206_416() {
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let lib_dir = dir.path().join("Manga");
+        fs::create_dir_all(&lib_dir).expect("lib dir");
+
+        let page_path = lib_dir.join("01.png");
+        let img = RgbaImage::from_pixel(120, 180, Rgba([40, 80, 160, 255]));
+        DynamicImage::ImageRgba8(img)
+            .save_with_format(&page_path, ImageFormat::Png)
+            .expect("save png");
+
+        let catalog =
+            CatalogService::new(data_dir, Box::new(SinglePicker(Some(lib_dir)))).expect("catalog");
+        let scan = catalog
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+        let root_folder = &scan.folders[0];
+        let images = catalog
+            .list_folder_images(&root_folder.id)
+            .expect("list images");
+        let entry = &images[0];
+
+        // 1. Versioned thumbnail URL gets immutable 1-year Cache-Control
+        let versioned_thumb = format!(
+            "/thumb/{}?v={}-{}",
+            entry.id, entry.modified_ms, entry.size_bytes
+        );
+        let resp_v = handle_protocol_request(&catalog, &versioned_thumb);
+        assert_eq!(resp_v.status, 200);
+        assert_eq!(resp_v.cache_control, CACHE_CONTROL_IMMUTABLE);
+        let etag = resp_v.etag.expect("etag present");
+
+        // 2. Unversioned thumbnail URL gets must-revalidate + 304 on matching If-None-Match
+        let unversioned_thumb = format!("/thumb/{}", entry.id);
+        let resp_u = handle_protocol_request(&catalog, &unversioned_thumb);
+        assert_eq!(resp_u.status, 200);
+        assert_eq!(resp_u.cache_control, CACHE_CONTROL_REVALIDATE);
+
+        let resp_304 = handle_protocol_request_with_headers(
+            &catalog,
+            ProtocolRequest {
+                path_and_query: &unversioned_thumb,
+                if_none_match: Some(&etag),
+                range: None,
+            },
+        );
+        assert_eq!(resp_304.status, 304);
+        assert!(resp_304.body.is_empty());
+
+        // 3. Cached thumbnail fast path serves without needing the source file on disk
+        let full_image = handle_protocol_request(&catalog, &format!("/image/{}", entry.id));
+        assert_eq!(full_image.status, 200);
+        let total = full_image.body.len();
+
+        // 4. Byte range request returns 206 Partial Content with exact slice & Content-Range
+        let range_resp = handle_protocol_request_with_headers(
+            &catalog,
+            ProtocolRequest {
+                path_and_query: &format!("/image/{}", entry.id),
+                if_none_match: None,
+                range: Some("bytes=0-15"),
+            },
+        );
+        assert_eq!(range_resp.status, 206);
+        assert_eq!(range_resp.body.len(), 16);
+        assert_eq!(range_resp.body, full_image.body[..16]);
+        assert_eq!(
+            range_resp.content_range.as_deref(),
+            Some(format!("bytes 0-15/{total}").as_str())
+        );
+
+        // Suffix range `bytes=-8`
+        let suffix_resp = handle_protocol_request_with_headers(
+            &catalog,
+            ProtocolRequest {
+                path_and_query: &format!("/image/{}", entry.id),
+                if_none_match: None,
+                range: Some("bytes=-8"),
+            },
+        );
+        assert_eq!(suffix_resp.status, 206);
+        assert_eq!(suffix_resp.body, full_image.body[total - 8..]);
+
+        // Out-of-bounds range returns 416 Range Not Satisfiable
+        let bad_range = handle_protocol_request_with_headers(
+            &catalog,
+            ProtocolRequest {
+                path_and_query: &format!("/image/{}", entry.id),
+                if_none_match: None,
+                range: Some("bytes=9999999-"),
+            },
+        );
+        assert_eq!(bad_range.status, 416);
+        assert_eq!(
+            bad_range.content_range.as_deref(),
+            Some(format!("bytes */{total}").as_str())
+        );
+
+        // Remove source file -> cached thumbnail still hits disk cache without re-walking source path
+        fs::remove_file(&page_path).expect("remove source");
+        let cached_after_delete = handle_protocol_request(&catalog, &versioned_thumb);
+        assert_eq!(cached_after_delete.status, 200);
+        assert_eq!(cached_after_delete.body, resp_v.body);
     }
 }

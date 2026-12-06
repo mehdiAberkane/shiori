@@ -227,7 +227,7 @@ export function ImageViewer({
     const seq = ++decodeSeqRef.current;
 
     const allAlreadyDecoded = targetEntries.every((entry) =>
-      cache.isDecoded(getImageUrl(entry.id)),
+      cache.isDecoded(getImageUrl(entry.id, entry)),
     );
     if (allAlreadyDecoded) {
       setRenderedPageIndex(pageIndex);
@@ -237,7 +237,7 @@ export function ImageViewer({
     void Promise.all(
       targetEntries.map((entry) =>
         cache.ensureDecoded(
-          getImageUrl(entry.id),
+          getImageUrl(entry.id, entry),
           estimateDecodedImageBytes(entry.width, entry.height, entry.sizeBytes),
           entry.isAnimatedGif,
         ),
@@ -265,7 +265,7 @@ export function ImageViewer({
       const entry = images[idx];
       if (!entry) continue;
       candidates.push({
-        url: getImageUrl(entry.id),
+        url: getImageUrl(entry.id, entry),
         estimatedBytes: estimateDecodedImageBytes(
           entry.width,
           entry.height,
@@ -607,7 +607,7 @@ export function ImageViewer({
                 return (
                   <img
                     key={img.id}
-                    src={getImageUrl(img.id)}
+                    src={getImageUrl(img.id, img)}
                     alt={`${folderName} — ${img.name}`}
                     decoding="async"
                     draggable={false}
@@ -624,7 +624,7 @@ export function ImageViewer({
             renderedImage && (
               <img
                 key={renderedImage.id}
-                src={getImageUrl(renderedImage.id)}
+                src={getImageUrl(renderedImage.id, renderedImage)}
                 alt={`${folderName} — ${renderedImage.name}`}
                 decoding="async"
                 draggable={false}

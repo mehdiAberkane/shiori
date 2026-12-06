@@ -42,32 +42,43 @@ const SHIORI_PROTOCOL_ORIGIN = "http://shiori.localhost";
 
 export type ThumbnailSize = "grid" | "compact";
 
+export interface AssetVersion {
+  modifiedMs: number;
+  sizeBytes: number;
+}
+
 export function buildShioriAssetUrl(
   kind: "image" | "thumb",
   imageId: string,
   size: ThumbnailSize = "grid",
+  version?: AssetVersion,
 ): string {
-  if (kind === "thumb" && size === "compact") {
-    return `${SHIORI_PROTOCOL_ORIGIN}/thumb/compact/${encodeURIComponent(imageId)}`;
+  const base =
+    kind === "thumb" && size === "compact"
+      ? `${SHIORI_PROTOCOL_ORIGIN}/thumb/compact/${encodeURIComponent(imageId)}`
+      : `${SHIORI_PROTOCOL_ORIGIN}/${kind}/${encodeURIComponent(imageId)}`;
+  if (!version) {
+    return base;
   }
-  return `${SHIORI_PROTOCOL_ORIGIN}/${kind}/${encodeURIComponent(imageId)}`;
+  return `${base}?v=${encodeURIComponent(`${version.modifiedMs}-${version.sizeBytes}`)}`;
 }
 
 export function getThumbnailUrl(
   imageId: string,
   size: ThumbnailSize = "grid",
+  version?: AssetVersion,
 ): string {
   if (!isTauri()) {
     return mockSvgCoverDataUri(imageId);
   }
-  return buildShioriAssetUrl("thumb", imageId, size);
+  return buildShioriAssetUrl("thumb", imageId, size, version);
 }
 
-export function getImageUrl(imageId: string): string {
+export function getImageUrl(imageId: string, version?: AssetVersion): string {
   if (!isTauri()) {
     return mockSvgCoverDataUri(imageId);
   }
-  return buildShioriAssetUrl("image", imageId);
+  return buildShioriAssetUrl("image", imageId, "grid", version);
 }
 
 export async function getAppInfo(): Promise<AppInfo> {

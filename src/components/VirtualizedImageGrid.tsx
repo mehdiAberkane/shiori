@@ -36,7 +36,7 @@ export function VirtualizedImageGrid({
         >
           <div className="w-full flex-1 overflow-hidden bg-zinc-950">
             <img
-              src={getThumbnailUrl(img.id)}
+              src={getThumbnailUrl(img.id, "grid", img)}
               alt={img.name}
               loading="lazy"
               decoding="async"

@@ -16,7 +16,7 @@ use models::{
     AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, ReadingProgress,
     SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
-use protocol::handle_protocol_request;
+use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
 use reading_progress::ReadingProgressStore;
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -187,17 +187,48 @@ pub fn run() {
                 return;
             };
             let service = Arc::clone(&catalog);
-            let uri_path = request.uri().path().to_string();
+            let path_and_query = request
+                .uri()
+                .path_and_query()
+                .map_or_else(|| request.uri().path().to_string(), ToString::to_string);
+            let if_none_match = request
+                .headers()
+                .get(header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned);
+            let range = request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned);
 
             tauri::async_runtime::spawn_blocking(move || {
-                let out = handle_protocol_request(&service, &uri_path);
+                let out = handle_protocol_request_with_headers(
+                    &service,
+                    ProtocolRequest {
+                        path_and_query: &path_and_query,
+                        if_none_match: if_none_match.as_deref(),
+                        range: range.as_deref(),
+                    },
+                );
                 let status =
                     StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                let response = Response::builder()
+                let mut builder = Response::builder()
                     .status(status)
                     .header(header::CONTENT_TYPE, out.content_type)
-                    .header(header::CACHE_CONTROL, "private, max-age=3600")
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .header(header::CACHE_CONTROL, out.cache_control)
+                    .header(header::CONTENT_LENGTH, out.content_length.to_string())
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+                if let Some(etag) = out.etag {
+                    builder = builder.header(header::ETAG, etag);
+                }
+                if let Some(accept_ranges) = out.accept_ranges {
+                    builder = builder.header(header::ACCEPT_RANGES, accept_ranges);
+                }
+                if let Some(content_range) = out.content_range {
+                    builder = builder.header(header::CONTENT_RANGE, content_range);
+                }
+                let response = builder
                     .body(out.body)
                     .expect("valid protocol HTTP response");
                 responder.respond(response);
