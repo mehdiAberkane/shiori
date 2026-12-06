@@ -4,7 +4,7 @@ use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, get_or_create_thumbnail_sized,
-    try_read_cached_thumbnail,
+    library_cache_dir, try_read_cached_thumbnail,
 };
 
 pub struct ProtocolResponse {
@@ -58,25 +58,27 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
 
     match kind {
         "image" => {
-            if record.entry.size_bytes > MAX_SOURCE_IMAGE_BYTES {
+            if record.size_bytes > MAX_SOURCE_IMAGE_BYTES {
                 return plain_error(413, b"image exceeds size limit");
             }
             match fs::read(&record.absolute_path) {
                 Ok(bytes) => ProtocolResponse {
                     status: 200,
-                    content_type: mime_for_extension(&record.entry.extension),
+                    content_type: mime_for_extension(record.extension),
                     body: bytes,
                 },
                 Err(_) => plain_error(404, b"failed to read image file"),
             }
         }
         "thumb" => {
+            let lib_cache = library_cache_dir(catalog.thumbnails_dir(), &record.library_id);
+
             // Fast path: disk cache hits bypass the generation queue completely
             if let Some((bytes, mime)) = try_read_cached_thumbnail(
-                catalog.thumbnails_dir(),
-                &record.entry.id,
-                record.entry.size_bytes,
-                record.entry.modified_ms,
+                &lib_cache,
+                &record.image_id,
+                record.size_bytes,
+                record.modified_ms,
                 thumb_size,
             ) {
                 return ProtocolResponse {
@@ -86,13 +88,17 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
                 };
             }
 
+            if record.extension == "gif" {
+                catalog.ensure_gif_animated_checked(&record.image_id, &record.absolute_path);
+            }
+
             let cache_key = cache_stem_for(
-                &record.entry.id,
-                record.entry.size_bytes,
-                record.entry.modified_ms,
+                &record.image_id,
+                record.size_bytes,
+                record.modified_ms,
                 thumb_size,
             );
-            let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.entry.size_bytes);
+            let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.size_bytes);
             let cancel = CancellationToken::new();
 
             match catalog.thumb_queue().run_deduplicated(
@@ -101,12 +107,12 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
                 &cancel,
                 || {
                     get_or_create_thumbnail_sized(
-                        catalog.thumbnails_dir(),
-                        &record.entry.id,
+                        &lib_cache,
+                        &record.image_id,
                         &record.absolute_path,
-                        &record.entry.extension,
-                        record.entry.size_bytes,
-                        record.entry.modified_ms,
+                        record.extension,
+                        record.size_bytes,
+                        record.modified_ms,
                         thumb_size,
                     )
                 },
