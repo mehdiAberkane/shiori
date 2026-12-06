@@ -6,9 +6,12 @@ import {
   mockListFolderImages,
   mockListLibraries,
   mockListLibraryFolders,
+  mockListReadingProgress,
   mockRemoveLibrary,
   mockRescanLibrary,
+  mockSetFolderReadStatus,
   mockSvgCoverDataUri,
+  mockUpdateReadingProgress,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type {
@@ -17,6 +20,8 @@ import type {
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
+  ReadingProgress,
+  ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
 } from "../types/catalog";
@@ -27,6 +32,8 @@ export type {
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
+  ReadingProgress,
+  ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
 };
@@ -110,6 +117,43 @@ export async function listFolderImages(folderId: string): Promise<ImageEntry[]> 
     return mockListFolderImages(folderId);
   }
   return invoke<ImageEntry[]>("list_folder_images", { folderId });
+}
+
+export async function listReadingProgress(): Promise<Record<string, ReadingProgress>> {
+  if (!isTauri()) {
+    return mockListReadingProgress();
+  }
+  return invoke<Record<string, ReadingProgress>>("list_reading_progress");
+}
+
+export async function updateReadingProgress(
+  folderId: string,
+  pageIndex: number,
+  totalPages: number,
+): Promise<ReadingProgress> {
+  if (!isTauri()) {
+    return mockUpdateReadingProgress(folderId, pageIndex, totalPages);
+  }
+  return invoke<ReadingProgress>("update_reading_progress", {
+    folderId,
+    pageIndex,
+    totalPages,
+  });
+}
+
+export async function setFolderReadStatus(
+  folderId: string,
+  totalPages: number,
+  read: boolean,
+): Promise<ReadingProgress | null> {
+  if (!isTauri()) {
+    return mockSetFolderReadStatus(folderId, totalPages, read);
+  }
+  return invoke<ReadingProgress | null>("set_folder_read_status", {
+    folderId,
+    totalPages,
+    read,
+  });
 }
 
 export async function subscribeScanEvents(handlers: {

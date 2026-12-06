@@ -6,7 +6,9 @@ import {
   ArrowUp,
   ArrowUpZA,
   BookOpen,
+  CheckCircle2,
   ChevronRight,
+  Circle,
   FolderOpen,
   FolderPlus,
   HardDrive,
@@ -36,19 +38,28 @@ import {
   pushFolderHistory,
 } from "./lib/folderHistory";
 import {
+  findAdjacentReadableFolder,
+  getFolderReadingStatus,
+  getResumePageIndex,
+} from "./lib/readingProgress";
+import {
   type AppInfo,
   type FolderEntry,
   type ImageEntry,
   type LibrarySummary,
+  type ReadingProgress,
   type ScanProgressEvent,
   addLibrary,
   getAppInfo,
   listFolderImages,
   listLibraries,
   listLibraryFolders,
+  listReadingProgress,
   removeLibrary,
   rescanLibrary,
+  setFolderReadStatus,
   subscribeScanEvents,
+  updateReadingProgress,
 } from "./services/backend";
 
 export function App() {
@@ -63,6 +74,9 @@ export function App() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [images, setImages] = useState<ImageEntry[]>([]);
   const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
+  const [progressByFolder, setProgressByFolder] = useState<
+    Record<string, ReadingProgress>
+  >({});
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState<FolderSortMode>("natural");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
@@ -78,6 +92,33 @@ export function App() {
   const selectedLibraryIdRef = useRef<string | null>(selectedLibraryId);
   const currentFolderIdRef = useRef<string | null>(currentFolderId);
   const foldersCountRef = useRef<number>(folders.length);
+  const pendingProgressRef = useRef<{
+    folderId: string;
+    pageIndex: number;
+    totalPages: number;
+  } | null>(null);
+  const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingProgress = useCallback(() => {
+    if (progressTimerRef.current !== null) {
+      clearTimeout(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+    const pending = pendingProgressRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingProgressRef.current = null;
+    void updateReadingProgress(
+      pending.folderId,
+      pending.pageIndex,
+      pending.totalPages,
+    ).catch(() => {
+      // Non-blocking background persistence
+    });
+  }, []);
+
+  useEffect(() => () => flushPendingProgress(), [flushPendingProgress]);
 
   useEffect(() => {
     selectedLibraryIdRef.current = selectedLibraryId;
@@ -136,6 +177,142 @@ export function App() {
   const canGoForward = useMemo(
     () => canGoForwardFolderHistory(folderHistory, validFolderIds),
     [folderHistory, validFolderIds],
+  );
+
+  const previousReadableChapter = useMemo(
+    () => findAdjacentReadableFolder(folderIndex, currentFolder?.id ?? null, -1),
+    [folderIndex, currentFolder],
+  );
+
+  const nextReadableChapter = useMemo(
+    () => findAdjacentReadableFolder(folderIndex, currentFolder?.id ?? null, 1),
+    [folderIndex, currentFolder],
+  );
+
+  const currentFolderProgress = currentFolder
+    ? progressByFolder[currentFolder.id]
+    : undefined;
+  const currentFolderStatus = currentFolder
+    ? getFolderReadingStatus(currentFolderProgress, images.length)
+    : "unread";
+  const currentResumeIndex = getResumePageIndex(
+    currentFolderProgress,
+    images.length,
+  );
+
+  const handleViewerPageChange = useCallback(
+    (folderId: string, pageIndex: number, totalPages: number) => {
+      if (!folderId || totalPages <= 0) {
+        return;
+      }
+      const completed = pageIndex + 1 >= totalPages;
+      const optimistic: ReadingProgress = {
+        folderId,
+        lastPageIndex: pageIndex,
+        totalPages,
+        completed,
+        updatedAtMs: Date.now(),
+      };
+      setProgressByFolder((prev) => {
+        const existing = prev[folderId];
+        if (
+          existing &&
+          existing.lastPageIndex === optimistic.lastPageIndex &&
+          existing.totalPages === optimistic.totalPages &&
+          existing.completed === optimistic.completed
+        ) {
+          return prev;
+        }
+        return { ...prev, [folderId]: optimistic };
+      });
+
+      pendingProgressRef.current = { folderId, pageIndex, totalPages };
+      if (progressTimerRef.current !== null) {
+        clearTimeout(progressTimerRef.current);
+      }
+      progressTimerRef.current = setTimeout(() => {
+        flushPendingProgress();
+      }, 1500);
+    },
+    [flushPendingProgress],
+  );
+
+  const handleCloseViewer = useCallback(() => {
+    flushPendingProgress();
+    setViewerPageIndex(null);
+  }, [flushPendingProgress]);
+
+  const handleToggleCurrentFolderRead = useCallback(async () => {
+    if (!currentFolder || images.length === 0) {
+      return;
+    }
+    flushPendingProgress();
+    const markRead = currentFolderStatus !== "read";
+    try {
+      const updated = await setFolderReadStatus(
+        currentFolder.id,
+        images.length,
+        markRead,
+      );
+      setProgressByFolder((prev) => {
+        const next = { ...prev };
+        if (updated) {
+          next[currentFolder.id] = updated;
+        } else {
+          delete next[currentFolder.id];
+        }
+        return next;
+      });
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    }
+  }, [currentFolder, currentFolderStatus, flushPendingProgress, images.length]);
+
+  const openChapterInViewer = useCallback(
+    async (targetFolder: FolderEntry, startAtEnd = false) => {
+      flushPendingProgress();
+      const requestSeq = ++folderRequestSeqRef.current;
+      setErrorMessage(null);
+
+      try {
+        const nextImages = await listFolderImages(targetFolder.id);
+        if (requestSeq !== folderRequestSeqRef.current) {
+          return;
+        }
+        setCurrentFolderId(targetFolder.id);
+        commitFolderHistory(
+          pushFolderHistory(folderHistoryRef.current, targetFolder.id),
+        );
+        setSearchQuery("");
+        const trail = getBreadcrumb(folderIndex, targetFolder.id);
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          for (const item of trail) {
+            next.add(item.id);
+          }
+          return next;
+        });
+        setImages(nextImages);
+        if (nextImages.length > 0) {
+          const targetIndex = startAtEnd
+            ? nextImages.length - 1
+            : getResumePageIndex(
+                progressByFolder[targetFolder.id],
+                nextImages.length,
+              );
+          setViewerPageIndex(targetIndex);
+        } else {
+          setViewerPageIndex(null);
+        }
+      } catch (err: unknown) {
+        if (requestSeq !== folderRequestSeqRef.current) {
+          return;
+        }
+        setErrorMessage(String(err));
+        setViewerPageIndex(null);
+      }
+    },
+    [commitFolderHistory, flushPendingProgress, folderIndex, progressByFolder],
   );
 
   const openFolderById = useCallback(
@@ -252,11 +429,12 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([getAppInfo(), listLibraries()])
-      .then(async ([appData, libs]) => {
+    void Promise.all([getAppInfo(), listLibraries(), listReadingProgress()])
+      .then(async ([appData, libs, savedProgress]) => {
         if (!active) return;
         setInfo(appData);
         setLibraries(libs);
+        setProgressByFolder(savedProgress);
         if (libs.length > 0) {
           setSelectedLibraryId(libs[0].id);
           await loadLibraryDetails(libs[0].id);
@@ -868,6 +1046,7 @@ export function App() {
                         folders={visibleFolders}
                         selectedFolderId={currentFolder?.id ?? null}
                         showRelativePath={isSearching}
+                        progressByFolder={progressByFolder}
                         onOpenFolder={(folder) => void openFolderById(folder)}
                       />
                     </div>
@@ -884,18 +1063,47 @@ export function App() {
                       : "flex-1"
                   }`}
                 >
-                  <div className="flex shrink-0 items-center justify-between gap-3 px-6 pt-4 pb-3">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-4 pb-3">
                     <h3 className="text-sm font-semibold text-zinc-300">
                       Pages de « {currentFolder.name} » ({images.length})
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() => setViewerPageIndex(0)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-rose-500"
-                    >
-                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                      Lire le chapitre
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleCurrentFolderRead()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:text-white"
+                      >
+                        {currentFolderStatus === "read" ? (
+                          <>
+                            <CheckCircle2
+                              className="h-3.5 w-3.5 text-emerald-400"
+                              aria-hidden="true"
+                            />
+                            Marquer comme non lu
+                          </>
+                        ) : (
+                          <>
+                            <Circle
+                              className="h-3.5 w-3.5 text-zinc-400"
+                              aria-hidden="true"
+                            />
+                            Marquer comme lu
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewerPageIndex(currentResumeIndex)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-rose-500"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        {currentFolderStatus === "in_progress"
+                          ? `Reprendre (p. ${currentResumeIndex + 1}/${images.length})`
+                          : currentFolderStatus === "read"
+                            ? "Relire le chapitre"
+                            : "Lire le chapitre"}
+                      </button>
+                    </div>
                   </div>
                   <div className="min-h-0 flex-1">
                     <VirtualizedImageGrid
@@ -912,10 +1120,26 @@ export function App() {
 
       {viewerPageIndex !== null && currentFolder && images.length > 0 && (
         <ImageViewer
+          key={currentFolder.id}
           folderName={currentFolder.name}
           images={images}
           initialIndex={viewerPageIndex}
-          onClose={() => setViewerPageIndex(null)}
+          onClose={handleCloseViewer}
+          onPageChange={(pageIndex, totalPages) =>
+            handleViewerPageChange(currentFolder.id, pageIndex, totalPages)
+          }
+          previousChapterName={previousReadableChapter?.name ?? null}
+          nextChapterName={nextReadableChapter?.name ?? null}
+          onPreviousChapter={
+            previousReadableChapter
+              ? () => void openChapterInViewer(previousReadableChapter, true)
+              : undefined
+          }
+          onNextChapter={
+            nextReadableChapter
+              ? () => void openChapterInViewer(nextReadableChapter, false)
+              : undefined
+          }
         />
       )}
     </div>

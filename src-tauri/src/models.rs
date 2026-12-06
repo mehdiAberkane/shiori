@@ -78,3 +78,13 @@ pub struct ScanDoneEvent {
     pub scan_duration_ms: u64,
     pub changed: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingProgress {
+    pub folder_id: String,
+    pub last_page_index: usize,
+    pub total_pages: usize,
+    pub completed: bool,
+    pub updated_at_ms: u64,
+}

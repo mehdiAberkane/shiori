@@ -4,17 +4,20 @@ mod command_rules;
 pub mod models;
 pub mod natural_sort;
 pub mod protocol;
+pub mod reading_progress;
 pub mod thumb_queue;
 pub mod thumbnails;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use catalog::{CatalogService, NativeFolderPicker};
 use models::{
-    AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary,
+    AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, ReadingProgress,
     SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
 use protocol::handle_protocol_request;
+use reading_progress::ReadingProgressStore;
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -106,6 +109,33 @@ async fn list_folder_images(
         .map_err(|e| format!("folder images task failed: {e}"))?
 }
 
+#[tauri::command]
+fn list_reading_progress(
+    progress: State<'_, Arc<ReadingProgressStore>>,
+) -> HashMap<String, ReadingProgress> {
+    progress.list_all()
+}
+
+#[tauri::command]
+fn update_reading_progress(
+    progress: State<'_, Arc<ReadingProgressStore>>,
+    folder_id: String,
+    page_index: usize,
+    total_pages: usize,
+) -> Result<ReadingProgress, String> {
+    progress.update_progress(&folder_id, page_index, total_pages)
+}
+
+#[tauri::command]
+fn set_folder_read_status(
+    progress: State<'_, Arc<ReadingProgressStore>>,
+    folder_id: String,
+    total_pages: usize,
+    read: bool,
+) -> Result<Option<ReadingProgress>, String> {
+    progress.set_read_status(&folder_id, total_pages, read)
+}
+
 /// Starts the Tauri application runtime.
 ///
 /// # Panics
@@ -122,10 +152,15 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .expect("failed to resolve app local data directory");
+            let progress = Arc::new(
+                ReadingProgressStore::new(&data_dir)
+                    .expect("failed to initialize reading progress store"),
+            );
             let catalog = Arc::new(
                 CatalogService::new(data_dir, Box::new(NativeFolderPicker))
                     .expect("failed to initialize Shiori catalog"),
             );
+            app.manage(progress);
             app.manage(Arc::clone(&catalog));
 
             let bg_handle = app.handle().clone();
@@ -176,6 +211,9 @@ pub fn run() {
             rescan_library,
             list_library_folders,
             list_folder_images,
+            list_reading_progress,
+            update_reading_progress,
+            set_folder_read_status,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

@@ -32,6 +32,11 @@ interface ImageViewerProps {
   images: ImageEntry[];
   initialIndex: number;
   onClose: () => void;
+  onPageChange?: (pageIndex: number, totalPages: number) => void;
+  previousChapterName?: string | null;
+  nextChapterName?: string | null;
+  onPreviousChapter?: () => void;
+  onNextChapter?: () => void;
 }
 
 const FIT_OPTIONS: ReadonlyArray<{ mode: FitMode; label: string; keyHint: string }> = [
@@ -78,6 +83,11 @@ export function ImageViewer({
   images,
   initialIndex,
   onClose,
+  onPageChange,
+  previousChapterName,
+  nextChapterName,
+  onPreviousChapter,
+  onNextChapter,
 }: ImageViewerProps) {
   const safeInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
   const [pageIndex, setPageIndex] = useState(safeInitial);
@@ -276,6 +286,17 @@ export function ImageViewer({
       stepPage(-1);
     }
   };
+
+  const reportedPageIndex =
+    readingMode === "double" && currentSpread
+      ? currentSpread.indices[currentSpread.indices.length - 1]
+      : pageIndex;
+
+  useEffect(() => {
+    if (totalPages > 0) {
+      onPageChange?.(reportedPageIndex, totalPages);
+    }
+  }, [onPageChange, reportedPageIndex, totalPages]);
 
   if (!currentImage) {
     return null;
@@ -552,6 +573,28 @@ export function ImageViewer({
             </button>
           )}
         </div>
+      )}
+
+      {!canGoPrev && previousChapterName && onPreviousChapter && (
+        <button
+          type="button"
+          onClick={onPreviousChapter}
+          className="absolute bottom-16 left-4 z-20 inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900/90 px-3.5 py-2 text-xs font-medium text-zinc-100 shadow-lg backdrop-blur-xs transition hover:border-rose-500 hover:text-white"
+        >
+          <ChevronLeft className="h-4 w-4 text-rose-400" aria-hidden="true" />
+          Chapitre précédent : {previousChapterName}
+        </button>
+      )}
+
+      {!canGoNext && nextChapterName && onNextChapter && (
+        <button
+          type="button"
+          onClick={onNextChapter}
+          className="absolute right-4 bottom-16 z-20 inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-rose-500"
+        >
+          Chapitre suivant : {nextChapterName}
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </button>
       )}
 
       <footer

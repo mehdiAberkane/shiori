@@ -60,3 +60,13 @@ export interface ScanDoneEvent {
   scanDurationMs: number;
   changed: boolean;
 }
+
+export interface ReadingProgress {
+  folderId: string;
+  lastPageIndex: number;
+  totalPages: number;
+  completed: boolean;
+  updatedAtMs: number;
+}
+
+export type ReadingStatus = "unread" | "in_progress" | "read";

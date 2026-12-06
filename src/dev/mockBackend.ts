@@ -4,6 +4,7 @@ import type {
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
+  ReadingProgress,
   ScanDoneEvent,
   ScanProgressEvent,
 } from "../types/catalog";
@@ -276,10 +277,12 @@ function buildInitialMockData(): MockDataset {
 
 let state: MockDataset = buildInitialMockData();
 let dynamicCounter = 1;
+let mockProgressByFolder: Record<string, ReadingProgress> = {};
 
 export function resetMockBackend(empty = false): void {
   state = buildInitialMockData();
   dynamicCounter = 1;
+  mockProgressByFolder = {};
   if (empty) {
     state.libraries = [];
     state.foldersByLibrary = {};
@@ -511,6 +514,52 @@ export function mockListFolderImages(folderId: string): ImageEntry[] {
     throw new Error("unknown folder identifier");
   }
   return imgs.map((i) => ({ ...i }));
+}
+
+export function mockListReadingProgress(): Record<string, ReadingProgress> {
+  const out: Record<string, ReadingProgress> = {};
+  for (const [key, value] of Object.entries(mockProgressByFolder)) {
+    out[key] = { ...value };
+  }
+  return out;
+}
+
+export function mockUpdateReadingProgress(
+  folderId: string,
+  pageIndex: number,
+  totalPages: number,
+): ReadingProgress {
+  const clamped = totalPages > 0 ? Math.max(0, Math.min(pageIndex, totalPages - 1)) : 0;
+  const completed = totalPages > 0 && clamped + 1 >= totalPages;
+  const entry: ReadingProgress = {
+    folderId,
+    lastPageIndex: clamped,
+    totalPages,
+    completed,
+    updatedAtMs: Date.now(),
+  };
+  mockProgressByFolder[folderId] = entry;
+  return { ...entry };
+}
+
+export function mockSetFolderReadStatus(
+  folderId: string,
+  totalPages: number,
+  read: boolean,
+): ReadingProgress | null {
+  if (!read) {
+    delete mockProgressByFolder[folderId];
+    return null;
+  }
+  const entry: ReadingProgress = {
+    folderId,
+    lastPageIndex: Math.max(0, totalPages - 1),
+    totalPages,
+    completed: true,
+    updatedAtMs: Date.now(),
+  };
+  mockProgressByFolder[folderId] = entry;
+  return { ...entry };
 }
 
 export function mockSvgCoverDataUri(imageId: string): string {

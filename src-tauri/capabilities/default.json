@@ -13,6 +13,9 @@
     "allow-remove-library",
     "allow-rescan-library",
     "allow-list-library-folders",
-    "allow-list-folder-images"
+    "allow-list-folder-images",
+    "allow-list-reading-progress",
+    "allow-update-reading-progress",
+    "allow-set-folder-read-status"
   ]
 }

@@ -7,6 +7,9 @@ fn main() {
         "rescan_library",
         "list_library_folders",
         "list_folder_images",
+        "list_reading_progress",
+        "update_reading_progress",
+        "set_folder_read_status",
     ]);
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
