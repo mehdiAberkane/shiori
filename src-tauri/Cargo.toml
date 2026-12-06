@@ -27,6 +27,9 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 tempfile = "3.27.0"
 syn = { version = "2.0.119", features = ["full", "visit"] }
 
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true
