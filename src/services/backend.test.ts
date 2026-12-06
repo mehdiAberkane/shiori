@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildShioriAssetUrl, getImageUrl } from "./backend";
+import {
+  buildShioriAssetUrl,
+  getImageUrl,
+  getViewImageUrl,
+  selectViewWidthTier,
+} from "./backend";
 
 describe("backend protocol URLs", () => {
   it("builds safe shiori:// custom protocol URLs for thumbnails and full images", () => {
@@ -34,6 +39,28 @@ describe("backend protocol URLs", () => {
     expect(v2).not.toBe(v1);
     expect(v3).toBe(
       "http://shiori.localhost/image/img_abc123?v=1760000000000-43000",
+    );
+  });
+
+  it("snaps view widths to fixed tiers and builds /view URLs", () => {
+    expect(selectViewWidthTier(900)).toBe(1280);
+    expect(selectViewWidthTier(1920)).toBe(1920);
+    expect(selectViewWidthTier(2500)).toBe(2560);
+    expect(selectViewWidthTier(5000)).toBe(3840);
+
+    expect(
+      buildShioriAssetUrl(
+        "view",
+        "img_abc123",
+        "grid",
+        { modifiedMs: 1_760_000_000_000, sizeBytes: 5_000_000 },
+        1500,
+      ),
+    ).toBe(
+      "http://shiori.localhost/view/img_abc123?w=1920&v=1760000000000-5000000",
+    );
+    expect(getViewImageUrl("img_demo_ch1_1", 1920).startsWith("data:image/svg+xml")).toBe(
+      true,
     );
   });
 

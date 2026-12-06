@@ -3,7 +3,7 @@ import {
   computeWebtoonLayout,
   computeWebtoonVisibleRange,
 } from "../lib/readingModes";
-import { getImageUrl } from "../services/backend";
+import { getImageUrl, getViewImageUrl } from "../services/backend";
 import type { ImageEntry } from "../types/catalog";
 
 interface WebtoonStripProps {
@@ -128,7 +128,23 @@ export function WebtoonStrip({
             className="flex items-center justify-center bg-zinc-950/60"
           >
             <img
-              src={getImageUrl(image.id, image)}
+              src={
+                image.isAnimatedGif
+                  ? getImageUrl(image.id, image)
+                  : getViewImageUrl(
+                      image.id,
+                      Math.round(
+                        (typeof window !== "undefined" && window.innerWidth > 0
+                          ? window.innerWidth
+                          : 1920) *
+                          (typeof window !== "undefined" &&
+                          window.devicePixelRatio > 0
+                            ? window.devicePixelRatio
+                            : 1),
+                      ),
+                      image,
+                    )
+              }
               alt={`${folderName} — page ${index + 1} (${image.name})`}
               decoding="async"
               draggable={false}

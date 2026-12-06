@@ -18,6 +18,7 @@ pub const MAX_SOURCE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_THUMB_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 pub const CACHE_VERSION_PREFIX: &str = "v2_";
 const JPEG_THUMB_QUALITY: u8 = 78;
+const VIEW_JPEG_QUALITY: u8 = 88;
 const MAX_DECODE_DIMENSION: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -310,6 +311,63 @@ pub fn get_or_create_thumbnail_sized(
     let _ = write_cache_atomic(&shard_dir, &target, &bytes);
 
     Ok((bytes, mime))
+}
+
+/// Generates a screen-sized high-quality display variant (JPEG Q88 or WebP if transparent)
+/// when the source image width exceeds `target_width`. Returns `Ok(None)` when the original
+/// is already small enough (`width <= target_width`) so the caller can serve the original file.
+///
+/// # Errors
+///
+/// Returns an error string if the image exceeds decode limits, cannot be decoded, or panics.
+pub fn generate_view_variant_bytes(
+    source_path: &Path,
+    target_width: u32,
+) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    if target_width == 0 {
+        return Ok(None);
+    }
+    if let Ok((orig_w, _orig_h)) = image::image_dimensions(source_path)
+        && orig_w <= target_width
+    {
+        return Ok(None);
+    }
+
+    let path_buf = source_path.to_path_buf();
+    let result = catch_unwind(AssertUnwindSafe(
+        move || -> Result<Option<(Vec<u8>, &'static str)>, String> {
+            let decoded = decode_raster_image(&path_buf)?;
+            if decoded.width() <= target_width {
+                return Ok(None);
+            }
+            let resized = decoded.thumbnail(target_width, u32::MAX);
+            if has_real_transparency(&resized) {
+                let mut cursor = Cursor::new(Vec::new());
+                resized
+                    .write_to(&mut cursor, ImageFormat::WebP)
+                    .map_err(|e| format!("failed to encode WebP view variant: {e}"))?;
+                Ok(Some((cursor.into_inner(), "image/webp")))
+            } else {
+                let rgb = resized.into_rgb8();
+                let mut cursor = Cursor::new(Vec::with_capacity(64 * 1024));
+                let mut encoder = JpegEncoder::new_with_quality(&mut cursor, VIEW_JPEG_QUALITY);
+                encoder
+                    .encode(
+                        rgb.as_raw(),
+                        rgb.width(),
+                        rgb.height(),
+                        image::ExtendedColorType::Rgb8,
+                    )
+                    .map_err(|e| format!("failed to encode JPEG view variant: {e}"))?;
+                Ok(Some((cursor.into_inner(), "image/jpeg")))
+            }
+        },
+    ));
+
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err("decoder panicked while generating view variant".to_string()),
+    }
 }
 
 fn generate_thumbnail_bytes(
