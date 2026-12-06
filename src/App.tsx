@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpZA,
+  BookOpen,
   ChevronRight,
   Film,
   FolderOpen,
@@ -16,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { FolderTree } from "./components/FolderTree";
+import { ImageViewer } from "./components/ImageViewer";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
 import {
   type FolderSortMode,
@@ -48,6 +50,7 @@ export function App() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [images, setImages] = useState<ImageEntry[]>([]);
+  const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState<FolderSortMode>("natural");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
@@ -98,6 +101,7 @@ export function App() {
     async (folder: FolderEntry, indexOverride = folderIndex) => {
       setErrorMessage(null);
       setCurrentFolderId(folder.id);
+      setViewerPageIndex(null);
       setSearchQuery("");
 
       const trail = getBreadcrumb(indexOverride, folder.id);
@@ -164,6 +168,9 @@ export function App() {
   }, [loadLibraryDetails]);
 
   useEffect(() => {
+    if (viewerPageIndex !== null) {
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -209,6 +216,7 @@ export function App() {
     openFolderById,
     previousSibling,
     searchQuery,
+    viewerPageIndex,
   ]);
 
   const handleSelectLibrary = async (libraryId: string) => {
@@ -641,14 +649,26 @@ export function App() {
                       : "flex-1"
                   }`}
                 >
-                  <h3 className="mb-3 text-sm font-semibold text-zinc-300">
-                    Pages de « {currentFolder.name} » ({images.length})
-                  </h3>
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <h3 className="text-sm font-semibold text-zinc-300">
+                      Pages de « {currentFolder.name} » ({images.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setViewerPageIndex(0)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-rose-500"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      Lire le chapitre
+                    </button>
+                  </div>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                    {images.map((img) => (
-                      <div
+                    {images.map((img, idx) => (
+                      <button
                         key={img.id}
-                        className="flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60"
+                        type="button"
+                        onClick={() => setViewerPageIndex(idx)}
+                        className="group flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60 text-left transition hover:border-rose-500/60"
                       >
                         <div className="aspect-[3/4] w-full overflow-hidden bg-zinc-950">
                           <img
@@ -656,10 +676,10 @@ export function App() {
                             alt={img.name}
                             loading="lazy"
                             decoding="async"
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
                           />
                         </div>
-                        <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
+                        <div className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-xs">
                           <span className="truncate font-medium text-zinc-200">
                             {img.name}
                           </span>
@@ -670,7 +690,7 @@ export function App() {
                             </span>
                           )}
                         </div>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 </section>
@@ -679,6 +699,15 @@ export function App() {
           )}
         </div>
       </main>
+
+      {viewerPageIndex !== null && currentFolder && images.length > 0 && (
+        <ImageViewer
+          folderName={currentFolder.name}
+          images={images}
+          initialIndex={viewerPageIndex}
+          onClose={() => setViewerPageIndex(null)}
+        />
+      )}
     </div>
   );
 }
