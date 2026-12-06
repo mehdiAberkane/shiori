@@ -31,8 +31,6 @@ function buildInitialMockData(): MockDataset {
   const ch1Images: ImageEntry[] = [
     {
       id: "img_demo_ch1_1",
-      folderId: ch1Id,
-      libraryId: libId,
       name: "01.webp",
       extension: "webp",
       sizeBytes: 420_000,
@@ -43,8 +41,6 @@ function buildInitialMockData(): MockDataset {
     },
     {
       id: "img_demo_ch1_2",
-      folderId: ch1Id,
-      libraryId: libId,
       name: "02.png",
       extension: "png",
       sizeBytes: 680_000,
@@ -55,8 +51,6 @@ function buildInitialMockData(): MockDataset {
     },
     {
       id: "img_demo_ch1_10",
-      folderId: ch1Id,
-      libraryId: libId,
       name: "10-bonus.gif",
       extension: "gif",
       sizeBytes: 2_150_000,
@@ -70,8 +64,6 @@ function buildInitialMockData(): MockDataset {
   const ch2Images: ImageEntry[] = [
     {
       id: "img_demo_ch2_1",
-      folderId: ch2Id,
-      libraryId: libId,
       name: "1.jpg",
       extension: "jpg",
       sizeBytes: 510_000,
@@ -82,8 +74,6 @@ function buildInitialMockData(): MockDataset {
     },
     {
       id: "img_demo_ch2_2",
-      folderId: ch2Id,
-      libraryId: libId,
       name: "2.jpg",
       extension: "jpg",
       sizeBytes: 530_000,
@@ -97,8 +87,6 @@ function buildInitialMockData(): MockDataset {
   const ch10Images: ImageEntry[] = [
     {
       id: "img_demo_ch10_1",
-      folderId: ch10Id,
-      libraryId: libId,
       name: "001.avif",
       extension: "avif",
       sizeBytes: 310_000,
@@ -112,8 +100,6 @@ function buildInitialMockData(): MockDataset {
   const arcOrImages: ImageEntry[] = [
     {
       id: "img_demo_ber_1",
-      folderId: arcOrId,
-      libraryId: libId,
       name: "001.png",
       extension: "png",
       sizeBytes: 890_000,
@@ -124,8 +110,6 @@ function buildInitialMockData(): MockDataset {
     },
     {
       id: "img_demo_ber_2",
-      folderId: arcOrId,
-      libraryId: libId,
       name: "002.png",
       extension: "png",
       sizeBytes: 910_000,
@@ -310,8 +294,6 @@ export function seedLargeMockLibrary(chapterCount: number): string {
     state.imagesByFolder[fid] = [
       {
         id: coverId,
-        folderId: fid,
-        libraryId: libId,
         name: "01.webp",
         extension: "webp",
         sizeBytes: 300_000,
@@ -374,8 +356,6 @@ export function mockAddLibrary(): LibraryScanSummary | null {
       const imageId = `img_mock_${index}_${cIdx + 1}_${p}`;
       images.push({
         id: imageId,
-        folderId,
-        libraryId: libId,
         name: `${String(p).padStart(2, "0")}.${ext}`,
         extension: ext,
         sizeBytes: 450_000,

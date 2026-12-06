@@ -1,9 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetMockBackend } from "./dev/mockBackend";
+import * as backend from "./services/backend";
+import type { ImageEntry } from "./types/catalog";
 import { App } from "./App";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
+  resetMockBackend();
 });
 
 async function waitForLoadedExplorer() {
@@ -201,6 +206,75 @@ describe("App folder navigation history", () => {
     fireEvent.click(screen.getByRole("button", { name: /Retirer Collection Manga/i }));
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /Retirer Collection Manga/i })).toBeNull();
+    });
+  });
+
+  it("ignores stale listFolderImages responses when switching folders rapidly", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Open "One Piece" so "Chapitre 1" and "Chapitre 2" are visible
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Chapitre 1\b/i }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("button", { name: /^Chapitre 2\b/i }).length).toBeGreaterThan(0);
+    });
+
+    let resolveFirst!: (value: ImageEntry[]) => void;
+    let resolveSecond!: (value: ImageEntry[]) => void;
+
+    const firstPromise = new Promise<ImageEntry[]>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise<ImageEntry[]>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    const spy = vi
+      .spyOn(backend, "listFolderImages")
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise);
+
+    // Click Chapitre 1, then immediately click Chapitre 2 before Chapitre 1 responds
+    fireEvent.click(screen.getAllByRole("button", { name: /^Chapitre 1\b/i })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Chapitre 2\b/i })[0]);
+
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // Resolve the second (latest) folder first
+    resolveSecond([
+      {
+        id: "img_latest_1",
+        name: "chap2-latest-page.webp",
+        extension: "webp",
+        sizeBytes: 120_000,
+        modifiedMs: 1_760_000_000_000,
+        isAnimatedGif: false,
+        width: 800,
+        height: 1200,
+      },
+    ]);
+
+    expect(await screen.findByText("chap2-latest-page.webp")).toBeTruthy();
+
+    // Now resolve the first (stale) folder afterwards -> must be ignored
+    resolveFirst([
+      {
+        id: "img_stale_1",
+        name: "chap1-stale-page.webp",
+        extension: "webp",
+        sizeBytes: 120_000,
+        modifiedMs: 1_760_000_000_000,
+        isAnimatedGif: false,
+        width: 800,
+        height: 1200,
+      },
+    ]);
+
+    // Wait a tick and verify stale page never replaced latest folder pages
+    await waitFor(() => {
+      expect(screen.getByText("chap2-latest-page.webp")).toBeTruthy();
+      expect(screen.queryByText("chap1-stale-page.webp")).toBeNull();
     });
   });
 });

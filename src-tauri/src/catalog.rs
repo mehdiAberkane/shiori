@@ -632,8 +632,6 @@ fn scan_single_directory(root: &Path, library_id: &str, dir_path: &Path) -> Opti
         images.push(VerifiedImageRecord {
             entry: ImageEntry {
                 id: image_id,
-                folder_id: folder_id.clone(),
-                library_id: library_id.to_string(),
                 name: file_name.to_string(),
                 extension: ext.to_string(),
                 size_bytes,

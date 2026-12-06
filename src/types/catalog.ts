@@ -28,8 +28,6 @@ export interface FolderEntry {
 
 export interface ImageEntry {
   id: string;
-  folderId: string;
-  libraryId: string;
   name: string;
   extension: string;
   sizeBytes: number;

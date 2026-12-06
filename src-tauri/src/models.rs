@@ -40,8 +40,6 @@ pub struct FolderEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ImageEntry {
     pub id: String,
-    pub folder_id: String,
-    pub library_id: String,
     pub name: String,
     pub extension: String,
     pub size_bytes: u64,

@@ -7,8 +7,6 @@ import { ImageViewer } from "./ImageViewer";
 const sampleImages: ImageEntry[] = [
   {
     id: "img_1",
-    folderId: "fld_1",
-    libraryId: "lib_1",
     name: "01-cover.webp",
     extension: "webp",
     sizeBytes: 300_000,
@@ -19,8 +17,6 @@ const sampleImages: ImageEntry[] = [
   },
   {
     id: "img_2",
-    folderId: "fld_1",
-    libraryId: "lib_1",
     name: "02.png",
     extension: "png",
     sizeBytes: 400_000,
@@ -31,8 +27,6 @@ const sampleImages: ImageEntry[] = [
   },
   {
     id: "img_3",
-    folderId: "fld_1",
-    libraryId: "lib_1",
     name: "03.png",
     extension: "png",
     sizeBytes: 420_000,
@@ -43,8 +37,6 @@ const sampleImages: ImageEntry[] = [
   },
   {
     id: "img_4",
-    folderId: "fld_1",
-    libraryId: "lib_1",
     name: "04-wide-anim.gif",
     extension: "gif",
     sizeBytes: 1_200_000,
@@ -176,8 +168,6 @@ describe("ImageViewer", () => {
     const user = userEvent.setup();
     const longChapter: ImageEntry[] = Array.from({ length: 200 }, (_, i) => ({
       id: `w_${i + 1}`,
-      folderId: "fld_wt",
-      libraryId: "lib_1",
       name: `${String(i + 1).padStart(3, "0")}.webp`,
       extension: "webp",
       sizeBytes: 250_000,
