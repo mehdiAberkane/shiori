@@ -48,6 +48,16 @@ describe("App (folder explorer, breadcrumb, search, sort & virtualization)", () 
     expect(await screen.findByText("10-bonus.gif")).toBeTruthy();
     expect(screen.getByText("GIF")).toBeTruthy();
 
+    // Open high-performance viewer directly on the chapter and close it cleanly
+    await user.click(screen.getByRole("button", { name: /Lire le chapitre/i }));
+    expect(
+      await screen.findByRole("dialog", { name: "Visionneuse — Chapitre 1" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retour" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Visionneuse — Chapitre 1" }),
+    ).toBeNull();
+
     // Jump to next sibling chapter (Chapitre 2) via button
     await user.click(screen.getByRole("button", { name: "Dossier suivant" }));
     expect(await screen.findByText("1.jpg")).toBeTruthy();
