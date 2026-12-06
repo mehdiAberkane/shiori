@@ -21,9 +21,12 @@ interface MockDataset {
 function buildInitialMockData(): MockDataset {
   const libId = "lib_demo_mangas";
   const rootFolderId = "fld_demo_root";
+  const opId = "fld_demo_one_piece";
+  const berserkId = "fld_demo_berserk";
   const ch1Id = "fld_demo_ch1";
   const ch2Id = "fld_demo_ch2";
   const ch10Id = "fld_demo_ch10";
+  const arcOrId = "fld_demo_arc_or";
 
   const ch1Images: ImageEntry[] = [
     {
@@ -94,6 +97,29 @@ function buildInitialMockData(): MockDataset {
     },
   ];
 
+  const arcOrImages: ImageEntry[] = [
+    {
+      id: "img_demo_ber_1",
+      folderId: arcOrId,
+      libraryId: libId,
+      name: "001.png",
+      extension: "png",
+      sizeBytes: 890_000,
+      modifiedMs: 1_760_000_300_000,
+      isAnimatedGif: false,
+    },
+    {
+      id: "img_demo_ber_2",
+      folderId: arcOrId,
+      libraryId: libId,
+      name: "002.png",
+      extension: "png",
+      sizeBytes: 910_000,
+      modifiedMs: 1_760_000_300_000,
+      isAnimatedGif: false,
+    },
+  ];
+
   return {
     libraries: [
       {
@@ -101,8 +127,8 @@ function buildInitialMockData(): MockDataset {
         name: "Collection Manga (Démo)",
         rootDisplay: "D:\\Bibliothèque\\Mangas",
         available: true,
-        folderCount: 3,
-        imageCount: 6,
+        folderCount: 6,
+        imageCount: 8,
         addedAtMs: 1_760_000_000_000,
       },
     ],
@@ -115,6 +141,39 @@ function buildInitialMockData(): MockDataset {
           name: "Collection Manga (Démo)",
           relativePath: "",
           imageCount: 0,
+          subfolderCount: 2,
+          totalImageCount: 8,
+          coverImageId: "img_demo_ch1_1",
+        },
+        {
+          id: berserkId,
+          libraryId: libId,
+          parentId: rootFolderId,
+          name: "Berserk",
+          relativePath: "Berserk",
+          imageCount: 0,
+          subfolderCount: 1,
+          totalImageCount: 2,
+          coverImageId: "img_demo_ber_1",
+        },
+        {
+          id: arcOrId,
+          libraryId: libId,
+          parentId: berserkId,
+          name: "Arc Âge d'Or",
+          relativePath: "Berserk/Arc Âge d'Or",
+          imageCount: 2,
+          subfolderCount: 0,
+          totalImageCount: 2,
+          coverImageId: "img_demo_ber_1",
+        },
+        {
+          id: opId,
+          libraryId: libId,
+          parentId: rootFolderId,
+          name: "One Piece",
+          relativePath: "One Piece",
+          imageCount: 0,
           subfolderCount: 3,
           totalImageCount: 6,
           coverImageId: "img_demo_ch1_1",
@@ -122,9 +181,9 @@ function buildInitialMockData(): MockDataset {
         {
           id: ch1Id,
           libraryId: libId,
-          parentId: rootFolderId,
+          parentId: opId,
           name: "Chapitre 1",
-          relativePath: "Chapitre 1",
+          relativePath: "One Piece/Chapitre 1",
           imageCount: 3,
           subfolderCount: 0,
           totalImageCount: 3,
@@ -133,9 +192,9 @@ function buildInitialMockData(): MockDataset {
         {
           id: ch2Id,
           libraryId: libId,
-          parentId: rootFolderId,
+          parentId: opId,
           name: "Chapitre 2",
-          relativePath: "Chapitre 2",
+          relativePath: "One Piece/Chapitre 2",
           imageCount: 2,
           subfolderCount: 0,
           totalImageCount: 2,
@@ -144,9 +203,9 @@ function buildInitialMockData(): MockDataset {
         {
           id: ch10Id,
           libraryId: libId,
-          parentId: rootFolderId,
+          parentId: opId,
           name: "Chapitre 10",
-          relativePath: "Chapitre 10",
+          relativePath: "One Piece/Chapitre 10",
           imageCount: 1,
           subfolderCount: 0,
           totalImageCount: 1,
@@ -156,14 +215,18 @@ function buildInitialMockData(): MockDataset {
     },
     imagesByFolder: {
       [rootFolderId]: [],
+      [opId]: [],
+      [berserkId]: [],
       [ch1Id]: ch1Images,
       [ch2Id]: ch2Images,
       [ch10Id]: ch10Images,
+      [arcOrId]: arcOrImages,
     },
     coverLabelsByImage: {
       img_demo_ch1_1: { title: "Ch. 1", accent: "#fb7185" },
       img_demo_ch2_1: { title: "Ch. 2", accent: "#38bdf8" },
       img_demo_ch10_1: { title: "Ch. 10", accent: "#a78bfa" },
+      img_demo_ber_1: { title: "Berserk", accent: "#f59e0b" },
     },
     pendingDialogQueue: [
       {
@@ -194,6 +257,67 @@ export function resetMockBackend(empty = false): void {
     state.foldersByLibrary = {};
     state.imagesByFolder = {};
   }
+}
+
+export function seedLargeMockLibrary(chapterCount: number): string {
+  const libId = "lib_large_bench";
+  const rootId = "fld_large_root";
+  const folders: FolderEntry[] = [
+    {
+      id: rootId,
+      libraryId: libId,
+      parentId: null,
+      name: `Méga Archive (${chapterCount})`,
+      relativePath: "",
+      imageCount: 0,
+      subfolderCount: chapterCount,
+      totalImageCount: chapterCount * 10,
+      coverImageId: "img_large_1",
+    },
+  ];
+  state.imagesByFolder[rootId] = [];
+
+  for (let i = 1; i <= chapterCount; i++) {
+    const fid = `fld_large_${i}`;
+    const coverId = `img_large_${i}`;
+    folders.push({
+      id: fid,
+      libraryId: libId,
+      parentId: rootId,
+      name: `Chapitre ${i}`,
+      relativePath: `Chapitre ${i}`,
+      imageCount: 10,
+      subfolderCount: 0,
+      totalImageCount: 10,
+      coverImageId: coverId,
+    });
+    state.imagesByFolder[fid] = [
+      {
+        id: coverId,
+        folderId: fid,
+        libraryId: libId,
+        name: "01.webp",
+        extension: "webp",
+        sizeBytes: 300_000,
+        modifiedMs: 1_760_000_000_000,
+        isAnimatedGif: false,
+      },
+    ];
+  }
+
+  state.libraries = [
+    {
+      id: libId,
+      name: `Méga Archive (${chapterCount})`,
+      rootDisplay: "F:\\MegaArchive",
+      available: true,
+      folderCount: chapterCount,
+      imageCount: chapterCount * 10,
+      addedAtMs: 1_760_000_000_000,
+    },
+  ];
+  state.foldersByLibrary = { [libId]: folders };
+  return libId;
 }
 
 export function mockGetAppInfo(): AppInfo {

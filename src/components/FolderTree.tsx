@@ -1,0 +1,155 @@
+import { useState } from "react";
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
+import type { FolderIndex } from "../lib/explorer";
+import type { FolderEntry } from "../types/catalog";
+
+interface FolderTreeProps {
+  index: FolderIndex;
+  currentFolderId: string | null;
+  expandedIds: Set<string>;
+  onToggleExpand: (folderId: string) => void;
+  onSelectFolder: (folder: FolderEntry) => void;
+}
+
+const MAX_CHILDREN_PER_BATCH = 80;
+
+interface TreeBranchProps {
+  folder: FolderEntry;
+  depth: number;
+  index: FolderIndex;
+  currentFolderId: string | null;
+  expandedIds: Set<string>;
+  onToggleExpand: (folderId: string) => void;
+  onSelectFolder: (folder: FolderEntry) => void;
+}
+
+function TreeBranch({
+  folder,
+  depth,
+  index,
+  currentFolderId,
+  expandedIds,
+  onToggleExpand,
+  onSelectFolder,
+}: TreeBranchProps) {
+  const [visibleLimit, setVisibleLimit] = useState(MAX_CHILDREN_PER_BATCH);
+  const children = index.childrenByParent.get(folder.id) ?? [];
+  const hasChildren = children.length > 0;
+  const isExpanded = expandedIds.has(folder.id);
+  const isCurrent = folder.id === currentFolderId;
+  const shownChildren = isExpanded ? children.slice(0, visibleLimit) : [];
+  const remaining = children.length - shownChildren.length;
+
+  return (
+    <li>
+      <div
+        className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs transition ${
+          isCurrent
+            ? "bg-rose-500/15 font-medium text-rose-200"
+            : "text-zinc-300 hover:bg-zinc-800/70 hover:text-white"
+        }`}
+        style={{ paddingLeft: `${depth * 12 + 6}px` }}
+      >
+        {hasChildren ? (
+          <button
+            type="button"
+            aria-label={
+              isExpanded ? `Replier ${folder.name}` : `Déplier ${folder.name}`
+            }
+            onClick={() => onToggleExpand(folder.id)}
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:text-zinc-200"
+          >
+            {isExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        ) : (
+          <span className="inline-block h-4 w-4 shrink-0" aria-hidden="true" />
+        )}
+
+        <button
+          type="button"
+          onClick={() => onSelectFolder(folder)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+        >
+          {isCurrent ? (
+            <FolderOpen
+              className="h-3.5 w-3.5 shrink-0 text-rose-400"
+              aria-hidden="true"
+            />
+          ) : (
+            <Folder
+              className="h-3.5 w-3.5 shrink-0 text-zinc-500"
+              aria-hidden="true"
+            />
+          )}
+          <span className="truncate">{folder.name}</span>
+          <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
+            {folder.totalImageCount}
+          </span>
+        </button>
+      </div>
+
+      {isExpanded && hasChildren && (
+        <ul className="space-y-0.5">
+          {shownChildren.map((child) => (
+            <TreeBranch
+              key={child.id}
+              folder={child}
+              depth={depth + 1}
+              index={index}
+              currentFolderId={currentFolderId}
+              expandedIds={expandedIds}
+              onToggleExpand={onToggleExpand}
+              onSelectFolder={onSelectFolder}
+            />
+          ))}
+          {remaining > 0 && (
+            <li style={{ paddingLeft: `${(depth + 1) * 12 + 22}px` }}>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + MAX_CHILDREN_PER_BATCH)}
+                className="py-1 text-[11px] text-rose-400 hover:text-rose-300"
+              >
+                Afficher {Math.min(remaining, MAX_CHILDREN_PER_BATCH)} de plus ({remaining} restants)
+              </button>
+            </li>
+          )}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+export function FolderTree({
+  index,
+  currentFolderId,
+  expandedIds,
+  onToggleExpand,
+  onSelectFolder,
+}: FolderTreeProps) {
+  if (!index.rootFolder) {
+    return null;
+  }
+
+  return (
+    <nav aria-label="Arborescence des dossiers" className="px-2 pb-4">
+      <p className="mb-1.5 px-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+        Arborescence
+      </p>
+      <ul className="space-y-0.5">
+        <TreeBranch
+          folder={index.rootFolder}
+          depth={0}
+          index={index}
+          currentFolderId={currentFolderId}
+          expandedIds={expandedIds}
+          onToggleExpand={onToggleExpand}
+          onSelectFolder={onSelectFolder}
+        />
+      </ul>
+    </nav>
+  );
+}
