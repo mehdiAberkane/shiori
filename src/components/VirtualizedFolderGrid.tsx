@@ -1,12 +1,17 @@
-import { Folder, Image as ImageIcon } from "lucide-react";
+import { CheckCircle2, Folder, Image as ImageIcon } from "lucide-react";
+import {
+  computeProgressPercent,
+  getFolderReadingStatus,
+} from "../lib/readingProgress";
 import { getThumbnailUrl } from "../services/backend";
-import type { FolderEntry } from "../types/catalog";
+import type { FolderEntry, ReadingProgress } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
 interface VirtualizedFolderGridProps {
   folders: FolderEntry[];
   selectedFolderId: string | null;
   showRelativePath: boolean;
+  progressByFolder?: Record<string, ReadingProgress>;
   onOpenFolder: (folder: FolderEntry) => void;
 }
 
@@ -18,6 +23,7 @@ export function VirtualizedFolderGrid({
   folders,
   selectedFolderId,
   showRelativePath,
+  progressByFolder,
   onOpenFolder,
 }: VirtualizedFolderGridProps) {
   return (
@@ -34,6 +40,15 @@ export function VirtualizedFolderGrid({
         const countValue = isContainer
           ? folder.totalImageCount
           : folder.imageCount;
+        const progress = progressByFolder?.[folder.id];
+        const status =
+          folder.imageCount > 0
+            ? getFolderReadingStatus(progress, folder.imageCount)
+            : null;
+        const progressPct =
+          status === "in_progress"
+            ? computeProgressPercent(progress, folder.imageCount)
+            : 0;
 
         return (
           <button
@@ -62,6 +77,20 @@ export function VirtualizedFolderGrid({
                 </div>
               )}
 
+              {status === "read" && (
+                <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-md bg-emerald-600/90 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  Lu
+                </span>
+              )}
+
+              {status === "in_progress" && progress && (
+                <span className="absolute top-2 left-2 rounded-md bg-rose-600/90 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                  En cours · {Math.min(progress.lastPageIndex + 1, folder.imageCount)}/
+                  {folder.imageCount}
+                </span>
+              )}
+
               {isContainer && (
                 <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-md bg-zinc-950/85 px-2 py-0.5 text-[11px] font-medium text-zinc-200 backdrop-blur-xs">
                   <Folder
@@ -70,6 +99,15 @@ export function VirtualizedFolderGrid({
                   />
                   {folder.subfolderCount}
                 </span>
+              )}
+
+              {status === "in_progress" && (
+                <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-950/80">
+                  <div
+                    className="h-full bg-rose-500"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
               )}
             </div>
 
@@ -84,6 +122,9 @@ export function VirtualizedFolderGrid({
               )}
               <p className="mt-0.5 text-xs text-zinc-400">
                 {countValue} {countValue > 1 ? "pages" : "page"}
+                {status === "unread" && (
+                  <span className="ml-1.5 text-zinc-500">· Non lu</span>
+                )}
               </p>
             </div>
           </button>

@@ -120,7 +120,7 @@ describe("App folder navigation history", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.getByRole("button", { name: /Lire le chapitre/i })).toBeTruthy();
+    expect(screen.getByText(/Pages de « Chapitre 1 »/i)).toBeTruthy();
   });
 
   it("supports parent folder button, breadcrumb, search and sort controls alongside history", async () => {
@@ -318,5 +318,64 @@ describe("App folder navigation history", () => {
       expect(screen.queryByRole("status")).toBeNull();
     });
     expect(backBtn.disabled).toBe(false);
+  });
+
+  it("remembers reading progress, resumes at the last read page, toggles read status, and chains chapters", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Open One Piece -> Chapitre 1 (3 pages)
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Chapitre 1\b/i }).length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Chapitre 1\b/i })[0]);
+
+    // Start reading from page 1, advance to page 2, then close viewer
+    fireEvent.click(await screen.findByRole("button", { name: /Lire le chapitre/i }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+    expect(screen.getByText("2 / 3")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Retour/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // Primary button now offers resuming at page 2/3
+    const resumeBtn = await screen.findByRole("button", { name: /Reprendre \(p\. 2\/3\)/i });
+    fireEvent.click(resumeBtn);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByText("2 / 3")).toBeTruthy();
+
+    // Advance to last page (3/3) -> "Chapitre suivant : Chapitre 2" appears
+    fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+    expect(screen.getByText("3 / 3")).toBeTruthy();
+    const nextChapterBtn = await screen.findByRole("button", {
+      name: /Chapitre suivant : Chapitre 2/i,
+    });
+    fireEvent.click(nextChapterBtn);
+
+    // Viewer switches directly to Chapitre 2 (page 1/2) with "Chapitre précédent : Chapitre 1"
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /Visionneuse — Chapitre 2/i })).toBeTruthy();
+      expect(screen.getByText("1 / 2")).toBeTruthy();
+    });
+    const prevChapterBtn = await screen.findByRole("button", {
+      name: /Chapitre précédent : Chapitre 1/i,
+    });
+    fireEvent.click(prevChapterBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /Visionneuse — Chapitre 1/i })).toBeTruthy();
+    });
+
+    // Close viewer and manually toggle read/unread status
+    fireEvent.click(screen.getByRole("button", { name: /Retour/i }));
+    const markUnreadBtn = await screen.findByRole("button", { name: /Marquer comme non lu/i });
+    fireEvent.click(markUnreadBtn);
+    expect(await screen.findByRole("button", { name: /Marquer comme lu/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Lire le chapitre/i })).toBeTruthy();
   });
 });
