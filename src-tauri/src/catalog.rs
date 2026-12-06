@@ -208,12 +208,68 @@ impl CatalogService {
             .unwrap_or_default())
     }
 
-    /// Lists all indexed images in a specific folder in natural sort order.
+    /// Lists all indexed images in a specific folder in natural sort order,
+    /// lazily reading header-only dimensions (`width`/`height`) in parallel on
+    /// first folder open and caching them in memory.
     ///
     /// # Errors
     ///
     /// Returns an error if `folder_id` is unknown.
     pub fn list_folder_images(&self, folder_id: &str) -> Result<Vec<ImageEntry>, String> {
+        let missing: Vec<(String, PathBuf, PathBuf, String)> = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let images = guard
+                .images_by_folder
+                .get(folder_id)
+                .ok_or_else(|| "unknown folder identifier".to_string())?;
+
+            images
+                .iter()
+                .filter(|img| img.width.is_none() || img.height.is_none())
+                .filter_map(|img| {
+                    let rec = guard.images_by_id.get(&img.id)?;
+                    Some((
+                        img.id.clone(),
+                        rec.absolute_path.clone(),
+                        rec.library_root.clone(),
+                        img.extension.clone(),
+                    ))
+                })
+                .collect()
+        };
+
+        if !missing.is_empty() {
+            let measured: HashMap<String, (u32, u32)> = missing
+                .par_iter()
+                .filter_map(|(id, path, root, ext)| {
+                    if ext.eq_ignore_ascii_case("avif") {
+                        return None;
+                    }
+                    verify_regular_file_under_root(path, root).ok()?;
+                    let (w, h) = image::image_dimensions(path).ok()?;
+                    Some((id.clone(), (w, h)))
+                })
+                .collect();
+
+            if !measured.is_empty() {
+                let mut guard = self.state.write().expect("catalog state poisoned");
+                if let Some(entries) = guard.images_by_folder.get_mut(folder_id) {
+                    for entry in entries.iter_mut() {
+                        if let Some(&(w, h)) = measured.get(&entry.id) {
+                            entry.width = Some(w);
+                            entry.height = Some(h);
+                        }
+                    }
+                }
+                for (id, (w, h)) in measured {
+                    if let Some(rec) = guard.images_by_id.get_mut(&id) {
+                        rec.entry.width = Some(w);
+                        rec.entry.height = Some(h);
+                    }
+                }
+            }
+        }
+
         let guard = self.state.read().expect("catalog state poisoned");
         guard
             .images_by_folder
@@ -583,6 +639,8 @@ fn scan_single_directory(root: &Path, library_id: &str, dir_path: &Path) -> Opti
                 size_bytes,
                 modified_ms,
                 is_animated_gif,
+                width: None,
+                height: None,
             },
             absolute_path: path,
             library_root: root.to_path_buf(),
@@ -814,6 +872,8 @@ mod tests {
             .expect("ch10 images");
         let img_names: Vec<&str> = ch10_images.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(img_names, vec!["2.png", "10.png"]);
+        assert_eq!(ch10_images[0].width, Some(32));
+        assert_eq!(ch10_images[0].height, Some(48));
 
         // Reloading service from disk restores the persisted library and re-indexes automatically
         let reloaded =

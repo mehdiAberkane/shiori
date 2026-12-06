@@ -35,6 +35,8 @@ export interface ImageEntry {
   sizeBytes: number;
   modifiedMs: number;
   isAnimatedGif: boolean;
+  width: number | null;
+  height: number | null;
 }
 
 export interface LibraryScanSummary {
