@@ -19,7 +19,9 @@ use crate::models::{
     ScanDoneEvent, ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
-use crate::thumbnails::{detect_animated_gif_fast, get_or_create_thumbnail};
+use crate::thumbnails::{
+    cleanup_legacy_thumbnails, detect_animated_gif_fast, get_or_create_thumbnail,
+};
 
 const LIBRARIES_FILE_NAME: &str = "libraries.json";
 const THUMBNAILS_DIR_NAME: &str = "thumbnails";
@@ -252,6 +254,8 @@ impl CatalogService {
         P: Fn(ScanProgressEvent) + Send + Sync,
         D: Fn(ScanDoneEvent) + Send + Sync,
     {
+        let _ = cleanup_legacy_thumbnails(&self.thumbnails_dir);
+
         let libraries = {
             let guard = self.state.read().expect("catalog state poisoned");
             guard.libraries.clone()

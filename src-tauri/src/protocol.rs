@@ -1,7 +1,7 @@
 use std::fs;
 
 use crate::catalog::{AccessError, CatalogService};
-use crate::thumbnails::{MAX_SOURCE_IMAGE_BYTES, get_or_create_thumbnail};
+use crate::thumbnails::{MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, get_or_create_thumbnail_sized};
 
 pub struct ProtocolResponse {
     pub status: u16,
@@ -14,12 +14,25 @@ pub struct ProtocolResponse {
 ///
 /// Supported routes:
 /// - `/image/<image_id>` -> full original image bytes with exact MIME type
-/// - `/thumb/<image_id>` -> cached WebP thumbnail bytes (generated on cache miss)
+/// - `/thumb/<image_id>` -> cached 360px grid thumbnail bytes (JPEG or WebP if transparent)
+/// - `/thumb/compact/<image_id>` -> cached 96px compact thumbnail bytes
 #[must_use]
 pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> ProtocolResponse {
     let trimmed = uri_path.trim_matches('/');
-    let Some((kind, raw_id)) = trimmed.split_once('/') else {
+    let Some((kind, raw_rest)) = trimmed.split_once('/') else {
         return plain_error(400, b"invalid shiori protocol route");
+    };
+
+    let (thumb_size, raw_id) = if kind == "thumb" {
+        if let Some(id) = raw_rest.strip_prefix("compact/") {
+            (ThumbnailSize::Compact, id)
+        } else if let Some(id) = raw_rest.strip_prefix("grid/") {
+            (ThumbnailSize::Grid, id)
+        } else {
+            (ThumbnailSize::Grid, raw_rest)
+        }
+    } else {
+        (ThumbnailSize::Grid, raw_rest)
     };
 
     // Strip any query string or extra segment, and enforce safe identifier charset
@@ -53,13 +66,14 @@ pub fn handle_protocol_request(catalog: &CatalogService, uri_path: &str) -> Prot
                 Err(_) => plain_error(404, b"failed to read image file"),
             }
         }
-        "thumb" => match get_or_create_thumbnail(
+        "thumb" => match get_or_create_thumbnail_sized(
             catalog.thumbnails_dir(),
             &record.entry.id,
             &record.absolute_path,
             &record.entry.extension,
             record.entry.size_bytes,
             record.entry.modified_ms,
+            thumb_size,
         ) {
             Ok((bytes, mime)) => ProtocolResponse {
                 status: 200,
@@ -141,8 +155,13 @@ mod tests {
 
         let thumb_resp = handle_protocol_request(&catalog, &format!("/thumb/{image_id}"));
         assert_eq!(thumb_resp.status, 200);
-        assert_eq!(thumb_resp.content_type, "image/webp");
-        assert!(thumb_resp.body.starts_with(b"RIFF"));
+        assert_eq!(thumb_resp.content_type, "image/jpeg");
+        assert!(thumb_resp.body.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        let compact_resp = handle_protocol_request(&catalog, &format!("/thumb/compact/{image_id}"));
+        assert_eq!(compact_resp.status, 200);
+        assert_eq!(compact_resp.content_type, "image/jpeg");
+        assert!(compact_resp.body.starts_with(&[0xFF, 0xD8, 0xFF]));
 
         let missing = handle_protocol_request(&catalog, "/image/img_000000000000000000000000");
         assert_eq!(missing.status, 404);

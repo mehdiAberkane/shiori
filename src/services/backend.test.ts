@@ -6,6 +6,9 @@ describe("backend protocol URLs", () => {
     expect(buildShioriAssetUrl("thumb", "img_abc123")).toBe(
       "http://shiori.localhost/thumb/img_abc123",
     );
+    expect(buildShioriAssetUrl("thumb", "img_abc123", "compact")).toBe(
+      "http://shiori.localhost/thumb/compact/img_abc123",
+    );
     expect(buildShioriAssetUrl("image", "img_abc123")).toBe(
       "http://shiori.localhost/image/img_abc123",
     );
