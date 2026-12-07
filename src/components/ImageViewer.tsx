@@ -17,6 +17,7 @@ import {
   SkipBack,
   SkipForward,
   Square,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -72,6 +73,7 @@ interface ImageViewerProps {
   defaultOpenFullscreen?: boolean;
   prefetchEnabled?: boolean;
   prefetchBudgetMb?: number;
+  onQuickCopyImage?: (image: ImageEntry) => void;
 }
 
 const FIT_OPTIONS: ReadonlyArray<{ mode: FitMode; label: string; keyHint: string }> = [
@@ -131,6 +133,7 @@ export function ImageViewer({
   defaultOpenFullscreen = false,
   prefetchEnabled = true,
   prefetchBudgetMb,
+  onQuickCopyImage,
 }: ImageViewerProps) {
   const safeInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
   const [pageIndex, setPageIndex] = useState(safeInitial);
@@ -812,6 +815,19 @@ export function ImageViewer({
               ))}
             </select>
           </div>
+
+          {onQuickCopyImage && currentImage && (
+            <button
+              type="button"
+              aria-label="Copie rapide de l'image"
+              title="Copier rapidement cette image dans le dossier configuré"
+              onClick={() => onQuickCopyImage(currentImage)}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition hover:border-rose-500/70 hover:text-white"
+            >
+              <Zap className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              <span className="hidden lg:inline">Copie rapide</span>
+            </button>
+          )}
 
           <button
             type="button"

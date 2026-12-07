@@ -334,6 +334,146 @@ impl CatalogService {
         Ok(stats.file_count)
     }
 
+    /// Opens the native OS folder picker to select a quick-copy destination directory.
+    #[must_use]
+    pub fn pick_quick_copy_folder(&self) -> Option<PathBuf> {
+        self.picker.pick_folder()
+    }
+
+    /// Copies a folder directly into the configured quick-copy destination directory
+    /// (with automatic conflict renaming and anti-symlink protection).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source folder is unknown, the destination is invalid or
+    /// inside the source directory, or the filesystem copy fails.
+    pub fn quick_copy_folder(
+        &self,
+        folder_id: &str,
+        dest_dir: &Path,
+    ) -> Result<FolderOpResult, String> {
+        let canonical_dest = fs::canonicalize(dest_dir)
+            .map_err(|e| format!("quick-copy destination is unavailable: {e}"))?;
+        if !canonical_dest.is_dir() {
+            return Err("quick-copy destination is not a directory".to_string());
+        }
+
+        let (src_abs, src_name, src_lib_root) = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let meta = guard
+                .folder_disk_meta
+                .get(folder_id)
+                .ok_or_else(|| "unknown source folder identifier".to_string())?;
+            if meta.relative_path.is_empty() {
+                return Err("cannot quick-copy a library root folder".to_string());
+            }
+            let abs = meta.library_root.join(meta.relative_path.as_ref());
+            let name = abs
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| "invalid folder name".to_string())?;
+            (abs, name, Arc::clone(&meta.library_root))
+        };
+
+        verify_regular_dir_under_root(&src_abs, &src_lib_root)?;
+        let verified_src = fs::canonicalize(&src_abs)
+            .map_err(|e| format!("failed to canonicalize source folder: {e}"))?;
+        if canonical_dest.starts_with(&verified_src) {
+            return Err("cannot copy a folder into itself or a subfolder".to_string());
+        }
+
+        let Some((final_dest, final_name)) =
+            resolve_destination_path(&canonical_dest, &src_name, ConflictPolicy::Rename)?
+        else {
+            return Err("quick-copy destination conflict".to_string());
+        };
+
+        let mut files_processed = 0usize;
+        copy_dir_recursive_no_symlinks(&verified_src, &final_dest, &mut files_processed, &|_| {})?;
+
+        // If the quick-copy destination belongs to a registered library, rescan it so UI updates
+        let affected_lib_id = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            guard
+                .libraries
+                .iter()
+                .find(|l| canonical_dest.starts_with(&l.canonical_root))
+                .map(|l| l.id.clone())
+        };
+        let mut affected_library_ids = Vec::new();
+        if let Some(lib_id) = affected_lib_id {
+            let _ = self.rescan_library(&lib_id);
+            affected_library_ids.push(lib_id);
+        }
+
+        Ok(FolderOpResult {
+            operation: "quick_copy_folder".to_string(),
+            source_folder_id: folder_id.to_string(),
+            affected_library_ids,
+            files_processed,
+            skipped: false,
+            final_name,
+        })
+    }
+
+    /// Copies a single verified image directly into the configured quick-copy destination
+    /// directory (renaming `name (2).ext` on collision).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is unknown, the destination is unavailable, or copy fails.
+    pub fn quick_copy_image(
+        &self,
+        image_id: &str,
+        dest_dir: &Path,
+    ) -> Result<FolderOpResult, String> {
+        let canonical_dest = fs::canonicalize(dest_dir)
+            .map_err(|e| format!("quick-copy destination is unavailable: {e}"))?;
+        if !canonical_dest.is_dir() {
+            return Err("quick-copy destination is not a directory".to_string());
+        }
+
+        let rec = self
+            .resolve_verified_image(image_id)
+            .map_err(|_| "unknown or inaccessible image identifier".to_string())?;
+        let file_name = rec
+            .absolute_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| "invalid image filename".to_string())?;
+        let final_dest = resolve_unique_file_path(&canonical_dest, &file_name);
+        let final_name = final_dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(file_name);
+
+        fs::copy(&rec.absolute_path, &final_dest)
+            .map_err(|e| format!("failed to copy image: {e}"))?;
+
+        let affected_lib_id = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            guard
+                .libraries
+                .iter()
+                .find(|l| canonical_dest.starts_with(&l.canonical_root))
+                .map(|l| l.id.clone())
+        };
+        let mut affected_library_ids = Vec::new();
+        if let Some(lib_id) = affected_lib_id {
+            let _ = self.rescan_library(&lib_id);
+            affected_library_ids.push(lib_id);
+        }
+
+        Ok(FolderOpResult {
+            operation: "quick_copy_image".to_string(),
+            source_folder_id: rec.library_id.to_string(),
+            affected_library_ids,
+            files_processed: 1,
+            skipped: false,
+            final_name,
+        })
+    }
+
     /// Searches indexed image filenames across all registered libraries (case-insensitive).
     #[must_use]
     pub fn search_global_images(&self, query: &str, limit: usize) -> Vec<ImageSearchHit> {
@@ -829,7 +969,14 @@ impl CatalogService {
         }
 
         let files_count = count_regular_files_no_symlinks(&abs_dir);
-        fs::rename(&abs_dir, &target_dir).map_err(|e| format!("failed to rename folder: {e}"))?;
+        {
+            let _warmup_guard = self
+                .cache_purge_lock
+                .write()
+                .expect("cache purge lock poisoned");
+            fs::rename(&abs_dir, &target_dir)
+                .map_err(|e| format!("failed to rename folder: {e}"))?;
+        }
 
         let new_rel = match parent_relative_path(&rel_path) {
             Some(p) if !p.is_empty() => format!("{p}/{valid_name}"),
@@ -870,7 +1017,13 @@ impl CatalogService {
             .to_string();
         let files_count = count_regular_files_no_symlinks(&abs_dir);
 
-        self.trash.trash_dir(&abs_dir)?;
+        {
+            let _warmup_guard = self
+                .cache_purge_lock
+                .write()
+                .expect("cache purge lock poisoned");
+            self.trash.trash_dir(&abs_dir)?;
+        }
         let _ = self.rescan_library(&lib_id);
 
         Ok(FolderOpResult {
@@ -1961,6 +2114,29 @@ fn save_stored_libraries_atomic(
     fs::rename(&tmp_path, file_path).map_err(|e| format!("failed to commit libraries.json: {e}"))
 }
 
+fn resolve_unique_file_path(dest_dir: &Path, file_name: &str) -> PathBuf {
+    let direct = dest_dir.join(file_name);
+    if !direct.exists() {
+        return direct;
+    }
+    let path_obj = Path::new(file_name);
+    let stem = path_obj
+        .file_stem()
+        .map_or(file_name, |s| s.to_str().unwrap_or(file_name));
+    let ext = path_obj.extension().and_then(|e| e.to_str());
+    for n in 2u32..10_000 {
+        let candidate_name = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({n}).{e}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let candidate = dest_dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    direct
+}
+
 fn compute_dir_stats(root: &Path) -> ThumbnailCacheStats {
     let mut total_bytes: u64 = 0;
     let mut file_count: u64 = 0;
@@ -2590,5 +2766,58 @@ mod tests {
         let after = service.thumbnail_cache_stats();
         assert_eq!(after.file_count, 0);
         assert_eq!(after.total_bytes, 0);
+    }
+
+    #[test]
+    fn quick_copies_folder_and_image_with_conflict_renaming() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let manga_root = workspace.path().join("QuickCopyLib");
+        let ch1 = manga_root.join("Chapitre 1");
+        let quick_dest = workspace.path().join("QuickDest");
+        fs::create_dir_all(&ch1).expect("ch1");
+        fs::create_dir_all(&quick_dest).expect("quick_dest");
+        write_tiny_png(&ch1.join("01.png"));
+        write_tiny_png(&ch1.join("02.png"));
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(manga_root)])))
+                .expect("init");
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let folder = added
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapitre 1")
+            .expect("ch1 entry");
+
+        // Quick-copy folder twice -> second copy renamed to "Chapitre 1 (2)"
+        let r1 = service
+            .quick_copy_folder(&folder.id, &quick_dest)
+            .expect("quick copy folder 1");
+        assert_eq!(r1.final_name, "Chapitre 1");
+        assert_eq!(r1.files_processed, 2);
+        assert!(quick_dest.join("Chapitre 1").join("01.png").exists());
+
+        let r2 = service
+            .quick_copy_folder(&folder.id, &quick_dest)
+            .expect("quick copy folder 2");
+        assert_eq!(r2.final_name, "Chapitre 1 (2)");
+
+        // Quick-copy single image twice -> second copy renamed to "01 (2).png"
+        let imgs = service.list_folder_images(&folder.id).expect("images");
+        let img1 = service
+            .quick_copy_image(&imgs[0].id, &quick_dest)
+            .expect("quick copy image 1");
+        assert_eq!(img1.final_name, "01.png");
+        assert!(quick_dest.join("01.png").exists());
+
+        let img2 = service
+            .quick_copy_image(&imgs[0].id, &quick_dest)
+            .expect("quick copy image 2");
+        assert_eq!(img2.final_name, "01 (2).png");
+        assert!(quick_dest.join("01 (2).png").exists());
     }
 }

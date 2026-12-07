@@ -288,6 +288,7 @@ let state: MockDataset = buildInitialMockData();
 let dynamicCounter = 1;
 let mockProgressByFolder: Record<string, ReadingProgress> = {};
 let mockAppSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
+let mockQuickCopyDest: string | null = null;
 let mockThumbCacheStats: ThumbnailCacheStats = {
   totalBytes: 24 * 1024 * 1024,
   fileCount: 142,
@@ -298,6 +299,7 @@ export function resetMockBackend(empty = false): void {
   dynamicCounter = 1;
   mockProgressByFolder = {};
   mockAppSettings = { ...DEFAULT_APP_SETTINGS };
+  mockQuickCopyDest = null;
   mockThumbCacheStats = {
     totalBytes: 24 * 1024 * 1024,
     fileCount: 142,
@@ -888,4 +890,61 @@ export function mockSvgCoverDataUri(imageId: string): string {
   };
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 340"><rect width="240" height="340" fill="#18181b"/><rect x="16" y="16" width="208" height="308" rx="14" fill="#27272a" stroke="${meta.accent}" stroke-width="4"/><text x="120" y="178" fill="#f4f4f5" font-family="sans-serif" font-size="24" font-weight="bold" text-anchor="middle">${meta.title}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export function mockGetQuickCopyDestination(): string | null {
+  return mockQuickCopyDest;
+}
+
+export function mockPickQuickCopyDestination(): string | null {
+  mockQuickCopyDest = "D:\\CopieRapide";
+  return mockQuickCopyDest;
+}
+
+export function mockClearQuickCopyDestination(): void {
+  mockQuickCopyDest = null;
+}
+
+export function mockQuickCopyFolder(folderId: string): FolderOpResult {
+  if (!mockQuickCopyDest) {
+    throw new Error(
+      "Aucun dossier de copie rapide configuré. Définis-en un dans Paramètres → Application.",
+    );
+  }
+  for (const folders of Object.values(state.foldersByLibrary)) {
+    const found = folders.find((f) => f.id === folderId);
+    if (found) {
+      return {
+        operation: "quick_copy_folder",
+        sourceFolderId: folderId,
+        affectedLibraryIds: [],
+        filesProcessed: found.totalImageCount,
+        skipped: false,
+        finalName: found.name,
+      };
+    }
+  }
+  throw new Error("unknown source folder identifier");
+}
+
+export function mockQuickCopyImage(imageId: string): FolderOpResult {
+  if (!mockQuickCopyDest) {
+    throw new Error(
+      "Aucun dossier de copie rapide configuré. Définis-en un dans Paramètres → Application.",
+    );
+  }
+  for (const [folderId, imgs] of Object.entries(state.imagesByFolder)) {
+    const found = imgs.find((i) => i.id === imageId);
+    if (found) {
+      return {
+        operation: "quick_copy_image",
+        sourceFolderId: folderId,
+        affectedLibraryIds: [],
+        filesProcessed: 1,
+        skipped: false,
+        finalName: found.name,
+      };
+    }
+  }
+  throw new Error("unknown image identifier");
 }

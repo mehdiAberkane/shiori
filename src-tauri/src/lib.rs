@@ -246,6 +246,63 @@ async fn export_folder_via_dialog(
 }
 
 #[tauri::command]
+fn get_quick_copy_destination(settings: State<'_, Arc<SettingsStore>>) -> Option<String> {
+    settings.quick_copy_display()
+}
+
+#[tauri::command]
+async fn pick_quick_copy_destination(
+    catalog: State<'_, Arc<CatalogService>>,
+    settings: State<'_, Arc<SettingsStore>>,
+) -> Result<Option<String>, String> {
+    let service = Arc::clone(&catalog);
+    let picked = tauri::async_runtime::spawn_blocking(move || service.pick_quick_copy_folder())
+        .await
+        .map_err(|e| format!("pick quick copy folder task failed: {e}"))?;
+    match picked {
+        Some(dir) => settings.set_quick_copy_destination(Some(dir)),
+        None => Ok(settings.quick_copy_display()),
+    }
+}
+
+#[tauri::command]
+fn clear_quick_copy_destination(settings: State<'_, Arc<SettingsStore>>) -> Result<(), String> {
+    settings.set_quick_copy_destination(None).map(|_| ())
+}
+
+#[tauri::command]
+async fn quick_copy_folder(
+    catalog: State<'_, Arc<CatalogService>>,
+    settings: State<'_, Arc<SettingsStore>>,
+    folder_id: String,
+) -> Result<FolderOpResult, String> {
+    let dest = settings.quick_copy_destination().ok_or_else(|| {
+        "Aucun dossier de copie rapide configuré. Définis-en un dans Paramètres → Application."
+            .to_string()
+    })?;
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.quick_copy_folder(&folder_id, &dest))
+        .await
+        .map_err(|e| format!("quick copy folder task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn quick_copy_image(
+    catalog: State<'_, Arc<CatalogService>>,
+    settings: State<'_, Arc<SettingsStore>>,
+    image_id: String,
+) -> Result<FolderOpResult, String> {
+    let dest = settings.quick_copy_destination().ok_or_else(|| {
+        "Aucun dossier de copie rapide configuré. Définis-en un dans Paramètres → Application."
+            .to_string()
+    })?;
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.quick_copy_image(&image_id, &dest))
+        .await
+        .map_err(|e| format!("quick copy image task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn check_for_update() -> Result<UpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(updater::check_for_update)
         .await
@@ -561,6 +618,11 @@ pub fn run() {
             trash_folder,
             copy_or_move_folder,
             export_folder_via_dialog,
+            get_quick_copy_destination,
+            pick_quick_copy_destination,
+            clear_quick_copy_destination,
+            quick_copy_folder,
+            quick_copy_image,
             check_for_update,
             install_latest_update,
             get_app_settings,

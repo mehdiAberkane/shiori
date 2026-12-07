@@ -185,11 +185,18 @@ pub struct ThumbnailCacheStats {
 struct PersistedSettingsFile {
     schema_version: u32,
     settings: AppSettings,
+    #[serde(default)]
+    quick_copy_dir: Option<String>,
+}
+
+struct SettingsInner {
+    settings: AppSettings,
+    quick_copy_dir: Option<PathBuf>,
 }
 
 pub struct SettingsStore {
     file_path: PathBuf,
-    current: RwLock<AppSettings>,
+    current: RwLock<SettingsInner>,
 }
 
 impl SettingsStore {
@@ -203,16 +210,73 @@ impl SettingsStore {
         fs::create_dir_all(data_dir)
             .map_err(|e| format!("failed to create settings directory: {e}"))?;
         let file_path = data_dir.join(SETTINGS_FILE_NAME);
-        let loaded = load_or_default(&file_path);
+        let (settings, quick_copy_dir) = load_or_default(&file_path);
         Ok(Self {
             file_path,
-            current: RwLock::new(loaded),
+            current: RwLock::new(SettingsInner {
+                settings,
+                quick_copy_dir,
+            }),
         })
     }
 
     #[must_use]
     pub fn get(&self) -> AppSettings {
-        self.current.read().expect("settings lock poisoned").clone()
+        self.current
+            .read()
+            .expect("settings lock poisoned")
+            .settings
+            .clone()
+    }
+
+    #[must_use]
+    pub fn quick_copy_destination(&self) -> Option<PathBuf> {
+        self.current
+            .read()
+            .expect("settings lock poisoned")
+            .quick_copy_dir
+            .clone()
+    }
+
+    #[must_use]
+    pub fn quick_copy_display(&self) -> Option<String> {
+        self.quick_copy_destination().map(|p| {
+            let raw = p.to_string_lossy();
+            raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+        })
+    }
+
+    /// Sets or clears the quick-copy destination directory (chosen via native OS dialog)
+    /// and persists atomically without exposing arbitrary IPC paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory does not exist or disk persistence fails.
+    pub fn set_quick_copy_destination(
+        &self,
+        dir: Option<PathBuf>,
+    ) -> Result<Option<String>, String> {
+        let canonical = match dir {
+            Some(p) => {
+                let c = fs::canonicalize(&p)
+                    .map_err(|e| format!("invalid quick-copy destination: {e}"))?;
+                if !c.is_dir() {
+                    return Err("quick-copy destination must be a directory".to_string());
+                }
+                Some(c)
+            }
+            None => None,
+        };
+        let settings_snapshot = {
+            let guard = self.current.read().expect("settings lock poisoned");
+            guard.settings.clone()
+        };
+        persist_atomic(&self.file_path, &settings_snapshot, canonical.as_deref())?;
+        self.current
+            .write()
+            .expect("settings lock poisoned")
+            .quick_copy_dir = canonical;
+        Ok(self.quick_copy_display())
     }
 
     /// Validates and atomically persists updated application settings.
@@ -222,8 +286,12 @@ impl SettingsStore {
     /// Returns an error if validation fails or atomic disk persistence fails.
     pub fn update(&self, settings: AppSettings) -> Result<AppSettings, String> {
         settings.validate()?;
-        persist_atomic(&self.file_path, &settings)?;
-        *self.current.write().expect("settings lock poisoned") = settings.clone();
+        let quick_copy = self.quick_copy_destination();
+        persist_atomic(&self.file_path, &settings, quick_copy.as_deref())?;
+        self.current
+            .write()
+            .expect("settings lock poisoned")
+            .settings = settings.clone();
         Ok(settings)
     }
 
@@ -237,20 +305,26 @@ impl SettingsStore {
     }
 }
 
-fn load_or_default(file_path: &Path) -> AppSettings {
+fn load_or_default(file_path: &Path) -> (AppSettings, Option<PathBuf>) {
     let Ok(raw) = fs::read_to_string(file_path) else {
-        return AppSettings::default();
+        return (AppSettings::default(), None);
     };
     match serde_json::from_str::<PersistedSettingsFile>(&raw) {
         Ok(parsed)
             if parsed.schema_version == SETTINGS_SCHEMA_VERSION
                 && parsed.settings.validate().is_ok() =>
         {
-            parsed.settings
+            (
+                parsed.settings,
+                parsed
+                    .quick_copy_dir
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from),
+            )
         }
         _ => {
             backup_corrupted_file(file_path);
-            AppSettings::default()
+            (AppSettings::default(), None)
         }
     }
 }
@@ -265,10 +339,15 @@ fn backup_corrupted_file(file_path: &Path) {
     }
 }
 
-fn persist_atomic(file_path: &Path, settings: &AppSettings) -> Result<(), String> {
+fn persist_atomic(
+    file_path: &Path,
+    settings: &AppSettings,
+    quick_copy_dir: Option<&Path>,
+) -> Result<(), String> {
     let payload = PersistedSettingsFile {
         schema_version: SETTINGS_SCHEMA_VERSION,
         settings: settings.clone(),
+        quick_copy_dir: quick_copy_dir.map(|p| p.to_string_lossy().into_owned()),
     };
     let encoded = serde_json::to_string_pretty(&payload)
         .map_err(|e| format!("failed to serialize settings: {e}"))?;

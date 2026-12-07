@@ -1,5 +1,5 @@
 import { memo, useCallback } from "react";
-import { Film } from "lucide-react";
+import { Film, Zap } from "lucide-react";
 import { getThumbnailUrl } from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
@@ -8,6 +8,7 @@ interface VirtualizedImageGridProps {
   images: readonly ImageEntry[];
   gridDensity?: GridDensity;
   onOpenPage: (index: number) => void;
+  onQuickCopyImage?: (image: ImageEntry) => void;
 }
 
 const IMAGE_GRID_METRICS: Record<
@@ -24,6 +25,7 @@ interface ImageCardProps {
   index: number;
   cardHeight: number;
   onOpenPage: (index: number) => void;
+  onQuickCopyImage?: (image: ImageEntry) => void;
 }
 
 const ImageCard = memo(function ImageCard({
@@ -31,36 +33,55 @@ const ImageCard = memo(function ImageCard({
   index,
   cardHeight,
   onOpenPage,
+  onQuickCopyImage,
 }: ImageCardProps) {
   return (
-    <button
-      type="button"
-      onClick={() => onOpenPage(index)}
+    <div
       style={{
         height: `${cardHeight}px`,
         contain: "layout style paint",
       }}
-      className="group flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60 text-left transition-colors hover:border-rose-500/60"
+      className="group relative flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60 transition-colors hover:border-rose-500/60"
     >
-      <div className="w-full flex-1 overflow-hidden bg-zinc-950">
-        <img
-          src={getThumbnailUrl(img.id, "grid", img)}
-          alt={img.name}
-          loading="lazy"
-          decoding="async"
-          className="h-full w-full object-cover"
-        />
-      </div>
-      <div className="flex w-full shrink-0 items-center justify-between gap-2 px-2.5 py-2 text-xs">
-        <span className="truncate font-medium text-zinc-200">{img.name}</span>
-        {img.isAnimatedGif && (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
-            <Film className="h-3 w-3" aria-hidden="true" />
-            GIF
-          </span>
-        )}
-      </div>
-    </button>
+      <button
+        type="button"
+        onClick={() => onOpenPage(index)}
+        className="flex h-full w-full flex-col text-left"
+      >
+        <div className="w-full flex-1 overflow-hidden bg-zinc-950">
+          <img
+            src={getThumbnailUrl(img.id, "grid", img)}
+            alt={img.name}
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-cover"
+          />
+        </div>
+        <div className="flex w-full shrink-0 items-center justify-between gap-2 px-2.5 py-2 text-xs">
+          <span className="truncate font-medium text-zinc-200">{img.name}</span>
+          {img.isAnimatedGif && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+              <Film className="h-3 w-3" aria-hidden="true" />
+              GIF
+            </span>
+          )}
+        </div>
+      </button>
+      {onQuickCopyImage && (
+        <button
+          type="button"
+          aria-label={`Copie rapide de ${img.name}`}
+          title="Copie rapide vers le dossier configuré"
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickCopyImage(img);
+          }}
+          className="absolute top-1.5 right-1.5 rounded-md bg-zinc-950/80 p-1 text-rose-300 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-rose-600 hover:text-white"
+        >
+          <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+    </div>
   );
 });
 
@@ -68,6 +89,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   images,
   gridDensity = "normal",
   onOpenPage,
+  onQuickCopyImage,
 }: VirtualizedImageGridProps) {
   const metrics = IMAGE_GRID_METRICS[gridDensity];
   const renderItem = useCallback(
@@ -78,9 +100,10 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         index={idx}
         cardHeight={cardHeight}
         onOpenPage={onOpenPage}
+        onQuickCopyImage={onQuickCopyImage}
       />
     ),
-    [onOpenPage],
+    [onOpenPage, onQuickCopyImage],
   );
 
   return (

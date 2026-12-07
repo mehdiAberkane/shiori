@@ -7,6 +7,7 @@ import {
   Scissors,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import type { FolderEntry } from "../types/catalog";
 
@@ -25,6 +26,7 @@ interface FolderContextMenuProps {
   onPasteInto: (folder: FolderEntry) => void;
   onRename: (folder: FolderEntry) => void;
   onExport: (folder: FolderEntry) => void;
+  onQuickCopy?: (folder: FolderEntry) => void;
   onTrash: (folder: FolderEntry) => void;
 }
 
@@ -37,6 +39,7 @@ export const FolderContextMenu = memo(function FolderContextMenu({
   onPasteInto,
   onRename,
   onExport,
+  onQuickCopy,
   onTrash,
 }: FolderContextMenuProps) {
   const isRoot = menu.folder.parentId === null;
@@ -77,6 +80,20 @@ export const FolderContextMenu = memo(function FolderContextMenu({
         <Copy className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
         Copier
       </button>
+      {!isRoot && onQuickCopy && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onQuickCopy(menu.folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-300 transition-colors hover:bg-rose-500/15 hover:text-rose-200"
+        >
+          <Zap className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+          Copie rapide
+        </button>
+      )}
       {!isRoot && (
         <button
           type="button"
