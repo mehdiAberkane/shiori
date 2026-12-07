@@ -35,6 +35,7 @@ use crate::thumbnails::{
 use crate::view_cache::ViewVariantCache;
 
 const LIBRARIES_FILE_NAME: &str = "libraries.json";
+const LIBRARIES_SCHEMA_VERSION: u32 = 2;
 const THUMBNAILS_DIR_NAME: &str = "thumbnails";
 const MAX_WARMED_COVERS_PER_SCAN: usize = 48;
 const PROGRESS_EMIT_STEP: usize = 16;
@@ -61,6 +62,18 @@ struct StoredLibrary {
     canonical_root: PathBuf,
     display_root: String,
     added_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedLibrariesFile {
+    version: u32,
+    libraries: Vec<StoredLibrary>,
+}
+
+struct LoadedLibraries {
+    libraries: Vec<StoredLibrary>,
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +240,7 @@ pub struct CatalogService {
     metadata_store: Option<Arc<MetadataStore>>,
     picker: Box<dyn FolderPicker>,
     trash: Box<dyn TrashHandler>,
+    startup_warnings: Vec<String>,
     state: Arc<RwLock<CatalogData>>,
 }
 
@@ -244,7 +258,11 @@ impl CatalogService {
         fs::create_dir_all(&thumbnails_dir)
             .map_err(|e| format!("failed to create thumbnails cache directory: {e}"))?;
 
-        let stored = load_stored_libraries(&data_dir.join(LIBRARIES_FILE_NAME));
+        let loaded = load_stored_libraries(&data_dir.join(LIBRARIES_FILE_NAME));
+        for warning in &loaded.warnings {
+            eprintln!("[shiori] libraries.json warning: {warning}");
+        }
+        let stored = loaded.libraries;
         let mut initial_state = CatalogData {
             libraries: stored.clone(),
             ..CatalogData::default()
@@ -269,8 +287,16 @@ impl CatalogService {
             metadata_store: None,
             picker,
             trash: Box::new(NativeTrashHandler),
+            startup_warnings: loaded.warnings,
             state: Arc::new(RwLock::new(initial_state)),
         })
+    }
+
+    /// Returns any non-fatal warnings raised while loading and validating `libraries.json`
+    /// at startup (corrupted file backed up, invalid entries ignored).
+    #[must_use]
+    pub fn startup_warnings(&self) -> &[String] {
+        &self.startup_warnings
     }
 
     /// Overrides the recycle bin / trash handler (used in tests so temp folders never hit the OS bin).
@@ -1283,53 +1309,17 @@ impl CatalogService {
     }
 
     fn register_and_scan_root(&self, chosen_root: &Path) -> Result<LibraryScanSummary, String> {
-        let sym_meta = fs::symlink_metadata(chosen_root)
-            .map_err(|_| "selected folder does not exist or cannot be read".to_string())?;
-        if sym_meta.file_type().is_symlink() || !sym_meta.is_dir() {
-            return Err("selected path must be a real directory, not a symbolic link".to_string());
-        }
-
-        let canonical_root = fs::canonicalize(chosen_root)
-            .map_err(|e| format!("failed to canonicalize folder: {e}"))?;
-
-        if is_filesystem_root(&canonical_root) {
-            return Err("cannot add an entire drive root as a library".to_string());
-        }
-
-        let display_root = strip_verbatim_prefix(&canonical_root);
-        let name = canonical_root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or(&display_root)
-            .to_string();
-        let id = hash_prefixed_id("lib", &display_root);
         let added_at_ms = now_epoch_ms();
-
-        let stored = StoredLibrary {
-            id,
-            name,
-            canonical_root: canonical_root.clone(),
-            display_root,
-            added_at_ms,
-        };
-
-        {
+        let stored = {
             let mut guard = self.state.write().expect("catalog state poisoned");
-            for existing in &guard.libraries {
-                if paths_overlap(&existing.canonical_root, &canonical_root) {
-                    return Err(format!(
-                        "folder overlaps with existing library '{}'",
-                        existing.name
-                    ));
-                }
-            }
+            let stored = validate_online_library_root(chosen_root, &guard.libraries, added_at_ms)?;
             guard.libraries.push(stored.clone());
             save_stored_libraries_atomic(
                 &self.data_dir.join(LIBRARIES_FILE_NAME),
                 &guard.libraries,
             )?;
-        }
+            stored
+        };
 
         let (summary, _changed) = self.scan_stored_library_with_progress(&stored, true, &|_| {})?;
         Ok(summary)
@@ -2137,18 +2127,206 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn load_stored_libraries(file_path: &Path) -> Vec<StoredLibrary> {
-    let Ok(raw) = fs::read_to_string(file_path) else {
-        return Vec::new();
+fn validate_online_library_root(
+    chosen_root: &Path,
+    existing: &[StoredLibrary],
+    added_at_ms: u64,
+) -> Result<StoredLibrary, String> {
+    let sym_meta = fs::symlink_metadata(chosen_root)
+        .map_err(|_| "selected folder does not exist or cannot be read".to_string())?;
+    if is_reparse_point(&sym_meta) || !sym_meta.is_dir() {
+        return Err("selected path must be a real directory, not a symbolic link".to_string());
+    }
+
+    let canonical_root =
+        fs::canonicalize(chosen_root).map_err(|e| format!("failed to canonicalize folder: {e}"))?;
+
+    if is_filesystem_root(&canonical_root) {
+        return Err("cannot add an entire drive root as a library".to_string());
+    }
+
+    for lib in existing {
+        if paths_overlap(&lib.canonical_root, &canonical_root) {
+            return Err(format!(
+                "folder overlaps with existing library '{}'",
+                lib.name
+            ));
+        }
+    }
+
+    let display_root = strip_verbatim_prefix(&canonical_root);
+    let name = canonical_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&display_root)
+        .to_string();
+    let id = hash_prefixed_id("lib", &display_root);
+
+    Ok(StoredLibrary {
+        id,
+        name,
+        canonical_root,
+        display_root,
+        added_at_ms,
+    })
+}
+
+fn validate_loaded_library_entry(
+    entry: &StoredLibrary,
+    accepted: &[StoredLibrary],
+) -> Result<StoredLibrary, String> {
+    if !entry.canonical_root.is_absolute()
+        || entry
+            .canonical_root
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("library root must be an absolute normalized path".to_string());
+    }
+    if is_filesystem_root(&entry.canonical_root) {
+        return Err("cannot load a drive root as a library".to_string());
+    }
+
+    if fs::symlink_metadata(&entry.canonical_root).is_ok() {
+        return validate_online_library_root(&entry.canonical_root, accepted, entry.added_at_ms);
+    }
+
+    // Offline library (e.g. disconnected external drive): still enforce non-root,
+    // non-overlapping confinement, and always recompute `id` from `display_root`.
+    for lib in accepted {
+        if paths_overlap(&lib.canonical_root, &entry.canonical_root) {
+            return Err(format!(
+                "offline library overlaps with existing library '{}'",
+                lib.name
+            ));
+        }
+    }
+    let display_root = strip_verbatim_prefix(&entry.canonical_root);
+    let name = entry
+        .canonical_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&display_root)
+        .to_string();
+    let id = hash_prefixed_id("lib", &display_root);
+
+    Ok(StoredLibrary {
+        id,
+        name,
+        canonical_root: entry.canonical_root.clone(),
+        display_root,
+        added_at_ms: entry.added_at_ms,
+    })
+}
+
+fn backup_corrupt_libraries_file(file_path: &Path) -> Option<PathBuf> {
+    let stamp = now_epoch_ms();
+    let backup_name = format!("{LIBRARIES_FILE_NAME}.corrupt-{stamp}");
+    let backup_path = file_path.with_file_name(backup_name);
+    if fs::rename(file_path, &backup_path).is_ok() {
+        return Some(backup_path);
+    }
+    if fs::copy(file_path, &backup_path).is_ok() {
+        return Some(backup_path);
+    }
+    None
+}
+
+fn parse_libraries_payload(raw: &str) -> Result<Vec<StoredLibrary>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    if val.is_array() {
+        // Legacy v1 format: raw JSON array of StoredLibrary
+        return serde_json::from_value::<Vec<StoredLibrary>>(val)
+            .map_err(|e| format!("invalid v1 libraries array: {e}"));
+    }
+    if let Some(version) = val.get("version").and_then(serde_json::Value::as_u64) {
+        if version == u64::from(LIBRARIES_SCHEMA_VERSION) {
+            let parsed = serde_json::from_value::<PersistedLibrariesFile>(val)
+                .map_err(|e| format!("invalid v2 libraries schema: {e}"))?;
+            return Ok(parsed.libraries);
+        }
+        return Err(format!(
+            "unsupported libraries.json schema version {version}"
+        ));
+    }
+    Err("unrecognized libraries.json format".to_string())
+}
+
+fn load_stored_libraries(file_path: &Path) -> LoadedLibraries {
+    let raw = match fs::read_to_string(file_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedLibraries {
+                libraries: Vec::new(),
+                warnings: Vec::new(),
+            };
+        }
+        Err(err) => {
+            let backup = backup_corrupt_libraries_file(file_path);
+            let backup_note = backup
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(String::new, |n| {
+                    format!(" (saved to {})", n.to_string_lossy())
+                });
+            return LoadedLibraries {
+                libraries: Vec::new(),
+                warnings: vec![format!(
+                    "libraries.json could not be read ({err}){backup_note}; starting with an empty library list"
+                )],
+            };
+        }
     };
-    serde_json::from_str::<Vec<StoredLibrary>>(&raw).unwrap_or_default()
+
+    let raw_entries = match parse_libraries_payload(&raw) {
+        Ok(entries) => entries,
+        Err(reason) => {
+            let backup = backup_corrupt_libraries_file(file_path);
+            let backup_note = backup
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(String::new, |n| {
+                    format!(" (saved to {})", n.to_string_lossy())
+                });
+            return LoadedLibraries {
+                libraries: Vec::new(),
+                warnings: vec![format!(
+                    "libraries.json is corrupted ({reason}){backup_note}; starting with an empty library list"
+                )],
+            };
+        }
+    };
+
+    let mut accepted = Vec::with_capacity(raw_entries.len());
+    let mut warnings = Vec::new();
+    for entry in &raw_entries {
+        match validate_loaded_library_entry(entry, &accepted) {
+            Ok(valid) => accepted.push(valid),
+            Err(reason) => warnings.push(format!(
+                "ignored invalid library entry '{}': {reason}",
+                entry.name
+            )),
+        }
+    }
+
+    LoadedLibraries {
+        libraries: accepted,
+        warnings,
+    }
 }
 
 fn save_stored_libraries_atomic(
     file_path: &Path,
     libraries: &[StoredLibrary],
 ) -> Result<(), String> {
-    let serialized = serde_json::to_string_pretty(libraries)
+    let payload = PersistedLibrariesFile {
+        version: LIBRARIES_SCHEMA_VERSION,
+        libraries: libraries.to_vec(),
+    };
+    let serialized = serde_json::to_string_pretty(&payload)
         .map_err(|e| format!("failed to serialize libraries: {e}"))?;
     let tmp_path = file_path.with_extension("json.tmp");
     fs::write(&tmp_path, serialized).map_err(|e| format!("failed to write libraries tmp: {e}"))?;
@@ -2439,13 +2617,14 @@ mod tests {
         let root_dir = workspace.path().join("HugeLibrary");
         fs::create_dir_all(&root_dir).expect("root");
         let canonical = fs::canonicalize(&root_dir).expect("canon");
-        let lib_id = "lib_bench_100k".to_string();
+        let display_root = strip_verbatim_prefix(&canonical);
+        let lib_id = hash_prefixed_id("lib", &display_root);
 
         let stored = vec![StoredLibrary {
             id: lib_id.clone(),
             name: "HugeLibrary".to_string(),
             canonical_root: canonical,
-            display_root: root_dir.to_string_lossy().to_string(),
+            display_root,
             added_at_ms: 1_760_000_000_000,
         }];
         fs::create_dir_all(&data_dir).expect("data dir");
@@ -2912,6 +3091,120 @@ mod tests {
         assert_eq!(
             verify_regular_file_under_root(&escaped_file, &canonical_root),
             Err(AccessError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn preserves_corrupted_libraries_json_without_overwriting_and_starts_empty() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        fs::create_dir_all(&data_dir).expect("data_dir");
+        let libraries_path = data_dir.join(LIBRARIES_FILE_NAME);
+        let corrupt_payload = "{ this is not valid json !!!";
+        fs::write(&libraries_path, corrupt_payload).expect("write corrupt libraries.json");
+
+        let valid_lib = workspace.path().join("NewManga");
+        fs::create_dir_all(&valid_lib).expect("valid_lib");
+
+        let service = CatalogService::new(
+            data_dir.clone(),
+            Box::new(QueuePicker::new(vec![Some(valid_lib)])),
+        )
+        .expect("init catalog");
+
+        assert!(service.list_libraries().is_empty());
+        assert!(
+            !service.startup_warnings().is_empty(),
+            "corrupted libraries.json must produce a clear startup warning"
+        );
+        assert!(!libraries_path.exists());
+
+        let backups: Vec<PathBuf> = fs::read_dir(&data_dir)
+            .expect("read_dir")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("libraries.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "corrupt backup must be preserved");
+        assert_eq!(
+            fs::read_to_string(&backups[0]).expect("read backup"),
+            corrupt_payload
+        );
+
+        // Adding a new library afterwards must write versioned v2 schema without touching backup
+        service.add_library_via_dialog().expect("add new library");
+        assert!(backups[0].exists());
+        let saved_raw = fs::read_to_string(&libraries_path).expect("read new libraries.json");
+        let saved_val: serde_json::Value = serde_json::from_str(&saved_raw).expect("parse v2");
+        assert_eq!(saved_val["version"], u64::from(LIBRARIES_SCHEMA_VERSION));
+        assert_eq!(saved_val["libraries"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn revalidates_libraries_json_on_load_rejecting_drive_root_and_overlap() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        fs::create_dir_all(&data_dir).expect("data_dir");
+
+        let valid_dir = workspace.path().join("ValidLibrary");
+        let nested_dir = valid_dir.join("NestedOverlap");
+        fs::create_dir_all(&nested_dir).expect("nested_dir");
+
+        let drive_root = if cfg!(windows) {
+            PathBuf::from(r"C:\")
+        } else {
+            PathBuf::from("/")
+        };
+
+        let tampered = serde_json::json!({
+            "version": 2,
+            "libraries": [
+                {
+                    "id": "lib_forged_id_000000000000",
+                    "name": "ForgedName",
+                    "canonicalRoot": valid_dir,
+                    "displayRoot": "forged",
+                    "addedAtMs": 1234
+                },
+                {
+                    "id": "lib_drive_root",
+                    "name": "DriveRoot",
+                    "canonicalRoot": drive_root,
+                    "displayRoot": "C:\\",
+                    "addedAtMs": 1235
+                },
+                {
+                    "id": "lib_nested",
+                    "name": "NestedOverlap",
+                    "canonicalRoot": nested_dir,
+                    "displayRoot": "nested",
+                    "addedAtMs": 1236
+                }
+            ]
+        });
+        fs::write(
+            data_dir.join(LIBRARIES_FILE_NAME),
+            serde_json::to_string_pretty(&tampered).expect("serialize"),
+        )
+        .expect("write libraries.json");
+
+        let service = CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![])))
+            .expect("init catalog");
+        let libs = service.list_libraries();
+        assert_eq!(libs.len(), 1, "only the valid library should survive");
+        assert_eq!(libs[0].name, "ValidLibrary");
+        assert_ne!(
+            libs[0].id, "lib_forged_id_000000000000",
+            "id must be recomputed from canonical root"
+        );
+        assert_eq!(
+            service.startup_warnings().len(),
+            2,
+            "drive root and overlapping entry must each be reported"
         );
     }
 }
