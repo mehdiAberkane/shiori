@@ -518,6 +518,19 @@ export function SettingsModal({
                       className="h-4 w-4 accent-rose-500"
                     />
                   </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span className="text-xs text-zinc-200">
+                      Surveiller automatiquement les bibliothèques (temps réel)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={settings.watchLibraries ?? true}
+                      onChange={(e) =>
+                        patch({ watchLibraries: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-rose-500"
+                    />
+                  </label>
                 </section>
 
                 <section className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">

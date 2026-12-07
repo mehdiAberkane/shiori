@@ -125,6 +125,8 @@ pub struct AppSettings {
     pub prefetch_budget_mb: u64,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub watch_libraries: bool,
 }
 
 impl Default for AppSettings {
@@ -143,6 +145,7 @@ impl Default for AppSettings {
             prefetch_enabled: true,
             prefetch_budget_mb: DEFAULT_PREFETCH_BUDGET_MB,
             auto_check_updates: true,
+            watch_libraries: true,
         }
     }
 }
@@ -394,6 +397,7 @@ mod tests {
             prefetch_enabled: false,
             prefetch_budget_mb: 320,
             auto_check_updates: false,
+            watch_libraries: false,
         };
         let saved = store.update(updated.clone()).expect("update settings");
         assert_eq!(saved, updated);

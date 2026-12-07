@@ -40,6 +40,7 @@ import {
   mockUpdateAppSettings,
   mockUpdateReadingProgress,
   mockUpsertBookmark,
+  subscribeMockLibraryChangedEvents,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type { MarginCropRect } from "../lib/readingComfort";
@@ -53,6 +54,7 @@ import type {
   FolderOpResult,
   ImageEntry,
   ImageSearchHit,
+  LibraryChangedEvent,
   LibraryScanSummary,
   LibrarySummary,
   PageBookmark,
@@ -74,6 +76,7 @@ export type {
   FolderOpResult,
   ImageEntry,
   ImageSearchHit,
+  LibraryChangedEvent,
   LibraryScanSummary,
   LibrarySummary,
   PageBookmark,
@@ -528,5 +531,19 @@ export async function subscribeScanEvents(handlers: {
     for (const unlisten of unlisteners) {
       unlisten();
     }
+  };
+}
+
+export async function subscribeLibraryChangedEvents(
+  handler: (event: LibraryChangedEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return subscribeMockLibraryChangedEvents(handler);
+  }
+  const unlisten = await listen<LibraryChangedEvent>("library-changed", (event) => {
+    handler(event.payload);
+  });
+  return () => {
+    unlisten();
   };
 }

@@ -62,6 +62,14 @@ export interface ScanDoneEvent {
   changed: boolean;
 }
 
+export interface LibraryChangedEvent {
+  libraryId: string;
+  libraryName: string;
+  addedFolderIds: string[];
+  folderCount: number;
+  imageCount: number;
+}
+
 export interface ReadingProgress {
   folderId: string;
   lastPageIndex: number;
@@ -149,6 +157,7 @@ export interface AppSettings {
   prefetchEnabled: boolean;
   prefetchBudgetMb: number;
   autoCheckUpdates: boolean;
+  watchLibraries?: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -165,6 +174,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   prefetchEnabled: true,
   prefetchBudgetMb: 160,
   autoCheckUpdates: true,
+  watchLibraries: true,
 };
 
 export interface ThumbnailCacheStats {
