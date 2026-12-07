@@ -1,4 +1,12 @@
-import { memo } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   Bookmark,
   Download,
@@ -12,6 +20,43 @@ import {
 import type { FolderIndex } from "../lib/explorer";
 import type { AppInfo, FolderEntry, LibrarySummary } from "../types/catalog";
 import { FolderTree } from "./FolderTree";
+
+export const DEFAULT_SIDEBAR_WIDTH = 320;
+export const MIN_SIDEBAR_WIDTH = 220;
+export const MAX_SIDEBAR_WIDTH = 560;
+export const SIDEBAR_WIDTH_STORAGE_KEY = "shiori.sidebarWidth";
+
+export function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+  const viewportCap =
+    typeof window !== "undefined" && window.innerWidth >= MIN_SIDEBAR_WIDTH * 2
+      ? Math.min(MAX_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.5))
+      : MAX_SIDEBAR_WIDTH;
+  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(viewportCap, width)));
+}
+
+function loadSavedSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_SIDEBAR_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed)
+      ? clampSidebarWidth(parsed)
+      : DEFAULT_SIDEBAR_WIDTH;
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+}
+
+function saveSidebarWidth(width: number): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
 
 interface LibrarySidebarProps {
   info: AppInfo | null;
@@ -60,8 +105,88 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onToggleHome,
   newCountsByLibrary,
 }: LibrarySidebarProps) {
+  const [sidebarWidth, setSidebarWidth] = useState<number>(
+    loadSavedSidebarWidth,
+  );
+  const [isResizing, setIsResizing] = useState(false);
+  const widthRef = useRef(sidebarWidth);
+  widthRef.current = sidebarWidth;
+
+  const commitWidth = useCallback((next: number) => {
+    const clamped = clampSidebarWidth(next);
+    setSidebarWidth(clamped);
+    saveSidebarWidth(clamped);
+  }, []);
+
+  const handleResizeStart = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = widthRef.current;
+    setIsResizing(true);
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.clientX - startX;
+      setSidebarWidth(clampSidebarWidth(startWidth + delta));
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      saveSidebarWidth(widthRef.current);
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  }, []);
+
+  const handleResizeDoubleClick = useCallback(() => {
+    commitWidth(DEFAULT_SIDEBAR_WIDTH);
+  }, [commitWidth]);
+
+  const handleResizeKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        commitWidth(widthRef.current - 16);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        commitWidth(widthRef.current + 16);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        commitWidth(MIN_SIDEBAR_WIDTH);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        commitWidth(MAX_SIDEBAR_WIDTH);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        commitWidth(DEFAULT_SIDEBAR_WIDTH);
+      }
+    },
+    [commitWidth],
+  );
+
+  useEffect(() => {
+    const handleWindowResize = () => {
+      setSidebarWidth((prev) => clampSidebarWidth(prev));
+    };
+    window.addEventListener("resize", handleWindowResize);
+    return () => window.removeEventListener("resize", handleWindowResize);
+  }, []);
+
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50">
+    <aside
+      style={{ width: `${sidebarWidth}px` }}
+      className="relative flex shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50"
+    >
       <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-4">
         <div className="flex items-center gap-2.5">
           <img
@@ -259,6 +384,30 @@ export const LibrarySidebar = memo(function LibrarySidebar({
           )}
         </div>
       )}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Redimensionner la barre latérale"
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        title="Glisser pour redimensionner la barre latérale (double-clic pour réinitialiser)"
+        onMouseDown={handleResizeStart}
+        onDoubleClick={handleResizeDoubleClick}
+        onKeyDown={handleResizeKeyDown}
+        className={`group absolute top-0 -right-1 z-20 flex h-full w-2.5 cursor-col-resize items-center justify-center focus:outline-none ${
+          isResizing ? "bg-rose-500/20" : ""
+        }`}
+      >
+        <div
+          className={`h-full w-0.5 transition-colors ${
+            isResizing
+              ? "bg-rose-500"
+              : "bg-transparent group-hover:bg-rose-500/70 group-focus-visible:bg-rose-500"
+          }`}
+        />
+      </div>
     </aside>
   );
 });
