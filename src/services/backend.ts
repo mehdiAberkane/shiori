@@ -10,6 +10,7 @@ import {
   mockGetAppSettings,
   mockGetThumbnailCacheStats,
   mockInstallLatestUpdate,
+  mockListFavoriteFolders,
   mockListFolderImages,
   mockListLibraries,
   mockListLibraryFolders,
@@ -18,6 +19,7 @@ import {
   mockRenameFolder,
   mockRescanLibrary,
   mockResetAppSettings,
+  mockSetFolderFavorite,
   mockSetFolderReadStatus,
   mockSvgCoverDataUri,
   mockTrashFolder,
@@ -324,6 +326,23 @@ export async function clearThumbnailCache(): Promise<number> {
     return mockClearThumbnailCache();
   }
   return invoke<number>("clear_thumbnail_cache");
+}
+
+export async function listFavoriteFolders(): Promise<string[]> {
+  if (!isTauri()) {
+    return mockListFavoriteFolders();
+  }
+  return invoke<string[]>("list_favorite_folders");
+}
+
+export async function setFolderFavorite(
+  folderId: string,
+  favorite: boolean,
+): Promise<boolean> {
+  if (!isTauri()) {
+    return mockSetFolderFavorite(folderId, favorite).favorite;
+  }
+  return invoke<boolean>("set_folder_favorite", { folderId, favorite });
 }
 
 export async function subscribeScanEvents(handlers: {

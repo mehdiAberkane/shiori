@@ -843,6 +843,13 @@ export function mockClearThumbnailCache(): number {
   return cleared;
 }
 
+export function mockListFavoriteFolders(): string[] {
+  return Object.entries(mockMetadataByFolder)
+    .filter(([, meta]) => meta.favorite)
+    .map(([id]) => id)
+    .sort();
+}
+
 export function mockSvgCoverDataUri(imageId: string): string {
   const meta = state.coverLabelsByImage[imageId] ?? {
     title: "Shiori",

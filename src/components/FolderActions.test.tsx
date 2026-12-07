@@ -15,7 +15,9 @@ describe("Folder management UI: context menu, clipboard, rename and trash (SHI-7
 
     // Right-click on Berserk card inside the folder grid -> context menu opens
     const grid = screen.getByTestId("virtualized-folder-grid");
-    const berserkBtn = within(grid).getByRole("button", { name: /Berserk/i });
+    const berserkBtn = within(grid).getByRole("button", {
+      name: /^Couverture de Berserk/i,
+    });
     fireEvent.contextMenu(berserkBtn);
     const menu = await screen.findByRole("menu", { name: /Actions pour Berserk/i });
     expect(menu).toBeTruthy();
@@ -47,7 +49,7 @@ describe("Folder management UI: context menu, clipboard, rename and trash (SHI-7
     // Right-click -> Trash confirmation shows file count before deleting
     const renamedCard = within(
       screen.getByTestId("virtualized-folder-grid"),
-    ).getByRole("button", { name: /Berserk Deluxe/i });
+    ).getByRole("button", { name: /^Couverture de Berserk Deluxe/i });
     fireEvent.contextMenu(renamedCard);
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Mettre à la corbeille" }),
