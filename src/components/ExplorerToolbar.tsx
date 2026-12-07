@@ -6,7 +6,9 @@ import {
   ArrowUp,
   ArrowUpZA,
   ChevronRight,
+  EyeOff,
   Search,
+  Shuffle,
   Star,
   X,
 } from "lucide-react";
@@ -26,6 +28,13 @@ interface ExplorerToolbarProps {
   favoritesOnly?: boolean;
   favoritesCount?: number;
   onToggleFavoritesOnly?: () => void;
+  unreadOnly?: boolean;
+  onToggleUnreadOnly?: () => void;
+  availableTags?: readonly string[];
+  selectedTag?: string | null;
+  onSelectTag?: (tag: string | null) => void;
+  onOpenRandomFolder?: () => void;
+  canOpenRandom?: boolean;
   folderViewMode?: FolderViewMode;
   onFolderViewModeChange?: (mode: FolderViewMode) => void;
   onHistoryBack: () => void;
@@ -49,6 +58,13 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
   favoritesOnly = false,
   favoritesCount = 0,
   onToggleFavoritesOnly,
+  unreadOnly = false,
+  onToggleUnreadOnly,
+  availableTags = [],
+  selectedTag = null,
+  onSelectTag,
+  onOpenRandomFolder,
+  canOpenRandom = false,
   folderViewMode = "grid-md",
   onFolderViewModeChange,
   onHistoryBack,
@@ -150,6 +166,49 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
             )}
           </button>
         )}
+        {onToggleUnreadOnly && (
+          <button
+            type="button"
+            aria-pressed={unreadOnly}
+            onClick={onToggleUnreadOnly}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              unreadOnly
+                ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
+                : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-white"
+            }`}
+          >
+            <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            Non lus
+          </button>
+        )}
+        {onSelectTag && availableTags.length > 0 && (
+          <select
+            aria-label="Filtrer par tag"
+            value={selectedTag ?? ""}
+            onChange={(e) => onSelectTag(e.target.value || null)}
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500/60 focus:outline-none"
+          >
+            <option value="">Tous les tags</option>
+            {availableTags.map((tag) => (
+              <option key={tag} value={tag}>
+                #{tag}
+              </option>
+            ))}
+          </select>
+        )}
+        {onOpenRandomFolder && (
+          <button
+            type="button"
+            disabled={!canOpenRandom}
+            aria-label="Ouvrir un dossier au hasard"
+            title="Ouvrir un dossier au hasard selon les filtres actifs"
+            onClick={onOpenRandomFolder}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-rose-500/60 hover:text-white disabled:opacity-40"
+          >
+            <Shuffle className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+            Aléatoire
+          </button>
+        )}
         <div className="relative">
           <Search
             className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
@@ -183,7 +242,10 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
           className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500/60 focus:outline-none"
         >
           <option value="natural">Tri naturel</option>
+          <option value="rating">Note (étoiles)</option>
           <option value="pages">Nombre de pages</option>
+          <option value="progress">Progression</option>
+          <option value="updated">Récemment modifié</option>
           <option value="subfolders">Sous-dossiers</option>
         </select>
 

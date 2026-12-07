@@ -15,9 +15,11 @@ import {
   mockListBookmarks,
   mockListFavoriteFolders,
   mockListFolderImages,
+  mockListFolderMetadata,
   mockListLibraries,
   mockListLibraryFolders,
   mockListReadingProgress,
+  mockListTagColors,
   mockPickQuickCopyDestination,
   mockQuickCopyFolder,
   mockQuickCopyImage,
@@ -28,7 +30,10 @@ import {
   mockResetAppSettings,
   mockSearchGlobalImages,
   mockSetFolderFavorite,
+  mockSetFolderRating,
   mockSetFolderReadStatus,
+  mockSetFolderTags,
+  mockSetTagColor,
   mockSvgCoverDataUri,
   mockTrashFolder,
   mockUpdateAppSettings,
@@ -41,6 +46,7 @@ import type {
   AppSettings,
   ConflictPolicy,
   FolderEntry,
+  FolderMetadata,
   FolderOpMode,
   FolderOpResult,
   ImageEntry,
@@ -61,6 +67,7 @@ export type {
   AppSettings,
   ConflictPolicy,
   FolderEntry,
+  FolderMetadata,
   FolderOpMode,
   FolderOpResult,
   ImageEntry,
@@ -346,6 +353,52 @@ export async function listFavoriteFolders(): Promise<string[]> {
     return mockListFavoriteFolders();
   }
   return invoke<string[]>("list_favorite_folders");
+}
+
+export async function listFolderMetadata(): Promise<
+  Record<string, FolderMetadata>
+> {
+  if (!isTauri()) {
+    return mockListFolderMetadata();
+  }
+  return invoke<Record<string, FolderMetadata>>("list_folder_metadata");
+}
+
+export async function setFolderTags(
+  folderId: string,
+  tags: string[],
+): Promise<FolderMetadata> {
+  if (!isTauri()) {
+    return mockSetFolderTags(folderId, tags);
+  }
+  return invoke<FolderMetadata>("set_folder_tags", { folderId, tags });
+}
+
+export async function setFolderRating(
+  folderId: string,
+  rating: number | null,
+): Promise<FolderMetadata> {
+  if (!isTauri()) {
+    return mockSetFolderRating(folderId, rating ?? undefined);
+  }
+  return invoke<FolderMetadata>("set_folder_rating", { folderId, rating });
+}
+
+export async function listTagColors(): Promise<Record<string, string>> {
+  if (!isTauri()) {
+    return mockListTagColors();
+  }
+  return invoke<Record<string, string>>("list_tag_colors");
+}
+
+export async function setTagColor(
+  tag: string,
+  color: string,
+): Promise<Record<string, string>> {
+  if (!isTauri()) {
+    return mockSetTagColor(tag, color);
+  }
+  return invoke<Record<string, string>>("set_tag_color", { tag, color });
 }
 
 export async function listBookmarks(): Promise<PageBookmark[]> {

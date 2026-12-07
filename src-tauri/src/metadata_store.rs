@@ -1071,4 +1071,42 @@ mod tests {
         );
         assert_eq!(reloaded.list_bookmarks().len(), 1);
     }
+
+    #[test]
+    fn persists_tags_ratings_and_tag_colors() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+
+        let meta = store
+            .set_tags(
+                "fld_seinen",
+                vec![
+                    "  Seinen ".to_string(),
+                    "Action".to_string(),
+                    "Seinen".to_string(),
+                    String::new(),
+                ],
+            )
+            .expect("set tags");
+        assert_eq!(meta.tags, vec!["Action", "Seinen"]);
+
+        let rated = store.set_rating("fld_seinen", Some(4)).expect("set rating");
+        assert_eq!(rated.rating, Some(4));
+        assert!(store.set_rating("fld_seinen", Some(6)).is_err());
+
+        store
+            .set_preference("tagColors", serde_json::json!({ "Seinen": "amber" }))
+            .expect("set tag colors");
+
+        let reloaded = MetadataStore::new(dir.path()).expect("reload store");
+        let loaded_meta = reloaded
+            .get_folder_metadata("fld_seinen")
+            .expect("loaded meta");
+        assert_eq!(loaded_meta.tags, vec!["Action", "Seinen"]);
+        assert_eq!(loaded_meta.rating, Some(4));
+        assert_eq!(
+            reloaded.get_preference("tagColors"),
+            Some(serde_json::json!({ "Seinen": "amber" }))
+        );
+    }
 }

@@ -20,6 +20,7 @@ import {
 import { BookmarksModal } from "./components/BookmarksModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
+import { FolderMetadataBar } from "./components/FolderMetadataBar";
 import {
   FolderContextMenu,
   type FolderContextMenuState,
@@ -38,7 +39,9 @@ import {
   buildFolderIndex,
   getBreadcrumb,
   getVisibleFolders,
+  sortFolders,
 } from "./lib/explorer";
+import { type TagColorKey, pickRandomFolder } from "./lib/folderTags";
 import {
   type FolderHistoryState,
   canGoBackFolderHistory,
@@ -82,9 +85,11 @@ import {
   listBookmarks,
   listFavoriteFolders,
   listFolderImages,
+  listFolderMetadata,
   listLibraries,
   listLibraryFolders,
   listReadingProgress,
+  listTagColors,
   pickQuickCopyDestination,
   quickCopyFolder,
   quickCopyImage,
@@ -95,7 +100,10 @@ import {
   resetAppSettings,
   searchGlobalImages,
   setFolderFavorite,
+  setFolderRating,
   setFolderReadStatus,
+  setFolderTags,
+  setTagColor,
   subscribeScanEvents,
   trashFolder,
   updateAppSettings,
@@ -106,6 +114,7 @@ import {
   DEFAULT_APP_SETTINGS,
   type DefaultReadingMode,
   type FolderClipboard,
+  type FolderMetadata,
   type FolderViewMode,
   type PageBookmark,
 } from "./types/catalog";
@@ -129,6 +138,12 @@ export function App() {
   >({});
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [metadataByFolder, setMetadataByFolder] = useState<
+    Record<string, FolderMetadata>
+  >({});
+  const [tagColors, setTagColors] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState<FolderSortMode>("natural");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
@@ -237,17 +252,51 @@ export function App() {
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
+  const availableTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const meta of Object.values(metadataByFolder)) {
+      for (const tag of meta.tags) {
+        set.add(tag);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "fr"));
+  }, [metadataByFolder]);
+
+  const sortContext = useMemo(
+    () => ({ metadataByFolder, progressByFolder }),
+    [metadataByFolder, progressByFolder],
+  );
+
   const visibleFolders = useMemo(() => {
-    if (favoritesOnly) {
+    const hasGlobalFilter = favoritesOnly || unreadOnly || selectedTag !== null;
+    if (hasGlobalFilter) {
       const q = deferredSearchQuery.trim().toLowerCase();
-      return folders.filter((f) => {
-        if (!favoriteIds.has(f.id)) return false;
+      const filtered = folderIndex.allNonRoot.filter((f) => {
+        if (favoritesOnly && !favoriteIds.has(f.id)) return false;
+        if (selectedTag !== null) {
+          const tags = metadataByFolder[f.id]?.tags ?? [];
+          if (!tags.includes(selectedTag)) return false;
+        }
+        if (unreadOnly) {
+          const status = getFolderReadingStatus(
+            progressByFolder[f.id],
+            f.imageCount,
+          );
+          if (status === "read") return false;
+        }
         if (q.length === 0) return true;
         return (
           f.name.toLowerCase().includes(q) ||
           f.relativePath.toLowerCase().includes(q)
         );
       });
+      return sortFolders(
+        filtered,
+        sortMode,
+        sortDirection,
+        folderIndex.naturalRankById,
+        sortContext,
+      );
     }
     return getVisibleFolders(
       folderIndex,
@@ -255,16 +304,21 @@ export function App() {
       deferredSearchQuery,
       sortMode,
       sortDirection,
+      sortContext,
     );
   }, [
     favoritesOnly,
-    folders,
+    unreadOnly,
+    selectedTag,
     favoriteIds,
+    metadataByFolder,
+    progressByFolder,
     folderIndex,
     currentFolder,
     deferredSearchQuery,
     sortMode,
     sortDirection,
+    sortContext,
   ]);
 
   const favoritesInLibraryCount = useMemo(
@@ -565,6 +619,8 @@ export function App() {
       listFavoriteFolders(),
       getQuickCopyDestination(),
       listBookmarks(),
+      listFolderMetadata(),
+      listTagColors(),
     ])
       .then(
         async ([
@@ -575,6 +631,8 @@ export function App() {
           savedFavorites,
           savedQuickCopyDest,
           savedBookmarks,
+          savedMetadata,
+          savedTagColors,
         ]) => {
           if (!active) return;
           setInfo(appData);
@@ -584,6 +642,8 @@ export function App() {
           setFavoriteIds(new Set(savedFavorites));
           setQuickCopyDestination(savedQuickCopyDest);
           setBookmarks(savedBookmarks);
+          setMetadataByFolder(savedMetadata);
+          setTagColors(savedTagColors);
           setSettingsLoaded(true);
           if (libs.length > 0) {
             setSelectedLibraryId(libs[0].id);
@@ -1226,6 +1286,74 @@ export function App() {
     [navigateToGlobalFolder],
   );
 
+  const handleSetCurrentFolderRating = useCallback(
+    async (rating: number | null) => {
+      if (!currentFolder) return;
+      try {
+        const updated = await setFolderRating(currentFolder.id, rating);
+        setMetadataByFolder((prev) => ({
+          ...prev,
+          [currentFolder.id]: updated,
+        }));
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [currentFolder],
+  );
+
+  const handleAddCurrentFolderTag = useCallback(
+    async (tag: string, color: TagColorKey) => {
+      if (!currentFolder) return;
+      const existingTags = metadataByFolder[currentFolder.id]?.tags ?? [];
+      const nextTags = Array.from(new Set([...existingTags, tag]));
+      try {
+        const [updatedMeta, updatedColors] = await Promise.all([
+          setFolderTags(currentFolder.id, nextTags),
+          setTagColor(tag, color),
+        ]);
+        setMetadataByFolder((prev) => ({
+          ...prev,
+          [currentFolder.id]: updatedMeta,
+        }));
+        setTagColors(updatedColors);
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [currentFolder, metadataByFolder],
+  );
+
+  const handleRemoveCurrentFolderTag = useCallback(
+    async (tag: string) => {
+      if (!currentFolder) return;
+      const existingTags = metadataByFolder[currentFolder.id]?.tags ?? [];
+      const nextTags = existingTags.filter((t) => t !== tag);
+      try {
+        const updatedMeta = await setFolderTags(currentFolder.id, nextTags);
+        setMetadataByFolder((prev) => ({
+          ...prev,
+          [currentFolder.id]: updatedMeta,
+        }));
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [currentFolder, metadataByFolder],
+  );
+
+  const handleOpenFilteredRandomFolder = useCallback(() => {
+    const candidates =
+      visibleFolders.length > 0 ? visibleFolders : folderIndex.allNonRoot;
+    const chosen = pickRandomFolder(candidates, currentFolder?.id ?? null);
+    if (!chosen) return;
+    setFavoritesOnly(false);
+    setUnreadOnly(false);
+    setSelectedTag(null);
+    void openFolderById(chosen);
+    setStatusBanner(`Dossier aléatoire ouvert : « ${chosen.name} ».`);
+  }, [currentFolder, folderIndex.allNonRoot, openFolderById, visibleFolders]);
+
   const mostRecentProgress = useMemo(() => {
     let best: ReadingProgress | null = null;
     for (const entry of Object.values(progressByFolder)) {
@@ -1680,6 +1808,15 @@ export function App() {
             favoritesOnly={favoritesOnly}
             favoritesCount={favoritesInLibraryCount}
             onToggleFavoritesOnly={handleToggleFavoritesOnly}
+            unreadOnly={unreadOnly}
+            onToggleUnreadOnly={() => setUnreadOnly((prev) => !prev)}
+            availableTags={availableTags}
+            selectedTag={selectedTag}
+            onSelectTag={setSelectedTag}
+            onOpenRandomFolder={handleOpenFilteredRandomFolder}
+            canOpenRandom={
+              visibleFolders.length > 0 || folderIndex.allNonRoot.length > 0
+            }
             folderViewMode={appSettings.folderViewMode}
             onFolderViewModeChange={handleFolderViewModeChange}
             onHistoryBack={handleHistoryBack}
@@ -1689,6 +1826,18 @@ export function App() {
             onClearSearch={handleClearSearch}
             onSortModeChange={setSortMode}
             onToggleSortDirection={handleToggleSortDirection}
+          />
+        )}
+
+        {currentFolder && currentFolder.parentId !== null && (
+          <FolderMetadataBar
+            folderName={currentFolder.name}
+            rating={metadataByFolder[currentFolder.id]?.rating}
+            tags={metadataByFolder[currentFolder.id]?.tags ?? []}
+            tagColors={tagColors}
+            onChangeRating={(r) => void handleSetCurrentFolderRating(r)}
+            onAddTag={(tag, color) => void handleAddCurrentFolderTag(tag, color)}
+            onRemoveTag={(tag) => void handleRemoveCurrentFolderTag(tag)}
           />
         )}
 
