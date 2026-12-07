@@ -17,6 +17,20 @@ const DEFAULT_FLUSH_COALESCE_INTERVAL: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PageBookmark {
+    pub folder_id: String,
+    pub page_index: usize,
+    pub image_id: String,
+    pub folder_name: String,
+    pub library_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FolderMetadata {
     pub folder_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +44,8 @@ pub struct FolderMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<u8>,
     #[serde(default)]
+    pub bookmarks: Vec<PageBookmark>,
+    #[serde(default)]
     pub updated_at_ms: u64,
 }
 
@@ -42,12 +58,17 @@ impl FolderMetadata {
             favorite: false,
             tags: Vec::new(),
             rating: None,
+            bookmarks: Vec::new(),
             updated_at_ms: now_ms,
         }
     }
 
     fn is_meaningful(&self) -> bool {
-        self.progress.is_some() || self.favorite || !self.tags.is_empty() || self.rating.is_some()
+        self.progress.is_some()
+            || self.favorite
+            || !self.tags.is_empty()
+            || self.rating.is_some()
+            || !self.bookmarks.is_empty()
     }
 }
 
@@ -440,6 +461,104 @@ impl MetadataStore {
         Ok(updated)
     }
 
+    /// Lists all persisted page bookmarks across all folders, newest first.
+    #[must_use]
+    pub fn list_bookmarks(&self) -> Vec<PageBookmark> {
+        let mut all: Vec<PageBookmark> = self
+            .state
+            .read()
+            .expect("metadata lock poisoned")
+            .folders
+            .values()
+            .flat_map(|record| record.bookmarks.iter().cloned())
+            .collect();
+        all.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| a.folder_name.cmp(&b.folder_name))
+                .then_with(|| a.page_index.cmp(&b.page_index))
+        });
+        all
+    }
+
+    /// Creates or updates a page bookmark on `(folder_id, page_index)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` or `image_id` is empty, or if persistence fails.
+    pub fn upsert_bookmark(&self, mut bookmark: PageBookmark) -> Result<PageBookmark, String> {
+        if bookmark.folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        if bookmark.image_id.is_empty() {
+            return Err("image identifier cannot be empty".to_string());
+        }
+        bookmark.note = bookmark
+            .note
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+
+        let now = now_epoch_ms();
+        let saved = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard
+                .folders
+                .entry(bookmark.folder_id.clone())
+                .or_insert_with(|| FolderMetadata::new_empty(bookmark.folder_id.clone(), now));
+
+            if let Some(existing) = record
+                .bookmarks
+                .iter_mut()
+                .find(|b| b.page_index == bookmark.page_index)
+            {
+                if bookmark.created_at_ms == 0 {
+                    bookmark.created_at_ms = existing.created_at_ms;
+                }
+                *existing = bookmark.clone();
+            } else {
+                if bookmark.created_at_ms == 0 {
+                    bookmark.created_at_ms = now;
+                }
+                record.bookmarks.push(bookmark.clone());
+                record.bookmarks.sort_by_key(|b| b.page_index);
+            }
+            record.updated_at_ms = now;
+            bookmark
+        };
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(saved)
+    }
+
+    /// Removes the bookmark on `(folder_id, page_index)`, returning whether one was removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty or if persistence fails.
+    pub fn remove_bookmark(&self, folder_id: &str, page_index: usize) -> Result<bool, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        let now = now_epoch_ms();
+        let removed = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            if let Some(record) = guard.folders.get_mut(folder_id) {
+                let before = record.bookmarks.len();
+                record.bookmarks.retain(|b| b.page_index != page_index);
+                let changed = record.bookmarks.len() != before;
+                if changed {
+                    record.updated_at_ms = now;
+                }
+                changed
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.mark_dirty_and_maybe_flush(true)?;
+        }
+        Ok(removed)
+    }
+
     /// Reads a global preference value by key.
     #[must_use]
     pub fn get_preference(&self, key: &str) -> Option<serde_json::Value> {
@@ -541,6 +660,9 @@ impl MetadataStore {
                     if let Some(ref mut prog) = old_record.progress {
                         prog.folder_id.clone_from(&item.folder_id);
                     }
+                    for bm in &mut old_record.bookmarks {
+                        bm.folder_id.clone_from(&item.folder_id);
+                    }
                     guard.folders.insert(item.folder_id.clone(), old_record);
                     migrated += 1;
                     changed = true;
@@ -570,6 +692,9 @@ impl MetadataStore {
                 record.folder_id = new_folder_id.to_string();
                 if let Some(ref mut prog) = record.progress {
                     prog.folder_id = new_folder_id.to_string();
+                }
+                for bm in &mut record.bookmarks {
+                    bm.folder_id = new_folder_id.to_string();
                 }
                 guard.folders.insert(new_folder_id.to_string(), record);
                 guard.dirty = true;
@@ -663,6 +788,7 @@ fn load_or_migrate(
                     favorite: false,
                     tags: Vec::new(),
                     rating: None,
+                    bookmarks: Vec::new(),
                     updated_at_ms: updated_at,
                 },
             );
@@ -873,5 +999,76 @@ mod tests {
             reloaded.list_favorite_folder_ids(),
             vec!["fld_alpha_moved".to_string()]
         );
+    }
+
+    #[test]
+    fn persists_bookmarks_with_notes_and_relocates_on_folder_rename() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+        assert!(store.list_bookmarks().is_empty());
+
+        let saved = store
+            .upsert_bookmark(PageBookmark {
+                folder_id: "fld_ch1".to_string(),
+                page_index: 4,
+                image_id: "img_005".to_string(),
+                folder_name: "Chapitre 1".to_string(),
+                library_id: "lib_1".to_string(),
+                note: Some("  Scène d'ouverture  ".to_string()),
+                created_at_ms: 1000,
+            })
+            .expect("upsert bookmark 1");
+        assert_eq!(saved.note.as_deref(), Some("Scène d'ouverture"));
+
+        store
+            .upsert_bookmark(PageBookmark {
+                folder_id: "fld_ch1".to_string(),
+                page_index: 12,
+                image_id: "img_013".to_string(),
+                folder_name: "Chapitre 1".to_string(),
+                library_id: "lib_1".to_string(),
+                note: None,
+                created_at_ms: 2000,
+            })
+            .expect("upsert bookmark 2");
+
+        // Updating an existing page bookmark replaces its note while keeping created_at_ms
+        let updated = store
+            .upsert_bookmark(PageBookmark {
+                folder_id: "fld_ch1".to_string(),
+                page_index: 4,
+                image_id: "img_005".to_string(),
+                folder_name: "Chapitre 1".to_string(),
+                library_id: "lib_1".to_string(),
+                note: Some("Planche préférée".to_string()),
+                created_at_ms: 0,
+            })
+            .expect("update bookmark note");
+        assert_eq!(updated.created_at_ms, 1000);
+        assert_eq!(updated.note.as_deref(), Some("Planche préférée"));
+
+        // Relocating the folder preserves bookmarks and updates their folder_id
+        store.relocate_folder_id("fld_ch1", "fld_ch1_renamed");
+
+        let reloaded = MetadataStore::new(dir.path()).expect("reload store");
+        let list = reloaded.list_bookmarks();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].page_index, 12);
+        assert_eq!(list[0].folder_id, "fld_ch1_renamed");
+        assert_eq!(list[1].page_index, 4);
+        assert_eq!(list[1].folder_id, "fld_ch1_renamed");
+        assert_eq!(list[1].note.as_deref(), Some("Planche préférée"));
+
+        assert!(
+            reloaded
+                .remove_bookmark("fld_ch1_renamed", 12)
+                .expect("remove bookmark")
+        );
+        assert!(
+            !reloaded
+                .remove_bookmark("fld_ch1_renamed", 99)
+                .expect("remove missing")
+        );
+        assert_eq!(reloaded.list_bookmarks().len(), 1);
     }
 }

@@ -6,6 +6,7 @@ export type ViewerKeyAction =
   | "first"
   | "last"
   | "toggle-fullscreen"
+  | "toggle-bookmark"
   | "fit-contain"
   | "fit-width"
   | "fit-height"
@@ -54,6 +55,9 @@ export function resolveViewerKeyAction(event: KeyLikeEvent): ViewerKeyAction {
     case "f":
     case "F":
       return "toggle-fullscreen";
+    case "b":
+    case "B":
+      return "toggle-bookmark";
     case "1":
       return "fit-contain";
     case "2":
