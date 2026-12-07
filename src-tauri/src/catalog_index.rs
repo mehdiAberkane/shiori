@@ -11,6 +11,7 @@ const MAX_STRING_BYTES: usize = 65_536;
 const FLAG_IS_ANIMATED_GIF: u8 = 0b0000_0001;
 const FLAG_HAS_DIMENSIONS: u8 = 0b0000_0010;
 const FLAG_GIF_CHECKED: u8 = 0b0000_0100;
+const FLAG_HAS_ARCHIVE_ENTRY: u8 = 0b0000_1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedImage {
@@ -23,6 +24,7 @@ pub struct PersistedImage {
     pub gif_checked: bool,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub archive_entry_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,10 +131,16 @@ fn encode_index<W: Write>(w: &mut W, index: &PersistedLibraryIndex) -> std::io::
             if img.gif_checked {
                 flags |= FLAG_GIF_CHECKED;
             }
+            if img.archive_entry_index.is_some() {
+                flags |= FLAG_HAS_ARCHIVE_ENTRY;
+            }
             w.write_all(&[flags])?;
             if let (Some(width), Some(height)) = (img.width, img.height) {
                 w.write_all(&width.to_le_bytes())?;
                 w.write_all(&height.to_le_bytes())?;
+            }
+            if let Some(entry_idx) = img.archive_entry_index {
+                write_u32(w, entry_idx)?;
             }
         }
     }
@@ -235,6 +243,11 @@ fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
             } else {
                 (None, None)
             };
+            let archive_entry_index = if (flags & FLAG_HAS_ARCHIVE_ENTRY) != 0 {
+                Some(usize::try_from(r.read_u32()?).ok()?)
+            } else {
+                None
+            };
 
             images.push(PersistedImage {
                 id,
@@ -246,6 +259,7 @@ fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
                 gif_checked,
                 width,
                 height,
+                archive_entry_index,
             });
         }
 
@@ -292,6 +306,7 @@ mod tests {
                         gif_checked: true,
                         width: Some(800),
                         height: Some(1200),
+                        archive_entry_index: None,
                     },
                     PersistedImage {
                         id: "img_2".to_string(),
@@ -303,6 +318,7 @@ mod tests {
                         gif_checked: true,
                         width: None,
                         height: None,
+                        archive_entry_index: Some(7),
                     },
                 ],
             }],

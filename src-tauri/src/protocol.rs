@@ -1,10 +1,12 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::archives::read_zip_entry_bytes;
 use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
+    generate_view_variant_from_bytes, get_or_create_thumbnail_from_bytes,
     get_or_create_thumbnail_sized, library_cache_dir, try_read_cached_thumbnail,
 };
 use crate::view_cache::select_view_width_tier;
@@ -138,12 +140,14 @@ pub fn handle_protocol_request_with_headers(
             }
 
             let content_type = mime_for_extension(record.extension);
-            let file = match catalog.open_verified_image_file(&record) {
-                Ok(f) => f,
-                Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
-                Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
-            };
-            serve_open_image_file(file, content_type, cache_control, etag, req.range)
+            serve_verified_record(
+                catalog,
+                &record,
+                content_type,
+                cache_control,
+                etag,
+                req.range,
+            )
         }
         "view" => {
             let record = match catalog.resolve_verified_image(image_id) {
@@ -210,8 +214,9 @@ pub fn handle_protocol_request_with_headers(
                 };
             }
 
-            // Fast header check: if original width <= tier_width, serve original directly without re-encoding
-            if let Ok((orig_w, _)) = image::image_dimensions(&record.absolute_path)
+            // Fast header check for regular files: if original width <= tier_width, serve directly
+            if record.archive_entry_index.is_none()
+                && let Ok((orig_w, _)) = image::image_dimensions(&record.absolute_path)
                 && orig_w <= tier_width
             {
                 return serve_verified_record(
@@ -231,14 +236,22 @@ pub fn handle_protocol_request_with_headers(
                 &cache_key,
                 estimated_bytes,
                 &cancel,
-                || match generate_view_variant_bytes(&record.absolute_path, tier_width)? {
-                    Some((bytes, mime)) => {
-                        catalog
-                            .view_cache()
-                            .insert(cache_key.clone(), bytes.clone(), mime);
-                        Ok((bytes, mime))
+                || {
+                    let variant = if let Some(entry_idx) = record.archive_entry_index {
+                        let raw = read_zip_entry_bytes(&record.absolute_path, entry_idx)?;
+                        generate_view_variant_from_bytes(&raw, tier_width)?
+                    } else {
+                        generate_view_variant_bytes(&record.absolute_path, tier_width)?
+                    };
+                    match variant {
+                        Some((bytes, mime)) => {
+                            catalog
+                                .view_cache()
+                                .insert(cache_key.clone(), bytes.clone(), mime);
+                            Ok((bytes, mime))
+                        }
+                        None => Err("ORIGINAL_SMALL_ENOUGH".to_string()),
                     }
-                    None => Err("ORIGINAL_SMALL_ENOUGH".to_string()),
                 },
             ) {
                 Ok((bytes, mime)) => {
@@ -320,7 +333,7 @@ pub fn handle_protocol_request_with_headers(
                 Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
             }
 
-            if record.extension == "gif" {
+            if record.extension == "gif" && record.archive_entry_index.is_none() {
                 catalog.ensure_gif_animated_checked(&record.image_id, &record.absolute_path);
             }
 
@@ -332,15 +345,28 @@ pub fn handle_protocol_request_with_headers(
                 estimated_bytes,
                 &cancel,
                 || {
-                    get_or_create_thumbnail_sized(
-                        &lib_cache,
-                        &record.image_id,
-                        &record.absolute_path,
-                        record.extension,
-                        record.size_bytes,
-                        record.modified_ms,
-                        thumb_size,
-                    )
+                    if let Some(entry_idx) = record.archive_entry_index {
+                        let raw = read_zip_entry_bytes(&record.absolute_path, entry_idx)?;
+                        get_or_create_thumbnail_from_bytes(
+                            &lib_cache,
+                            &record.image_id,
+                            &raw,
+                            record.extension,
+                            record.size_bytes,
+                            record.modified_ms,
+                            thumb_size,
+                        )
+                    } else {
+                        get_or_create_thumbnail_sized(
+                            &lib_cache,
+                            &record.image_id,
+                            &record.absolute_path,
+                            record.extension,
+                            record.size_bytes,
+                            record.modified_ms,
+                            thumb_size,
+                        )
+                    }
                 },
             ) {
                 Ok((bytes, mime)) => {
@@ -371,12 +397,81 @@ fn serve_verified_record(
     etag: String,
     range_header: Option<&str>,
 ) -> ProtocolResponse {
+    if let Some(entry_idx) = record.archive_entry_index {
+        match catalog.verify_image_record(record) {
+            Ok(()) => {}
+            Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+            Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
+        }
+        let bytes = match read_zip_entry_bytes(&record.absolute_path, entry_idx) {
+            Ok(b) => b,
+            Err(_) => return plain_error(500, b"failed to read archive entry"),
+        };
+        return serve_memory_bytes(bytes, content_type, cache_control, etag, range_header);
+    }
     let file = match catalog.open_verified_image_file(record) {
         Ok(f) => f,
         Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
         Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
     };
     serve_open_image_file(file, content_type, cache_control, etag, range_header)
+}
+
+fn serve_memory_bytes(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    cache_control: &'static str,
+    etag: String,
+    range_header: Option<&str>,
+) -> ProtocolResponse {
+    let total_len = bytes.len() as u64;
+    if total_len > MAX_SOURCE_IMAGE_BYTES {
+        return plain_error(413, b"image exceeds size limit");
+    }
+    if let Some(range_raw) = range_header {
+        match parse_byte_range(range_raw, total_len) {
+            Ok((start, end)) => {
+                let (Ok(s), Ok(e)) = (usize::try_from(start), usize::try_from(end)) else {
+                    return plain_error(416, b"invalid byte range");
+                };
+                let slice = bytes[s..=e].to_vec();
+                let len = slice.len();
+                return ProtocolResponse {
+                    status: 206,
+                    content_type,
+                    cache_control,
+                    etag: Some(etag),
+                    accept_ranges: Some("bytes"),
+                    content_range: Some(format!("bytes {start}-{end}/{total_len}")),
+                    content_length: len,
+                    body: slice,
+                };
+            }
+            Err(()) => {
+                return ProtocolResponse {
+                    status: 416,
+                    content_type: "text/plain; charset=utf-8",
+                    cache_control: CACHE_CONTROL_NO_STORE,
+                    etag: None,
+                    accept_ranges: Some("bytes"),
+                    content_range: Some(format!("bytes */{total_len}")),
+                    content_length: 0,
+                    body: Vec::new(),
+                };
+            }
+        }
+    }
+    let len = bytes.len();
+    ProtocolResponse {
+        status: 200,
+        content_type,
+        cache_control,
+        etag: Some(etag),
+        accept_ranges: Some("bytes"),
+        content_range: None,
+        content_length: len,
+        body: bytes,
+    }
 }
 
 fn serve_open_image_file(
@@ -829,5 +924,84 @@ mod tests {
         let cached_resp = handle_protocol_request(&catalog, &large_url);
         assert_eq!(cached_resp.status, 200);
         assert_eq!(cached_resp.body, large_resp.body);
+    }
+
+    #[test]
+    fn indexes_cbz_archive_as_virtual_folder_serves_pages_and_cover_thumbnail() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let lib_dir = dir.path().join("MangaArchives");
+        fs::create_dir_all(&lib_dir).expect("create lib");
+
+        // Build a real in-memory PNG
+        let mut png_bytes = Vec::new();
+        let img = image::RgbImage::from_fn(120, 180, |x, y| {
+            image::Rgb([(x % 255) as u8, (y % 255) as u8, 180])
+        });
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode png");
+
+        let cbz_path = lib_dir.join("Tome 01.cbz");
+        {
+            let file = fs::File::create(&cbz_path).expect("create cbz");
+            let mut writer = zip::ZipWriter::new(file);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for name in ["page_10.png", "page_2.png", "page_1.png"] {
+                writer.start_file(name, opts).expect("start_file");
+                writer.write_all(&png_bytes).expect("write png");
+            }
+            writer.finish().expect("finish cbz");
+        }
+
+        let catalog = CatalogService::new(data_dir, Box::new(SinglePicker(Some(lib_dir.clone()))))
+            .expect("catalog");
+        let scan = catalog
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+
+        let cbz_folder = scan
+            .folders
+            .iter()
+            .find(|f| f.name == "Tome 01.cbz")
+            .expect("virtual cbz folder");
+        assert_eq!(cbz_folder.image_count, 3);
+        assert!(cbz_folder.cover_image_id.is_some());
+
+        let images = catalog
+            .list_folder_images(&cbz_folder.id)
+            .expect("list cbz images");
+        let names: Vec<&str> = images.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["page_1.png", "page_2.png", "page_10.png"]);
+
+        // Serve full image directly from memory via shiori://image/:id
+        let img_resp = handle_protocol_request(&catalog, &format!("/image/{}", images[0].id));
+        assert_eq!(img_resp.status, 200);
+        assert_eq!(img_resp.content_type, "image/png");
+        assert_eq!(img_resp.body, png_bytes);
+
+        // Serve thumbnail directly from memory via shiori://thumb/:id
+        let thumb_resp = handle_protocol_request(&catalog, &format!("/thumb/{}", images[0].id));
+        assert_eq!(thumb_resp.status, 200);
+        assert_eq!(thumb_resp.content_type, "image/jpeg");
+        assert!(!thumb_resp.body.is_empty());
+
+        // Serve view variant directly from memory via shiori://view/:id
+        let view_resp =
+            handle_protocol_request(&catalog, &format!("/view/{}?w=1280", images[0].id));
+        assert_eq!(view_resp.status, 200);
+        assert_eq!(view_resp.body, png_bytes);
+
+        // Verify zero extracted files exist alongside the archive in lib_dir
+        let disk_entries: Vec<_> = fs::read_dir(&lib_dir)
+            .expect("read_dir")
+            .flatten()
+            .collect();
+        assert_eq!(disk_entries.len(), 1);
     }
 }

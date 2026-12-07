@@ -313,6 +313,165 @@ pub fn get_or_create_thumbnail_sized(
     Ok((bytes, mime))
 }
 
+/// Memory-backed variant of [`get_or_create_thumbnail_sized`] used for archive entries
+/// (`.cbz`/`.zip`) so thumbnails are generated and cached without ever extracting the
+/// source image to disk.
+///
+/// # Errors
+///
+/// Returns an error string if the raw bytes exceed limits, cannot be decoded, or panic.
+pub fn get_or_create_thumbnail_from_bytes(
+    cache_dir: &Path,
+    image_id: &str,
+    raw_bytes: &[u8],
+    extension: &str,
+    size_bytes: u64,
+    modified_ms: u64,
+    size: ThumbnailSize,
+) -> Result<(Vec<u8>, &'static str), String> {
+    if raw_bytes.is_empty() || size_bytes == 0 {
+        return Err("image payload is empty".to_string());
+    }
+    if (raw_bytes.len() as u64) > MAX_SOURCE_IMAGE_BYTES {
+        return Err("image payload exceeds maximum allowed size".to_string());
+    }
+
+    if let Some(hit) = try_read_cached_thumbnail(cache_dir, image_id, size_bytes, modified_ms, size)
+    {
+        return Ok(hit);
+    }
+
+    let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
+    let shard_dir = sharded_cache_dir(cache_dir, &stem);
+    let (bytes, mime, cache_ext) =
+        generate_thumbnail_bytes_from_memory(raw_bytes, extension, size)?;
+    let target = shard_dir.join(format!("{stem}.{cache_ext}"));
+    let _ = write_cache_atomic(&shard_dir, &target, &bytes);
+
+    Ok((bytes, mime))
+}
+
+fn generate_thumbnail_bytes_from_memory(
+    raw_bytes: &[u8],
+    extension: &str,
+    size: ThumbnailSize,
+) -> Result<(Vec<u8>, &'static str, &'static str), String> {
+    let max_dim = size.max_dimension();
+    if extension.eq_ignore_ascii_case("avif") {
+        let placeholder = encode_avif_placeholder_jpeg(max_dim)?;
+        return Ok((placeholder, "image/jpeg", "jpg"));
+    }
+
+    let ext_owned = extension.to_string();
+    let result = catch_unwind(AssertUnwindSafe(
+        move || -> Result<(Vec<u8>, &'static str, &'static str), String> {
+            let decoded = if ext_owned.eq_ignore_ascii_case("gif") {
+                let mut decoder = GifDecoder::new(Cursor::new(raw_bytes))
+                    .map_err(|e| format!("invalid gif header: {e}"))?;
+                decoder
+                    .set_limits(build_decoder_limits())
+                    .map_err(|e| format!("gif exceeds limits: {e}"))?;
+                let first_frame = decoder
+                    .into_frames()
+                    .next()
+                    .ok_or_else(|| "gif contains no frames".to_string())?
+                    .map_err(|e| format!("failed to decode first gif frame: {e}"))?;
+                DynamicImage::ImageRgba8(first_frame.into_buffer())
+            } else {
+                let mut reader = ImageReader::new(Cursor::new(raw_bytes))
+                    .with_guessed_format()
+                    .map_err(|e| format!("failed to detect image format: {e}"))?;
+                reader.limits(build_decoder_limits());
+                reader
+                    .decode()
+                    .map_err(|e| format!("failed to decode image from memory: {e}"))?
+            };
+
+            let prepared = crop_tall_webtoon_if_needed(decoded);
+            let thumb = prepared.thumbnail(max_dim, max_dim);
+            if has_real_transparency(&thumb) {
+                let mut cursor = Cursor::new(Vec::new());
+                thumb
+                    .write_to(&mut cursor, ImageFormat::WebP)
+                    .map_err(|e| format!("failed to encode WebP thumbnail: {e}"))?;
+                Ok((cursor.into_inner(), "image/webp", "webp"))
+            } else {
+                let rgb = thumb.to_rgb8();
+                let mut cursor = Cursor::new(Vec::new());
+                let mut encoder = JpegEncoder::new_with_quality(&mut cursor, JPEG_THUMB_QUALITY);
+                encoder
+                    .encode(
+                        rgb.as_raw(),
+                        rgb.width(),
+                        rgb.height(),
+                        image::ExtendedColorType::Rgb8,
+                    )
+                    .map_err(|e| format!("failed to encode JPEG thumbnail: {e}"))?;
+                Ok((cursor.into_inner(), "image/jpeg", "jpg"))
+            }
+        },
+    ));
+
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err("decoder panicked while processing archive image".to_string()),
+    }
+}
+
+/// Memory-backed variant of [`generate_view_variant_bytes`] for archive entries.
+///
+/// # Errors
+///
+/// Returns an error string if decoding fails or panics.
+pub fn generate_view_variant_from_bytes(
+    raw_bytes: &[u8],
+    target_width: u32,
+) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    if target_width == 0 || raw_bytes.is_empty() {
+        return Ok(None);
+    }
+    let result = catch_unwind(AssertUnwindSafe(
+        move || -> Result<Option<(Vec<u8>, &'static str)>, String> {
+            let mut reader = ImageReader::new(Cursor::new(raw_bytes))
+                .with_guessed_format()
+                .map_err(|e| format!("failed to detect image format: {e}"))?;
+            reader.limits(build_decoder_limits());
+            let decoded = reader
+                .decode()
+                .map_err(|e| format!("failed to decode archive view image: {e}"))?;
+            if decoded.width() <= target_width {
+                return Ok(None);
+            }
+            let resized = decoded.thumbnail(target_width, u32::MAX);
+            if has_real_transparency(&resized) {
+                let mut cursor = Cursor::new(Vec::new());
+                resized
+                    .write_to(&mut cursor, ImageFormat::WebP)
+                    .map_err(|e| format!("failed to encode WebP view variant: {e}"))?;
+                Ok(Some((cursor.into_inner(), "image/webp")))
+            } else {
+                let rgb = resized.to_rgb8();
+                let mut cursor = Cursor::new(Vec::new());
+                let mut encoder = JpegEncoder::new_with_quality(&mut cursor, 88);
+                encoder
+                    .encode(
+                        rgb.as_raw(),
+                        rgb.width(),
+                        rgb.height(),
+                        image::ExtendedColorType::Rgb8,
+                    )
+                    .map_err(|e| format!("failed to encode JPEG view variant: {e}"))?;
+                Ok(Some((cursor.into_inner(), "image/jpeg")))
+            }
+        },
+    ));
+
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err("decoder panicked while generating archive view variant".to_string()),
+    }
+}
+
 /// Generates a screen-sized high-quality display variant (JPEG Q88 or WebP if transparent)
 /// when the source image width exceeds `target_width`. Returns `Ok(None)` when the original
 /// is already small enough (`width <= target_width`) so the caller can serve the original file.
