@@ -1,0 +1,379 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const OFFICIAL_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/mehdiAberkane/shiori/releases/latest";
+pub const OFFICIAL_DOWNLOAD_PREFIX: &str =
+    "https://github.com/mehdiAberkane/shiori/releases/download/";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_notes: String,
+    pub release_url: String,
+    pub installer_name: Option<String>,
+    pub installer_url: Option<String>,
+    pub checksums_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Parses a `vX.Y.Z` or `X.Y.Z` SemVer string into `(major, minor, patch)`.
+#[must_use]
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let core = clean.split('-').next().unwrap_or(clean);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Returns `true` if `candidate` is strictly newer than `current`.
+#[must_use]
+pub fn is_newer_version(current: &str, candidate: &str) -> bool {
+    match (parse_semver(current), parse_semver(candidate)) {
+        (Some(c), Some(n)) => n > c,
+        _ => false,
+    }
+}
+
+/// Enforces that a download URL strictly belongs to the official Shiori GitHub Releases prefix.
+#[must_use]
+pub fn is_official_download_url(url: &str) -> bool {
+    url.starts_with(OFFICIAL_DOWNLOAD_PREFIX)
+        && !url.contains("..")
+        && !url.chars().any(char::is_control)
+}
+
+/// Verifies that `installer_bytes` matches the SHA-256 digest listed for `installer_name`
+/// inside `SHA256SUMS.txt`. Rejects missing entries or any byte tampering.
+///
+/// # Errors
+///
+/// Returns an error string if the checksum entry is missing or does not match.
+pub fn verify_sha256_against_manifest(
+    installer_bytes: &[u8],
+    installer_name: &str,
+    manifest_text: &str,
+) -> Result<(), String> {
+    let expected_hex = manifest_text
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let hash = parts.next()?;
+            let file_ref = parts
+                .next()?
+                .trim_start_matches("./")
+                .trim_start_matches('*');
+            if file_ref == installer_name && hash.len() == 64 {
+                Some(hash.to_ascii_lowercase())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            format!("checksum entry missing for '{installer_name}' in SHA256SUMS.txt")
+        })?;
+
+    let digest = Sha256::digest(installer_bytes);
+    let mut actual_hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(actual_hex, "{byte:02x}");
+    }
+
+    if actual_hex != expected_hex {
+        return Err(format!(
+            "SHA-256 integrity verification failed for '{installer_name}'"
+        ));
+    }
+    Ok(())
+}
+
+/// Queries the official GitHub Releases API to check whether a newer version of Shiori is available.
+///
+/// # Errors
+///
+/// Returns an error string if the network request fails or returns invalid JSON.
+pub fn check_for_update() -> Result<UpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let json_raw = fetch_official_latest_release_json(&current)?;
+    parse_release_json(&current, &json_raw)
+}
+
+fn parse_release_json(current_version: &str, raw_json: &str) -> Result<UpdateInfo, String> {
+    let release: GitHubRelease = serde_json::from_str(raw_json)
+        .map_err(|e| format!("failed to parse GitHub release metadata: {e}"))?;
+
+    let latest_version = release
+        .tag_name
+        .trim()
+        .strip_prefix('v')
+        .unwrap_or(release.tag_name.trim())
+        .to_string();
+
+    let installer_asset = release.assets.iter().find(|a| {
+        a.name.ends_with("-setup.exe") && is_official_download_url(&a.browser_download_url)
+    });
+    let checksums_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.txt" && is_official_download_url(&a.browser_download_url));
+
+    Ok(UpdateInfo {
+        current_version: current_version.to_string(),
+        update_available: is_newer_version(current_version, &latest_version),
+        latest_version,
+        release_notes: release.body,
+        release_url: release.html_url,
+        installer_name: installer_asset.map(|a| a.name.clone()),
+        installer_url: installer_asset.map(|a| a.browser_download_url.clone()),
+        checksums_url: checksums_asset.map(|a| a.browser_download_url.clone()),
+    })
+}
+
+/// Downloads the latest verified NSIS installer from official GitHub Releases, validates its
+/// SHA-256 digest against `SHA256SUMS.txt`, and launches the Windows installer.
+///
+/// # Errors
+///
+/// Returns an error if no update is available, URLs are untrusted, download fails,
+/// SHA-256 verification fails, or the installer cannot be launched.
+pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String> {
+    let info = check_for_update()?;
+    if !info.update_available {
+        return Err("Shiori is already up to date".to_string());
+    }
+    let installer_name = info
+        .installer_name
+        .as_deref()
+        .ok_or_else(|| "no Windows installer asset found in latest release".to_string())?;
+    let installer_url = info
+        .installer_url
+        .as_deref()
+        .filter(|u| is_official_download_url(u))
+        .ok_or_else(|| "installer URL rejected by origin policy".to_string())?;
+    let checksums_url = info
+        .checksums_url
+        .as_deref()
+        .filter(|u| is_official_download_url(u))
+        .ok_or_else(|| "SHA256SUMS.txt missing or rejected by origin policy".to_string())?;
+
+    if !installer_name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Err("invalid installer filename".to_string());
+    }
+
+    let updates_dir = data_dir.join("updates");
+    fs::create_dir_all(&updates_dir)
+        .map_err(|e| format!("failed to create updates directory: {e}"))?;
+
+    let checksums_path = updates_dir.join("SHA256SUMS.txt");
+    let installer_path = updates_dir.join(installer_name);
+
+    download_https_file(checksums_url, &checksums_path)?;
+    download_https_file(installer_url, &installer_path)?;
+
+    let manifest_text = fs::read_to_string(&checksums_path)
+        .map_err(|e| format!("failed to read downloaded SHA256SUMS.txt: {e}"))?;
+    let installer_bytes = fs::read(&installer_path)
+        .map_err(|e| format!("failed to read downloaded installer: {e}"))?;
+
+    if let Err(err) =
+        verify_sha256_against_manifest(&installer_bytes, installer_name, &manifest_text)
+    {
+        let _ = fs::remove_file(&installer_path);
+        return Err(err);
+    }
+
+    #[cfg(windows)]
+    {
+        Command::new(&installer_path)
+            .spawn()
+            .map_err(|e| format!("failed to launch update installer: {e}"))?;
+    }
+
+    Ok(info)
+}
+
+fn fetch_official_latest_release_json(current_version: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+                 $resp = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 \
+                 -Headers @{ 'User-Agent' = $env:SHIORI_UA; 'Accept' = 'application/vnd.github+json' } \
+                 -Uri $env:SHIORI_UPDATE_API; \
+                 Write-Output $resp.Content",
+            ])
+            .env("SHIORI_UA", format!("Shiori/{current_version}"))
+            .env("SHIORI_UPDATE_API", OFFICIAL_LATEST_RELEASE_API)
+            .output()
+            .map_err(|e| format!("failed to check for updates: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("update check failed: {}", stderr.trim()));
+        }
+        String::from_utf8(output.stdout)
+            .map_err(|e| format!("invalid UTF-8 response from GitHub API: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = current_version;
+        Err("in-app update check is only supported on Windows".to_string())
+    }
+}
+
+fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
+    if !is_official_download_url(url) {
+        return Err("download URL rejected by origin policy".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let dest_str = dest.to_string_lossy();
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+                 Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 \
+                 -Uri $env:SHIORI_DL_URL -OutFile $env:SHIORI_DL_OUT",
+            ])
+            .env("SHIORI_DL_URL", url)
+            .env("SHIORI_DL_OUT", dest_str.as_ref())
+            .output()
+            .map_err(|e| format!("failed to download update asset: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("update download failed: {}", stderr.trim()));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dest;
+        Err("in-app update download is only supported on Windows".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_semver_versions_accurately() {
+        assert!(is_newer_version("0.2.0", "0.3.0"));
+        assert!(is_newer_version("0.2.0", "v0.10.0"));
+        assert!(is_newer_version("0.2.0", "1.0.0"));
+        assert!(!is_newer_version("0.2.0", "0.2.0"));
+        assert!(!is_newer_version("0.3.0", "0.2.9"));
+        assert!(!is_newer_version("0.2.0", "invalid"));
+    }
+
+    #[test]
+    fn enforces_official_github_releases_origin_policy() {
+        assert!(is_official_download_url(
+            "https://github.com/mehdiAberkane/shiori/releases/download/v0.3.0/Shiori_0.3.0_x64-setup.exe"
+        ));
+        assert!(!is_official_download_url(
+            "http://github.com/mehdiAberkane/shiori/releases/download/v0.3.0/Shiori_0.3.0_x64-setup.exe"
+        ));
+        assert!(!is_official_download_url(
+            "https://evil.example.com/Shiori_0.3.0_x64-setup.exe"
+        ));
+        assert!(!is_official_download_url(
+            "https://github.com/mehdiAberkane/shiori/releases/download/../evil.exe"
+        ));
+    }
+
+    #[test]
+    fn verifies_sha256_manifest_and_rejects_tampered_binary() {
+        let payload = b"fake-nsis-installer-bytes";
+        let digest = Sha256::digest(payload);
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(hex, "{b:02x}");
+        }
+        let manifest = format!("{hex}  ./Shiori_0.3.0_x64-setup.exe\n");
+
+        verify_sha256_against_manifest(payload, "Shiori_0.3.0_x64-setup.exe", &manifest)
+            .expect("valid hash");
+
+        // Tampered payload must be rejected
+        let tampered = b"tampered-nsis-installer-bytes";
+        assert!(
+            verify_sha256_against_manifest(tampered, "Shiori_0.3.0_x64-setup.exe", &manifest)
+                .is_err()
+        );
+
+        // Missing filename must be rejected
+        assert!(verify_sha256_against_manifest(payload, "other.exe", &manifest).is_err());
+    }
+
+    #[test]
+    fn parses_github_release_json_and_extracts_official_assets() {
+        let raw = r#"{
+            "tag_name": "v0.3.0",
+            "body": "- Feature A\n- Feature B",
+            "html_url": "https://github.com/mehdiAberkane/shiori/releases/tag/v0.3.0",
+            "assets": [
+                {
+                    "name": "Shiori_0.3.0_x64-setup.exe",
+                    "browser_download_url": "https://github.com/mehdiAberkane/shiori/releases/download/v0.3.0/Shiori_0.3.0_x64-setup.exe"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/mehdiAberkane/shiori/releases/download/v0.3.0/SHA256SUMS.txt"
+                }
+            ]
+        }"#;
+
+        let info = parse_release_json("0.2.0", raw).expect("parse");
+        assert!(info.update_available);
+        assert_eq!(info.latest_version, "0.3.0");
+        assert_eq!(
+            info.installer_name.as_deref(),
+            Some("Shiori_0.3.0_x64-setup.exe")
+        );
+        assert!(info.checksums_url.is_some());
+    }
+}

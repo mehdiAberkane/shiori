@@ -11,6 +11,7 @@ import type {
   ReadingProgress,
   ScanDoneEvent,
   ScanProgressEvent,
+  UpdateInfo,
 } from "../types/catalog";
 
 interface ScanEventHandlers {
@@ -780,6 +781,23 @@ export function mockExportFolderViaDialog(
     }
   }
   return null;
+}
+
+export function mockCheckForUpdate(): UpdateInfo {
+  return {
+    currentVersion: "0.2.0",
+    latestVersion: "0.2.0",
+    updateAvailable: false,
+    releaseNotes: "",
+    releaseUrl: "https://github.com/mehdiAberkane/shiori/releases/latest",
+    installerName: null,
+    installerUrl: null,
+    checksumsUrl: null,
+  };
+}
+
+export function mockInstallLatestUpdate(): UpdateInfo {
+  return mockCheckForUpdate();
 }
 
 export function mockSvgCoverDataUri(imageId: string): string {

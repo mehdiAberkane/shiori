@@ -20,6 +20,8 @@
     "allow-rename-folder",
     "allow-trash-folder",
     "allow-copy-or-move-folder",
-    "allow-export-folder-via-dialog"
+    "allow-export-folder-via-dialog",
+    "allow-check-for-update",
+    "allow-install-latest-update"
   ]
 }

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Circle,
   ClipboardPaste,
+  Download,
   FolderOpen,
   RefreshCw,
   X,
@@ -54,10 +55,13 @@ import {
   type LibrarySummary,
   type ReadingProgress,
   type ScanProgressEvent,
+  type UpdateInfo,
   addLibrary,
+  checkForUpdate,
   copyOrMoveFolder,
   exportFolderViaDialog,
   getAppInfo,
+  installLatestUpdate,
   listFolderImages,
   listLibraries,
   listLibraryFolders,
@@ -100,6 +104,9 @@ export function App() {
   const [contextMenu, setContextMenu] = useState<FolderContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<FolderEntry | null>(null);
   const [trashTarget, setTrashTarget] = useState<FolderEntry | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -823,6 +830,62 @@ export function App() {
     }
   }, []);
 
+  // Silent non-blocking update check on startup
+  useEffect(() => {
+    let active = true;
+    void checkForUpdate()
+      .then((res) => {
+        if (active && res.updateAvailable) {
+          setAvailableUpdate(res);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: ignore offline/network errors on startup
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleCheckUpdateManual = useCallback(async () => {
+    setCheckingUpdate(true);
+    setErrorMessage(null);
+    try {
+      const res = await checkForUpdate();
+      if (res.updateAvailable) {
+        setAvailableUpdate(res);
+        setStatusBanner(`Nouvelle version v${res.latestVersion} disponible !`);
+      } else {
+        setAvailableUpdate(null);
+        setStatusBanner(`Shiori est à jour (v${res.currentVersion}).`);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(`Impossible de vérifier les mises à jour : ${String(err)}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    setInstallingUpdate(true);
+    setErrorMessage(null);
+    try {
+      const res = await installLatestUpdate();
+      setStatusBanner(
+        `Installeur v${res.latestVersion} vérifié (SHA-256) et lancé…`,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(`Échec de l'installation de la mise à jour : ${String(err)}`);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }, []);
+
+  const onCheckUpdateClick = useCallback(
+    () => void handleCheckUpdateManual(),
+    [handleCheckUpdateManual],
+  );
+
   const handleClearSearch = useCallback(() => setSearchQuery(""), []);
   const handleToggleSortDirection = useCallback(
     () => setSortDirection((prev) => (prev === "asc" ? "desc" : "asc")),
@@ -963,9 +1026,47 @@ export function App() {
         onRemoveLibrary={onRemoveLibraryClick}
         onToggleExpand={handleToggleExpand}
         onSelectFolder={handleOpenFolder}
+        checkingUpdate={checkingUpdate}
+        onCheckUpdate={onCheckUpdateClick}
       />
 
       <main className="flex flex-1 flex-col overflow-hidden">
+        {availableUpdate && (
+          <div
+            role="status"
+            aria-label="Mise à jour disponible"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-500/30 bg-emerald-500/10 px-6 py-2.5 text-xs text-emerald-200"
+          >
+            <div className="flex items-center gap-2">
+              <Download className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              <span>
+                Nouvelle version{" "}
+                <strong className="text-white">v{availableUpdate.latestVersion}</strong>{" "}
+                disponible (actuelle : v{availableUpdate.currentVersion}).
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={installingUpdate}
+                onClick={() => void handleInstallUpdate()}
+                className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {installingUpdate
+                  ? "Téléchargement et vérification…"
+                  : "Télécharger et installer"}
+              </button>
+              <button
+                type="button"
+                aria-label="Ignorer la mise à jour"
+                onClick={() => setAvailableUpdate(null)}
+                className="rounded p-1 text-emerald-300/80 hover:bg-emerald-500/20 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
         {(statusBanner || errorMessage || scanProgress) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/80 px-6 py-2.5 text-xs">
             {errorMessage ? (
