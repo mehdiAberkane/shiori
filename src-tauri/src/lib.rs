@@ -24,7 +24,10 @@ use models::{
     AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
     ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
-use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
+use protocol::{
+    ProtocolRequest, X_CONTENT_TYPE_OPTIONS_NOSNIFF, handle_protocol_request_with_headers,
+    resolve_allowed_cors_origin,
+};
 use settings::{AppSettings, SettingsStore, ThumbnailCacheStats};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
@@ -50,6 +53,18 @@ fn list_libraries(catalog: State<'_, Arc<CatalogService>>) -> Vec<LibrarySummary
     catalog.list_libraries()
 }
 
+fn sanitize_ipc_error(context: &str, raw: &str) -> String {
+    eprintln!("[shiori] {context}: {raw}");
+    if raw.contains(r":\")
+        || raw.contains(r"\\?\")
+        || raw.contains("/Users/")
+        || raw.contains("/home/")
+    {
+        return format!("{context}: operation failed");
+    }
+    raw.to_string()
+}
+
 #[tauri::command]
 async fn add_library(
     catalog: State<'_, Arc<CatalogService>>,
@@ -57,7 +72,8 @@ async fn add_library(
     let service = Arc::clone(&catalog);
     tauri::async_runtime::spawn_blocking(move || service.add_library_via_dialog())
         .await
-        .map_err(|e| format!("library scan task failed: {e}"))?
+        .map_err(|e| sanitize_ipc_error("library scan task failed", &e.to_string()))?
+        .map_err(|e| sanitize_ipc_error("add library", &e))
 }
 
 #[tauri::command]
@@ -567,6 +583,11 @@ pub fn run() {
                 .get(header::RANGE)
                 .and_then(|v| v.to_str().ok())
                 .map(ToOwned::to_owned);
+            let origin = request
+                .headers()
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned);
 
             tauri::async_runtime::spawn_blocking(move || {
                 let out = handle_protocol_request_with_headers(
@@ -584,7 +605,14 @@ pub fn run() {
                     .header(header::CONTENT_TYPE, out.content_type)
                     .header(header::CACHE_CONTROL, out.cache_control)
                     .header(header::CONTENT_LENGTH, out.content_length.to_string())
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+                    .header(
+                        header::X_CONTENT_TYPE_OPTIONS,
+                        X_CONTENT_TYPE_OPTIONS_NOSNIFF,
+                    )
+                    .header(header::VARY, "Origin");
+                if let Some(allowed_origin) = resolve_allowed_cors_origin(origin.as_deref()) {
+                    builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
+                }
                 if let Some(etag) = out.etag {
                     builder = builder.header(header::ETAG, etag);
                 }
@@ -650,5 +678,25 @@ mod tests {
         assert!(info.supported_formats.contains(&"gif"));
         assert!(info.supported_formats.contains(&"webp"));
         assert!(info.supported_formats.contains(&"avif"));
+    }
+
+    #[test]
+    fn cors_and_ipc_error_sanitization_enforce_security_hardening() {
+        assert_eq!(
+            resolve_allowed_cors_origin(Some("http://tauri.localhost")),
+            Some("http://tauri.localhost")
+        );
+        assert_eq!(
+            resolve_allowed_cors_origin(Some("https://evil.example")),
+            None
+        );
+        assert_eq!(X_CONTENT_TYPE_OPTIONS_NOSNIFF, "nosniff");
+
+        let sanitized = sanitize_ipc_error(
+            "add library",
+            r"failed to canonicalize C:\Users\secret\manga: access denied",
+        );
+        assert!(!sanitized.contains(r"C:\Users"));
+        assert!(sanitized.contains("add library"));
     }
 }
