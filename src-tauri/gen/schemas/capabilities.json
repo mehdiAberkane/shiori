@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Least-privilege capability for the main Shiori window","local":true,"windows":["main"],"permissions":["core:default","allow-get-app-info","allow-list-libraries","allow-add-library","allow-remove-library","allow-rescan-library","allow-list-library-folders","allow-list-folder-images"]}}

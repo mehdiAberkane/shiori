@@ -146,7 +146,6 @@ fn set_folder_read_status(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
-    let _ = serde_json::Value::Null;
 
     tauri::Builder::default()
         .setup(|app| {
