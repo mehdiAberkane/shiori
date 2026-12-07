@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::archives::read_zip_entry_bytes;
+use crate::archives::read_archive_entry_bytes;
 use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
@@ -238,7 +238,7 @@ pub fn handle_protocol_request_with_headers(
                 &cancel,
                 || {
                     let variant = if let Some(entry_idx) = record.archive_entry_index {
-                        let raw = read_zip_entry_bytes(&record.absolute_path, entry_idx)?;
+                        let raw = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
                         generate_view_variant_from_bytes(&raw, tier_width)?
                     } else {
                         generate_view_variant_bytes(&record.absolute_path, tier_width)?
@@ -346,7 +346,7 @@ pub fn handle_protocol_request_with_headers(
                 &cancel,
                 || {
                     if let Some(entry_idx) = record.archive_entry_index {
-                        let raw = read_zip_entry_bytes(&record.absolute_path, entry_idx)?;
+                        let raw = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
                         get_or_create_thumbnail_from_bytes(
                             &lib_cache,
                             &record.image_id,
@@ -403,7 +403,7 @@ fn serve_verified_record(
             Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
             Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
         }
-        let bytes = match read_zip_entry_bytes(&record.absolute_path, entry_idx) {
+        let bytes = match read_archive_entry_bytes(&record.absolute_path, entry_idx) {
             Ok(b) => b,
             Err(_) => return plain_error(500, b"failed to read archive entry"),
         };
