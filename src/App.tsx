@@ -14,6 +14,7 @@ import {
   Download,
   FolderOpen,
   RefreshCw,
+  Star,
   X,
 } from "lucide-react";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
@@ -68,6 +69,7 @@ import {
   getAppSettings,
   getThumbnailCacheStats,
   installLatestUpdate,
+  listFavoriteFolders,
   listFolderImages,
   listLibraries,
   listLibraryFolders,
@@ -76,6 +78,7 @@ import {
   renameFolder,
   rescanLibrary,
   resetAppSettings,
+  setFolderFavorite,
   setFolderReadStatus,
   subscribeScanEvents,
   trashFolder,
@@ -104,6 +107,8 @@ export function App() {
   const [progressByFolder, setProgressByFolder] = useState<
     Record<string, ReadingProgress>
   >({});
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState<FolderSortMode>("natural");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
@@ -203,16 +208,39 @@ export function App() {
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
-  const visibleFolders = useMemo(
-    () =>
-      getVisibleFolders(
-        folderIndex,
-        currentFolder?.id ?? null,
-        deferredSearchQuery,
-        sortMode,
-        sortDirection,
-      ),
-    [folderIndex, currentFolder, deferredSearchQuery, sortMode, sortDirection],
+  const visibleFolders = useMemo(() => {
+    if (favoritesOnly) {
+      const q = deferredSearchQuery.trim().toLowerCase();
+      return folders.filter((f) => {
+        if (!favoriteIds.has(f.id)) return false;
+        if (q.length === 0) return true;
+        return (
+          f.name.toLowerCase().includes(q) ||
+          f.relativePath.toLowerCase().includes(q)
+        );
+      });
+    }
+    return getVisibleFolders(
+      folderIndex,
+      currentFolder?.id ?? null,
+      deferredSearchQuery,
+      sortMode,
+      sortDirection,
+    );
+  }, [
+    favoritesOnly,
+    folders,
+    favoriteIds,
+    folderIndex,
+    currentFolder,
+    deferredSearchQuery,
+    sortMode,
+    sortDirection,
+  ]);
+
+  const favoritesInLibraryCount = useMemo(
+    () => folders.reduce((acc, f) => acc + (favoriteIds.has(f.id) ? 1 : 0), 0),
+    [folders, favoriteIds],
   );
 
   const validFolderIds = useMemo(
@@ -501,19 +529,23 @@ export function App() {
       listLibraries(),
       listReadingProgress(),
       getAppSettings(),
+      listFavoriteFolders(),
     ])
-      .then(async ([appData, libs, savedProgress, savedSettings]) => {
-        if (!active) return;
-        setInfo(appData);
-        setLibraries(libs);
-        setProgressByFolder(savedProgress);
-        setAppSettings(savedSettings);
-        setSettingsLoaded(true);
-        if (libs.length > 0) {
-          setSelectedLibraryId(libs[0].id);
-          await loadLibraryDetails(libs[0].id);
-        }
-      })
+      .then(
+        async ([appData, libs, savedProgress, savedSettings, savedFavorites]) => {
+          if (!active) return;
+          setInfo(appData);
+          setLibraries(libs);
+          setProgressByFolder(savedProgress);
+          setAppSettings(savedSettings);
+          setFavoriteIds(new Set(savedFavorites));
+          setSettingsLoaded(true);
+          if (libs.length > 0) {
+            setSelectedLibraryId(libs[0].id);
+            await loadLibraryDetails(libs[0].id);
+          }
+        },
+      )
       .catch((err: unknown) => {
         if (active) {
           setSettingsLoaded(true);
@@ -601,6 +633,26 @@ export function App() {
     };
   }, [commitFolderHistory]);
 
+  const handleToggleFavorite = useCallback((folder: FolderEntry) => {
+    setFavoriteIds((prev) => {
+      const next = new Set(prev);
+      const nextValue = !next.has(folder.id);
+      if (nextValue) {
+        next.add(folder.id);
+      } else {
+        next.delete(folder.id);
+      }
+      void setFolderFavorite(folder.id, nextValue).catch((err: unknown) => {
+        setErrorMessage(`Impossible de mettre à jour le favori : ${String(err)}`);
+      });
+      return next;
+    });
+  }, []);
+
+  const handleToggleFavoritesOnly = useCallback(() => {
+    setFavoritesOnly((prev) => !prev);
+  }, []);
+
   const handleCopyFolder = useCallback((folder: FolderEntry) => {
     setClipboard({
       folderId: folder.id,
@@ -634,8 +686,12 @@ export function App() {
         if (clipboard.mode === "move") {
           setClipboard(null);
         }
-        const libs = await listLibraries();
+        const [libs, refreshedFavorites] = await Promise.all([
+          listLibraries(),
+          listFavoriteFolders(),
+        ]);
         setLibraries(libs);
+        setFavoriteIds(new Set(refreshedFavorites));
         if (selectedLibraryIdRef.current) {
           await loadLibraryDetails(selectedLibraryIdRef.current);
         }
@@ -658,6 +714,14 @@ export function App() {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
+        if (currentFolder) {
+          event.preventDefault();
+          handleToggleFavorite(currentFolder);
+        }
+        return;
+      }
+
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         searchInputRef.current?.focus();
@@ -726,6 +790,7 @@ export function App() {
     handleHistoryBack,
     handleHistoryForward,
     handlePasteIntoFolder,
+    handleToggleFavorite,
     openFolderById,
     searchQuery,
     viewerPageIndex,
@@ -1243,6 +1308,9 @@ export function App() {
             searchInputRef={searchInputRef}
             sortMode={sortMode}
             sortDirection={sortDirection}
+            favoritesOnly={favoritesOnly}
+            favoritesCount={favoritesInLibraryCount}
+            onToggleFavoritesOnly={handleToggleFavoritesOnly}
             onHistoryBack={handleHistoryBack}
             onHistoryForward={handleHistoryForward}
             onOpenFolder={handleOpenFolder}
@@ -1269,32 +1337,38 @@ export function App() {
             </div>
           ) : (
             <>
-              {(visibleFolders.length > 0 || isSearching) && (
+              {(visibleFolders.length > 0 || isSearching || favoritesOnly) && (
                 <section
                   aria-label="Dossiers indexés"
                   className="flex min-h-0 flex-1 flex-col"
                 >
                   <div className="flex items-center justify-between px-6 pt-4">
                     <h2 className="text-sm font-semibold tracking-wide text-zinc-300">
-                      {isSearching
-                        ? `Résultats pour « ${searchQuery.trim()} » (${visibleFolders.length})`
-                        : `${currentFolder?.name ?? "Dossiers"} · ${visibleFolders.length} ${visibleFolders.length > 1 ? "dossiers" : "dossier"}`}
+                      {favoritesOnly
+                        ? `Favoris (${visibleFolders.length})`
+                        : isSearching
+                          ? `Résultats pour « ${searchQuery.trim()} » (${visibleFolders.length})`
+                          : `${currentFolder?.name ?? "Dossiers"} · ${visibleFolders.length} ${visibleFolders.length > 1 ? "dossiers" : "dossier"}`}
                     </h2>
                   </div>
 
                   {visibleFolders.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-zinc-500">
-                      Aucun dossier ne correspond à « {searchQuery.trim()} ».
+                      {favoritesOnly
+                        ? "Aucun dossier favori dans cette bibliothèque."
+                        : `Aucun dossier ne correspond à « ${searchQuery.trim()} ».`}
                     </div>
                   ) : (
                     <div className="min-h-0 flex-1">
                       <VirtualizedFolderGrid
                         folders={visibleFolders}
                         selectedFolderId={currentFolder?.id ?? null}
-                        showRelativePath={isSearching}
+                        showRelativePath={isSearching || favoritesOnly}
                         progressByFolder={progressByFolder}
+                        favoriteIds={favoriteIds}
                         gridDensity={appSettings.gridDensity}
                         onOpenFolder={handleOpenFolder}
+                        onToggleFavorite={handleToggleFavorite}
                         onFolderContextMenu={handleFolderContextMenu}
                       />
                     </div>
@@ -1302,7 +1376,7 @@ export function App() {
                 </section>
               )}
 
-              {!isSearching && currentFolder && images.length > 0 && (
+              {!isSearching && !favoritesOnly && currentFolder && images.length > 0 && (
                 <section
                   aria-label="Images du dossier sélectionné"
                   className={`flex min-h-0 flex-col ${
@@ -1316,6 +1390,23 @@ export function App() {
                       Pages de « {currentFolder.name} » ({images.length})
                     </h3>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={favoriteIds.has(currentFolder.id)}
+                        onClick={() => handleToggleFavorite(currentFolder)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                          favoriteIds.has(currentFolder.id)
+                            ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                            : "border-zinc-700/80 bg-zinc-900 text-zinc-200 hover:border-zinc-500 hover:text-white"
+                        }`}
+                      >
+                        <Star
+                          className="h-3.5 w-3.5"
+                          fill={favoriteIds.has(currentFolder.id) ? "currentColor" : "none"}
+                          aria-hidden="true"
+                        />
+                        {favoriteIds.has(currentFolder.id) ? "Favori" : "Ajouter aux favoris"}
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleToggleCurrentFolderRead()}

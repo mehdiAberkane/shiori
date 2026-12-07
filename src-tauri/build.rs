@@ -10,6 +10,8 @@ fn main() {
         "list_reading_progress",
         "update_reading_progress",
         "set_folder_read_status",
+        "list_favorite_folders",
+        "set_folder_favorite",
         "rename_folder",
         "trash_folder",
         "copy_or_move_folder",

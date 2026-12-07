@@ -324,6 +324,22 @@ impl MetadataStore {
             .clone()
     }
 
+    /// Returns all folder identifiers currently marked as favorites.
+    #[must_use]
+    pub fn list_favorite_folder_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .state
+            .read()
+            .expect("metadata lock poisoned")
+            .folders
+            .iter()
+            .filter(|(_, meta)| meta.favorite)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// Returns metadata for a specific folder if present.
     #[must_use]
     pub fn get_folder_metadata(&self, folder_id: &str) -> Option<FolderMetadata> {
@@ -833,5 +849,29 @@ mod tests {
             })
             .collect();
         assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn persists_favorites_and_preserves_across_relocation() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+        assert!(store.list_favorite_folder_ids().is_empty());
+
+        store.set_favorite("fld_alpha", true).expect("fav alpha");
+        store.set_favorite("fld_beta", true).expect("fav beta");
+        assert_eq!(
+            store.list_favorite_folder_ids(),
+            vec!["fld_alpha".to_string(), "fld_beta".to_string()]
+        );
+
+        // Relocating a folder preserves its favorite state
+        store.relocate_folder_id("fld_alpha", "fld_alpha_moved");
+        store.set_favorite("fld_beta", false).expect("unfav beta");
+
+        let reloaded = MetadataStore::new(dir.path()).expect("reload store");
+        assert_eq!(
+            reloaded.list_favorite_folder_ids(),
+            vec!["fld_alpha_moved".to_string()]
+        );
     }
 }

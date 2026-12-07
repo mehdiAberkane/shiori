@@ -147,6 +147,22 @@ fn set_folder_read_status(
 }
 
 #[tauri::command]
+fn list_favorite_folders(metadata: State<'_, Arc<MetadataStore>>) -> Vec<String> {
+    metadata.list_favorite_folder_ids()
+}
+
+#[tauri::command]
+fn set_folder_favorite(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_id: String,
+    favorite: bool,
+) -> Result<bool, String> {
+    metadata
+        .set_favorite(&folder_id, favorite)
+        .map(|meta| meta.favorite)
+}
+
+#[tauri::command]
 async fn rename_folder(
     catalog: State<'_, Arc<CatalogService>>,
     folder_id: String,
@@ -525,6 +541,8 @@ pub fn run() {
             list_reading_progress,
             update_reading_progress,
             set_folder_read_status,
+            list_favorite_folders,
+            set_folder_favorite,
             rename_folder,
             trash_folder,
             copy_or_move_folder,

@@ -7,6 +7,7 @@ import {
   ArrowUpZA,
   ChevronRight,
   Search,
+  Star,
   X,
 } from "lucide-react";
 import type { FolderSortMode, SortDirection } from "../lib/explorer";
@@ -21,6 +22,9 @@ interface ExplorerToolbarProps {
   searchInputRef: RefObject<HTMLInputElement | null>;
   sortMode: FolderSortMode;
   sortDirection: SortDirection;
+  favoritesOnly?: boolean;
+  favoritesCount?: number;
+  onToggleFavoritesOnly?: () => void;
   onHistoryBack: () => void;
   onHistoryForward: () => void;
   onOpenFolder: (folder: FolderEntry) => void;
@@ -39,6 +43,9 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
   searchInputRef,
   sortMode,
   sortDirection,
+  favoritesOnly = false,
+  favoritesCount = 0,
+  onToggleFavoritesOnly,
   onHistoryBack,
   onHistoryForward,
   onOpenFolder,
@@ -114,6 +121,30 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
       </div>
 
       <div className="flex items-center gap-2">
+        {onToggleFavoritesOnly && (
+          <button
+            type="button"
+            aria-pressed={favoritesOnly}
+            onClick={onToggleFavoritesOnly}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              favoritesOnly
+                ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-white"
+            }`}
+          >
+            <Star
+              className="h-3.5 w-3.5"
+              fill={favoritesOnly ? "currentColor" : "none"}
+              aria-hidden="true"
+            />
+            Favoris
+            {favoritesCount > 0 && (
+              <span className="rounded bg-zinc-800/80 px-1.5 py-0.2 text-[10px] text-zinc-200">
+                {favoritesCount}
+              </span>
+            )}
+          </button>
+        )}
         <div className="relative">
           <Search
             className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
