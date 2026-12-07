@@ -221,6 +221,7 @@ pub struct CatalogService {
     data_dir: PathBuf,
     thumbnails_dir: Arc<PathBuf>,
     max_thumb_cache_bytes: Arc<AtomicU64>,
+    cache_purge_lock: Arc<RwLock<()>>,
     thumb_queue: ThumbnailQueue,
     view_cache: ViewVariantCache,
     metadata_store: Option<Arc<MetadataStore>>,
@@ -262,6 +263,7 @@ impl CatalogService {
             data_dir,
             thumbnails_dir: Arc::new(thumbnails_dir),
             max_thumb_cache_bytes: Arc::new(AtomicU64::new(DEFAULT_MAX_THUMB_CACHE_BYTES)),
+            cache_purge_lock: Arc::new(RwLock::new(())),
             thumb_queue: ThumbnailQueue::new(),
             view_cache: ViewVariantCache::default(),
             metadata_store: None,
@@ -417,6 +419,10 @@ impl CatalogService {
             )?;
             remove_library_index(&self.data_dir, library_id);
         }
+        let _purge_guard = self
+            .cache_purge_lock
+            .write()
+            .expect("cache purge lock poisoned");
         let _ = purge_library_thumbnails(&self.thumbnails_dir, library_id);
         Ok(self.list_libraries())
     }
@@ -1272,6 +1278,7 @@ impl CatalogService {
             let thumbs_root = Arc::clone(&self.thumbnails_dir);
             let max_bytes = self.max_thumb_cache_bytes.load(Ordering::Relaxed);
             let state_ref = Arc::clone(&self.state);
+            let purge_lock = Arc::clone(&self.cache_purge_lock);
             let lib_id = stored.id.clone();
             let _ = std::thread::Builder::new()
                 .name("shiori-cover-warmup".to_string())
@@ -1283,6 +1290,7 @@ impl CatalogService {
                             .is_some_and(|g| g.libraries.iter().any(|l| l.id == lib_id))
                     };
                     cover_targets.par_iter().for_each(|rec| {
+                        let _guard = purge_lock.read().ok();
                         if !is_still_registered() {
                             return;
                         }
@@ -1298,8 +1306,6 @@ impl CatalogService {
                     });
                     if is_still_registered() {
                         let _ = enforce_cache_size_limit(&thumbs_root, max_bytes);
-                    } else {
-                        let _ = purge_library_thumbnails(&thumbs_root, &lib_id);
                     }
                 });
         }
