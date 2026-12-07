@@ -12,6 +12,7 @@ pub mod thumb_queue;
 pub mod thumbnails;
 pub mod updater;
 pub mod view_cache;
+pub mod window_state;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,8 +27,9 @@ use models::{
 use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
 use settings::{AppSettings, SettingsStore, ThumbnailCacheStats};
 use tauri::http::{Response, StatusCode, header};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 use updater::UpdateInfo;
+use window_state::{MonitorRect, WindowGeometry, WindowStateStore, validate_geometry_for_monitors};
 
 #[must_use]
 pub fn build_app_info() -> AppInfo {
@@ -277,6 +279,80 @@ async fn clear_thumbnail_cache(catalog: State<'_, Arc<CatalogService>>) -> Resul
         .map_err(|e| format!("clear thumbnail cache task failed: {e}"))?
 }
 
+fn capture_webview_geometry(window: &tauri::WebviewWindow) -> Option<WindowGeometry> {
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    let maximized = window.is_maximized().unwrap_or(false);
+    Some(WindowGeometry {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized,
+    })
+}
+
+fn capture_window_geometry(window: &tauri::Window) -> Option<WindowGeometry> {
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    let maximized = window.is_maximized().unwrap_or(false);
+    Some(WindowGeometry {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized,
+    })
+}
+
+fn apply_webview_geometry(window: &tauri::WebviewWindow, geom: WindowGeometry) {
+    let monitors: Vec<MonitorRect> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| MonitorRect {
+            x: m.position().x,
+            y: m.position().y,
+            width: m.size().width,
+            height: m.size().height,
+        })
+        .collect();
+    let Some(valid) = validate_geometry_for_monitors(geom, &monitors) else {
+        return;
+    };
+    let _ = window.unmaximize();
+    let _ = window.set_size(PhysicalSize::new(valid.width, valid.height));
+    let _ = window.set_position(PhysicalPosition::new(valid.x, valid.y));
+    if valid.maximized {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+fn set_window_fullscreen(
+    window: tauri::WebviewWindow,
+    window_state: State<'_, Arc<WindowStateStore>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let currently_fullscreen = window.is_fullscreen().unwrap_or(false);
+    if enabled {
+        if !currently_fullscreen && let Some(geom) = capture_webview_geometry(&window) {
+            window_state.capture_pre_fullscreen(geom);
+        }
+        window
+            .set_fullscreen(true)
+            .map_err(|e| format!("failed to enter fullscreen: {e}"))?;
+    } else {
+        window
+            .set_fullscreen(false)
+            .map_err(|e| format!("failed to exit fullscreen: {e}"))?;
+        if let Some(prev) = window_state.take_pre_fullscreen() {
+            apply_webview_geometry(&window, prev);
+        }
+    }
+    Ok(window.is_fullscreen().unwrap_or(enabled))
+}
+
 #[tauri::command]
 async fn install_latest_update(app: AppHandle) -> Result<UpdateInfo, String> {
     let data_dir = app
@@ -316,6 +392,14 @@ pub fn run() {
             let settings = Arc::new(
                 SettingsStore::new(&data_dir).expect("failed to initialize settings store"),
             );
+            let window_state = Arc::new(
+                WindowStateStore::new(&data_dir).expect("failed to initialize window state store"),
+            );
+            if let Some(main_window) = app.get_webview_window("main")
+                && let Some(saved_geom) = window_state.saved_geometry()
+            {
+                apply_webview_geometry(&main_window, saved_geom);
+            }
             let max_thumb_cache_bytes = settings.get().max_thumb_cache_bytes();
             let metadata = Arc::new(
                 MetadataStore::new(&data_dir).expect("failed to initialize metadata store"),
@@ -327,6 +411,7 @@ pub fn run() {
                     .with_max_thumb_cache_bytes(max_thumb_cache_bytes),
             );
             app.manage(settings);
+            app.manage(window_state);
             app.manage(metadata);
             app.manage(Arc::clone(&catalog));
 
@@ -343,6 +428,34 @@ pub fn run() {
             });
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let Some(store) = window.app_handle().try_state::<Arc<WindowStateStore>>() {
+                match event {
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        let is_fs = window.is_fullscreen().unwrap_or(false);
+                        let is_min = window.is_minimized().unwrap_or(false);
+                        if !is_fs
+                            && !is_min
+                            && let Some(geom) = capture_window_geometry(window)
+                        {
+                            store.record_geometry(geom);
+                        }
+                    }
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                        let is_fs = window.is_fullscreen().unwrap_or(false);
+                        let is_min = window.is_minimized().unwrap_or(false);
+                        if !is_fs
+                            && !is_min
+                            && let Some(geom) = capture_window_geometry(window)
+                        {
+                            store.record_geometry(geom);
+                        }
+                        let _ = store.flush();
+                    }
+                    _ => {}
+                }
+            }
         })
         .register_asynchronous_uri_scheme_protocol("shiori", |ctx, request, responder| {
             let Some(catalog) = ctx.app_handle().try_state::<Arc<CatalogService>>() else {
@@ -423,6 +536,7 @@ pub fn run() {
             reset_app_settings,
             get_thumbnail_cache_stats,
             clear_thumbnail_cache,
+            set_window_fullscreen,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

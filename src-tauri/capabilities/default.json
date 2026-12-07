@@ -27,6 +27,7 @@
     "allow-update-app-settings",
     "allow-reset-app-settings",
     "allow-get-thumbnail-cache-stats",
-    "allow-clear-thumbnail-cache"
+    "allow-clear-thumbnail-cache",
+    "allow-set-window-fullscreen"
   ]
 }
