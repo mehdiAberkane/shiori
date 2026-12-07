@@ -66,7 +66,7 @@ jobs:
           cp src-tauri/target/release/bundle/msi/*.msi "$OUT_DIR/"
           (
             cd "$OUT_DIR"
-            sha256sum ./*.exe ./*.msi > SHA256SUMS.txt
+            sha256sum -- *.exe *.msi | sed 's/ \*/  /' > SHA256SUMS.txt
             cat SHA256SUMS.txt
           )
 

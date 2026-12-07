@@ -94,8 +94,9 @@ pub fn verify_sha256_against_manifest(
             let hash = parts.next()?;
             let file_ref = parts
                 .next()?
+                .trim_start_matches('*')
                 .trim_start_matches("./")
-                .trim_start_matches('*');
+                .trim_start_matches(".\\");
             if file_ref == installer_name && hash.len() == 64 {
                 Some(hash.to_ascii_lowercase())
             } else {
@@ -347,6 +348,17 @@ mod tests {
 
         // Missing filename must be rejected
         assert!(verify_sha256_against_manifest(payload, "other.exe", &manifest).is_err());
+
+        // Git Bash binary-mode prefix "*./filename" must also be accepted
+        let git_bash_manifest = format!("{hex} *./Shiori_0.4.0_x64-setup.exe\n");
+        assert!(
+            verify_sha256_against_manifest(
+                payload,
+                "Shiori_0.4.0_x64-setup.exe",
+                &git_bash_manifest
+            )
+            .is_ok()
+        );
     }
 
     #[test]
