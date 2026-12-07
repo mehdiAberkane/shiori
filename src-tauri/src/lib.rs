@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod catalog_index;
 mod command_rules;
+pub mod folder_ops;
 pub mod metadata_store;
 pub mod models;
 pub mod natural_sort;
@@ -14,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use catalog::{CatalogService, NativeFolderPicker};
+use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use metadata_store::MetadataStore;
 use models::{
     AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, ReadingProgress,
@@ -138,6 +140,76 @@ fn set_folder_read_status(
     metadata.set_read_status(&folder_id, total_pages, read)
 }
 
+#[tauri::command]
+async fn rename_folder(
+    catalog: State<'_, Arc<CatalogService>>,
+    folder_id: String,
+    new_name: String,
+) -> Result<FolderOpResult, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.rename_folder(&folder_id, &new_name))
+        .await
+        .map_err(|e| format!("rename folder task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn trash_folder(
+    catalog: State<'_, Arc<CatalogService>>,
+    folder_id: String,
+) -> Result<FolderOpResult, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.trash_folder(&folder_id))
+        .await
+        .map_err(|e| format!("trash folder task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn copy_or_move_folder(
+    app: AppHandle,
+    catalog: State<'_, Arc<CatalogService>>,
+    source_folder_id: String,
+    target_folder_id: String,
+    mode: String,
+    conflict_policy: String,
+) -> Result<FolderOpResult, String> {
+    let op_mode = FolderOpMode::parse(&mode)?;
+    let policy = ConflictPolicy::parse(&conflict_policy)?;
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.copy_or_move_folder(
+            &source_folder_id,
+            &target_folder_id,
+            op_mode,
+            policy,
+            |progress| {
+                let _ = app.emit("folder-op-progress", progress);
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("folder copy/move task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn export_folder_via_dialog(
+    app: AppHandle,
+    catalog: State<'_, Arc<CatalogService>>,
+    source_folder_id: String,
+    mode: String,
+    conflict_policy: String,
+) -> Result<Option<FolderOpResult>, String> {
+    let op_mode = FolderOpMode::parse(&mode)?;
+    let policy = ConflictPolicy::parse(&conflict_policy)?;
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.export_folder_via_dialog(&source_folder_id, op_mode, policy, |progress| {
+            let _ = app.emit("folder-op-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("folder export task failed: {e}"))?
+}
+
 /// Starts the Tauri application runtime.
 ///
 /// # Panics
@@ -246,6 +318,10 @@ pub fn run() {
             list_reading_progress,
             update_reading_progress,
             set_folder_read_status,
+            rename_folder,
+            trash_folder,
+            copy_or_move_folder,
+            export_folder_via_dialog,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

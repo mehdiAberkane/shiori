@@ -2,21 +2,28 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
+  mockCopyOrMoveFolder,
+  mockExportFolderViaDialog,
   mockGetAppInfo,
   mockListFolderImages,
   mockListLibraries,
   mockListLibraryFolders,
   mockListReadingProgress,
   mockRemoveLibrary,
+  mockRenameFolder,
   mockRescanLibrary,
   mockSetFolderReadStatus,
   mockSvgCoverDataUri,
+  mockTrashFolder,
   mockUpdateReadingProgress,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type {
   AppInfo,
+  ConflictPolicy,
   FolderEntry,
+  FolderOpMode,
+  FolderOpResult,
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
@@ -28,7 +35,10 @@ import type {
 
 export type {
   AppInfo,
+  ConflictPolicy,
   FolderEntry,
+  FolderOpMode,
+  FolderOpResult,
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
@@ -195,6 +205,60 @@ export async function setFolderReadStatus(
     folderId,
     totalPages,
     read,
+  });
+}
+
+export async function renameFolder(
+  folderId: string,
+  newName: string,
+): Promise<FolderOpResult> {
+  if (!isTauri()) {
+    return mockRenameFolder(folderId, newName);
+  }
+  return invoke<FolderOpResult>("rename_folder", { folderId, newName });
+}
+
+export async function trashFolder(folderId: string): Promise<FolderOpResult> {
+  if (!isTauri()) {
+    return mockTrashFolder(folderId);
+  }
+  return invoke<FolderOpResult>("trash_folder", { folderId });
+}
+
+export async function copyOrMoveFolder(
+  sourceFolderId: string,
+  targetFolderId: string,
+  mode: FolderOpMode,
+  conflictPolicy: ConflictPolicy = "rename",
+): Promise<FolderOpResult> {
+  if (!isTauri()) {
+    return mockCopyOrMoveFolder(
+      sourceFolderId,
+      targetFolderId,
+      mode,
+      conflictPolicy,
+    );
+  }
+  return invoke<FolderOpResult>("copy_or_move_folder", {
+    sourceFolderId,
+    targetFolderId,
+    mode,
+    conflictPolicy,
+  });
+}
+
+export async function exportFolderViaDialog(
+  sourceFolderId: string,
+  mode: FolderOpMode = "copy",
+  conflictPolicy: ConflictPolicy = "rename",
+): Promise<FolderOpResult | null> {
+  if (!isTauri()) {
+    return mockExportFolderViaDialog(sourceFolderId, mode);
+  }
+  return invoke<FolderOpResult | null>("export_folder_via_dialog", {
+    sourceFolderId,
+    mode,
+    conflictPolicy,
   });
 }
 

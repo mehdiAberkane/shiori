@@ -80,3 +80,21 @@ export interface FolderMetadata {
   rating?: number;
   updatedAtMs: number;
 }
+
+export type FolderOpMode = "copy" | "move";
+export type ConflictPolicy = "rename" | "skip" | "cancel";
+
+export interface FolderOpResult {
+  operation: string;
+  sourceFolderId: string;
+  affectedLibraryIds: string[];
+  filesProcessed: number;
+  skipped: boolean;
+  finalName: string;
+}
+
+export interface FolderClipboard {
+  folderId: string;
+  folderName: string;
+  mode: FolderOpMode;
+}

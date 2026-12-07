@@ -16,6 +16,10 @@
     "allow-list-folder-images",
     "allow-list-reading-progress",
     "allow-update-reading-progress",
-    "allow-set-folder-read-status"
+    "allow-set-folder-read-status",
+    "allow-rename-folder",
+    "allow-trash-folder",
+    "allow-copy-or-move-folder",
+    "allow-export-folder-via-dialog"
   ]
 }

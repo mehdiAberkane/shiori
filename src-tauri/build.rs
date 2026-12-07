@@ -10,6 +10,10 @@ fn main() {
         "list_reading_progress",
         "update_reading_progress",
         "set_folder_read_status",
+        "rename_folder",
+        "trash_folder",
+        "copy_or_move_folder",
+        "export_folder_via_dialog",
     ]);
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
