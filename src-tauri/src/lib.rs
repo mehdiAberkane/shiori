@@ -14,6 +14,7 @@ pub mod thumb_queue;
 pub mod thumbnails;
 pub mod updater;
 pub mod view_cache;
+pub mod watcher;
 pub mod window_state;
 
 use std::collections::HashMap;
@@ -35,6 +36,7 @@ use settings::{AppSettings, SettingsStore, ThumbnailCacheStats};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 use updater::UpdateInfo;
+use watcher::LibraryWatcher;
 use window_state::{MonitorRect, WindowGeometry, WindowStateStore, validate_geometry_for_monitors};
 
 #[must_use]
@@ -71,20 +73,28 @@ fn sanitize_ipc_error(context: &str, raw: &str) -> String {
 #[tauri::command]
 async fn add_library(
     catalog: State<'_, Arc<CatalogService>>,
+    watcher: State<'_, Arc<LibraryWatcher>>,
 ) -> Result<Option<LibraryScanSummary>, String> {
     let service = Arc::clone(&catalog);
-    tauri::async_runtime::spawn_blocking(move || service.add_library_via_dialog())
+    let result = tauri::async_runtime::spawn_blocking(move || service.add_library_via_dialog())
         .await
         .map_err(|e| sanitize_ipc_error("library scan task failed", &e.to_string()))?
-        .map_err(|e| sanitize_ipc_error("add library", &e))
+        .map_err(|e| sanitize_ipc_error("add library", &e))?;
+    if result.is_some() {
+        watcher.sync_roots(catalog.list_library_roots());
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 fn remove_library(
     catalog: State<'_, Arc<CatalogService>>,
+    watcher: State<'_, Arc<LibraryWatcher>>,
     library_id: String,
 ) -> Result<Vec<LibrarySummary>, String> {
-    catalog.remove_library(&library_id)
+    let res = catalog.remove_library(&library_id)?;
+    watcher.sync_roots(catalog.list_library_roots());
+    Ok(res)
 }
 
 #[tauri::command]
@@ -424,13 +434,17 @@ fn get_app_settings(settings: State<'_, Arc<SettingsStore>>) -> AppSettings {
 async fn update_app_settings(
     settings_store: State<'_, Arc<SettingsStore>>,
     catalog: State<'_, Arc<CatalogService>>,
+    watcher: State<'_, Arc<LibraryWatcher>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let saved = settings_store.update(settings)?;
     let max_bytes = saved.max_thumb_cache_bytes();
+    let watch_enabled = saved.watch_libraries;
     let service = Arc::clone(&catalog);
+    let watcher_ref = Arc::clone(&watcher);
     tauri::async_runtime::spawn_blocking(move || {
         service.set_max_thumb_cache_bytes(max_bytes);
+        watcher_ref.set_enabled(watch_enabled, service.list_library_roots());
     })
     .await
     .map_err(|e| format!("apply cache budget task failed: {e}"))?;
@@ -441,12 +455,16 @@ async fn update_app_settings(
 async fn reset_app_settings(
     settings_store: State<'_, Arc<SettingsStore>>,
     catalog: State<'_, Arc<CatalogService>>,
+    watcher: State<'_, Arc<LibraryWatcher>>,
 ) -> Result<AppSettings, String> {
     let saved = settings_store.reset()?;
     let max_bytes = saved.max_thumb_cache_bytes();
+    let watch_enabled = saved.watch_libraries;
     let service = Arc::clone(&catalog);
+    let watcher_ref = Arc::clone(&watcher);
     tauri::async_runtime::spawn_blocking(move || {
         service.set_max_thumb_cache_bytes(max_bytes);
+        watcher_ref.set_enabled(watch_enabled, service.list_library_roots());
     })
     .await
     .map_err(|e| format!("apply cache budget task failed: {e}"))?;
@@ -592,7 +610,9 @@ pub fn run() {
             {
                 apply_webview_geometry(&main_window, saved_geom);
             }
-            let max_thumb_cache_bytes = settings.get().max_thumb_cache_bytes();
+            let initial_settings = settings.get();
+            let max_thumb_cache_bytes = initial_settings.max_thumb_cache_bytes();
+            let watch_enabled = initial_settings.watch_libraries;
             let metadata = Arc::new(
                 MetadataStore::new(&data_dir).expect("failed to initialize metadata store"),
             );
@@ -602,9 +622,19 @@ pub fn run() {
                     .with_metadata_store(Arc::clone(&metadata))
                     .with_max_thumb_cache_bytes(max_thumb_cache_bytes),
             );
+            let watch_handle = app.handle().clone();
+            let watcher = Arc::new(LibraryWatcher::start(
+                Arc::clone(&catalog),
+                watch_enabled,
+                move |event| {
+                    let _ = watch_handle.emit("library-changed", event);
+                },
+            ));
+            watcher.sync_roots(catalog.list_library_roots());
             app.manage(settings);
             app.manage(window_state);
             app.manage(metadata);
+            app.manage(watcher);
             app.manage(Arc::clone(&catalog));
 
             let bg_handle = app.handle().clone();

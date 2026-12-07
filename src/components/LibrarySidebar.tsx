@@ -34,6 +34,7 @@ interface LibrarySidebarProps {
   onOpenBookmarks?: () => void;
   homeOpen?: boolean;
   onToggleHome?: () => void;
+  newCountsByLibrary?: Readonly<Record<string, number>>;
 }
 
 export const LibrarySidebar = memo(function LibrarySidebar({
@@ -57,6 +58,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onOpenBookmarks,
   homeOpen = false,
   onToggleHome,
+  newCountsByLibrary,
 }: LibrarySidebarProps) {
   return (
     <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50">
@@ -129,6 +131,14 @@ export const LibrarySidebar = memo(function LibrarySidebar({
                         <span className="truncate text-sm font-medium text-zinc-100">
                           {lib.name}
                         </span>
+                        {(newCountsByLibrary?.[lib.id] ?? 0) > 0 && (
+                          <span
+                            data-testid={`library-new-count-${lib.id}`}
+                            className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 tabular-nums"
+                          >
+                            +{newCountsByLibrary?.[lib.id]}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 truncate text-xs text-zinc-500">
                         {lib.rootDisplay}

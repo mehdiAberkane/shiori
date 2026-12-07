@@ -311,6 +311,30 @@ impl CatalogService {
         &self.startup_warnings
     }
 
+    /// Returns `(library_id, canonical_root)` for every registered library (used by `LibraryWatcher`).
+    #[must_use]
+    pub fn list_library_roots(&self) -> Vec<(String, PathBuf)> {
+        self.state
+            .read()
+            .expect("catalog state poisoned")
+            .libraries
+            .iter()
+            .map(|l| (l.id.clone(), l.canonical_root.clone()))
+            .collect()
+    }
+
+    /// Returns the set of currently indexed folder IDs for `library_id`.
+    #[must_use]
+    pub fn folder_ids_for_library(&self, library_id: &str) -> HashSet<String> {
+        self.state
+            .read()
+            .expect("catalog state poisoned")
+            .folders_by_library
+            .get(library_id)
+            .map(|folders| folders.iter().map(|f| f.id.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// Overrides the recycle bin / trash handler (used in tests so temp folders never hit the OS bin).
     #[must_use]
     pub fn with_trash_handler(mut self, trash: Box<dyn TrashHandler>) -> Self {

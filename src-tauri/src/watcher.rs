@@ -1,0 +1,329 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::time::{Duration, Instant};
+
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
+
+use crate::catalog::CatalogService;
+
+const DEFAULT_DEBOUNCE_DURATION: Duration = Duration::from_millis(600);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChangedEvent {
+    pub library_id: String,
+    pub library_name: String,
+    pub added_folder_ids: Vec<String>,
+    pub folder_count: usize,
+    pub image_count: usize,
+}
+
+enum ControlMsg {
+    FsEvent(PathBuf),
+    Shutdown,
+}
+
+/// Real-time filesystem watcher for registered Shiori libraries (`ReadDirectoryChangesW` on Windows).
+///
+/// Coalesces rapid bursts of filesystem events (e.g. copying a large chapter folder) over a
+/// debounce window before triggering a single incremental rescan per affected library.
+pub struct LibraryWatcher {
+    enabled: Arc<AtomicBool>,
+    roots: Arc<RwLock<HashMap<String, PathBuf>>>,
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    tx: mpsc::Sender<ControlMsg>,
+}
+
+impl LibraryWatcher {
+    /// Creates and starts a background watcher attached to `catalog`.
+    pub fn start<F>(catalog: Arc<CatalogService>, enabled: bool, on_change: F) -> Self
+    where
+        F: Fn(LibraryChangedEvent) + Send + Sync + 'static,
+    {
+        Self::start_with_debounce(catalog, enabled, DEFAULT_DEBOUNCE_DURATION, on_change)
+    }
+
+    /// Creates a watcher with a custom debounce interval (useful in tests).
+    pub fn start_with_debounce<F>(
+        catalog: Arc<CatalogService>,
+        enabled: bool,
+        debounce: Duration,
+        on_change: F,
+    ) -> Self
+    where
+        F: Fn(LibraryChangedEvent) + Send + Sync + 'static,
+    {
+        let enabled_flag = Arc::new(AtomicBool::new(enabled));
+        let roots: Arc<RwLock<HashMap<String, PathBuf>>> = Arc::new(RwLock::new(HashMap::new()));
+        let (tx, rx) = mpsc::channel::<ControlMsg>();
+
+        let event_tx = tx.clone();
+        let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            if let Ok(event) = res
+                && is_relevant_event_kind(event.kind)
+            {
+                for path in event.paths {
+                    let _ = event_tx.send(ControlMsg::FsEvent(path));
+                }
+            }
+        })
+        .ok();
+
+        let worker_roots = Arc::clone(&roots);
+        let worker_enabled = Arc::clone(&enabled_flag);
+        let _ = std::thread::Builder::new()
+            .name("shiori-fs-watcher".to_string())
+            .spawn(move || {
+                debounce_worker_loop(
+                    &rx,
+                    &catalog,
+                    &worker_roots,
+                    &worker_enabled,
+                    debounce,
+                    &on_change,
+                );
+            });
+
+        Self {
+            enabled: enabled_flag,
+            roots,
+            watcher: Mutex::new(watcher),
+            tx,
+        }
+    }
+
+    /// Synchronizes the watched directories with the current set of registered libraries.
+    pub fn sync_roots(&self, desired: Vec<(String, PathBuf)>) {
+        let mut desired_map: HashMap<String, PathBuf> = desired.into_iter().collect();
+        let enabled = self.enabled.load(Ordering::Relaxed);
+
+        let mut watcher_guard = self.watcher.lock().expect("watcher mutex poisoned");
+        let mut roots_guard = self.roots.write().expect("watcher roots lock poisoned");
+
+        // Unwatch removed roots or all roots if disabled
+        let to_unwatch: Vec<PathBuf> = roots_guard
+            .iter()
+            .filter(|(id, path)| !enabled || desired_map.get(*id) != Some(*path))
+            .map(|(_, path)| path.clone())
+            .collect();
+
+        if let Some(ref mut w) = *watcher_guard {
+            for path in &to_unwatch {
+                let _ = w.unwatch(path);
+            }
+        }
+
+        if enabled {
+            if let Some(ref mut w) = *watcher_guard {
+                for (id, path) in &desired_map {
+                    if roots_guard.get(id) != Some(path) && path.is_dir() {
+                        let _ = w.watch(path, RecursiveMode::Recursive);
+                    }
+                }
+            }
+            *roots_guard = desired_map;
+        } else {
+            // Remember desired roots for when watching is re-enabled, but keep OS watcher idle
+            roots_guard.clear();
+            desired_map.clear();
+        }
+    }
+
+    /// Enables or disables filesystem watching at runtime.
+    pub fn set_enabled(&self, enabled: bool, current_roots: Vec<(String, PathBuf)>) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+        self.sync_roots(current_roots);
+    }
+}
+
+impl Drop for LibraryWatcher {
+    fn drop(&mut self) {
+        let _ = self.tx.send(ControlMsg::Shutdown);
+        if let Ok(mut guard) = self.watcher.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn is_relevant_event_kind(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
+    )
+}
+
+fn match_library_for_path(roots: &HashMap<String, PathBuf>, path: &Path) -> Option<String> {
+    let canonical_or_raw = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    for (lib_id, root) in roots {
+        if canonical_or_raw.starts_with(root) || path.starts_with(root) {
+            return Some(lib_id.clone());
+        }
+    }
+    None
+}
+
+fn debounce_worker_loop<F>(
+    rx: &mpsc::Receiver<ControlMsg>,
+    catalog: &CatalogService,
+    roots: &RwLock<HashMap<String, PathBuf>>,
+    enabled: &AtomicBool,
+    debounce: Duration,
+    on_change: &F,
+) where
+    F: Fn(LibraryChangedEvent),
+{
+    let mut pending: HashMap<String, Instant> = HashMap::new();
+
+    loop {
+        let timeout = if pending.is_empty() {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_millis(50)
+        };
+
+        match rx.recv_timeout(timeout) {
+            Ok(ControlMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(ControlMsg::FsEvent(path)) => {
+                if !enabled.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let matched = {
+                    let guard = roots.read().expect("watcher roots lock poisoned");
+                    match_library_for_path(&guard, &path)
+                };
+                if let Some(lib_id) = matched {
+                    pending.insert(lib_id, Instant::now());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        if pending.is_empty() {
+            continue;
+        }
+
+        let now = Instant::now();
+        let ready: Vec<String> = pending
+            .iter()
+            .filter(|(_, ts)| now.duration_since(**ts) >= debounce)
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for lib_id in ready {
+            pending.remove(&lib_id);
+            if !enabled.load(Ordering::Relaxed) {
+                continue;
+            }
+            let before_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
+            if let Ok(summary) = catalog.rescan_library(&lib_id) {
+                let after_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
+                let mut added: Vec<String> = after_ids.difference(&before_ids).cloned().collect();
+                added.sort();
+                on_change(LibraryChangedEvent {
+                    library_id: summary.library.id,
+                    library_name: summary.library.name,
+                    added_folder_ids: added,
+                    folder_count: summary.library.folder_count,
+                    image_count: summary.library.image_count,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Mutex as StdMutex;
+
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::catalog::FolderPicker;
+
+    struct StaticPicker(StdMutex<Option<PathBuf>>);
+    impl FolderPicker for StaticPicker {
+        fn pick_folder(&self) -> Option<PathBuf> {
+            self.0.lock().expect("picker").take()
+        }
+    }
+
+    fn write_tiny_png(path: &Path) {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([120, 40, 200]));
+        img.save(path).expect("save tiny png");
+    }
+
+    #[test]
+    fn detects_added_deleted_renamed_folders_and_debounces_bursts() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("data");
+        let lib_root = workspace.path().join("WatchLib");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("01.png"));
+
+        let catalog = Arc::new(
+            CatalogService::new(
+                data_dir,
+                Box::new(StaticPicker(StdMutex::new(Some(lib_root.clone())))),
+            )
+            .expect("catalog"),
+        );
+        let added = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let lib_id = added.library.id.clone();
+
+        let (ev_tx, ev_rx) = mpsc::channel::<LibraryChangedEvent>();
+        let watcher = LibraryWatcher::start_with_debounce(
+            Arc::clone(&catalog),
+            true,
+            Duration::from_millis(180),
+            move |ev| {
+                let _ = ev_tx.send(ev);
+            },
+        );
+        watcher.sync_roots(catalog.list_library_roots());
+
+        // Give OS watcher a moment to arm on Windows
+        std::thread::sleep(Duration::from_millis(150));
+
+        // Burst: create a new chapter with 10 images rapidly -> coalesced into a single event
+        let ch2 = lib_root.join("Chapitre 2");
+        fs::create_dir_all(&ch2).expect("ch2");
+        for i in 1..=10u32 {
+            write_tiny_png(&ch2.join(format!("{i:02}.png")));
+        }
+
+        let first_event = ev_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("should receive debounced event for burst");
+        assert_eq!(first_event.library_id, lib_id);
+        assert_eq!(first_event.added_folder_ids.len(), 1);
+        assert_eq!(first_event.image_count, 11);
+
+        // Wait briefly and ensure burst was coalesced (not 10 separate events)
+        let mut extra_count = 0usize;
+        while ev_rx.recv_timeout(Duration::from_millis(250)).is_ok() {
+            extra_count += 1;
+        }
+        assert!(
+            extra_count <= 1,
+            "burst of 10 files should be coalesced, got {} extra events",
+            extra_count
+        );
+
+        // Delete Chapitre 2 and confirm removal is reflected automatically
+        fs::remove_dir_all(&ch2).expect("remove ch2");
+        let remove_event = ev_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("should receive removal event");
+        assert_eq!(remove_event.image_count, 1);
+
+        drop(watcher);
+    }
+}

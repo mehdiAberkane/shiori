@@ -106,6 +106,7 @@ import {
   setFolderReadStatus,
   setFolderTags,
   setTagColor,
+  subscribeLibraryChangedEvents,
   subscribeScanEvents,
   trashFolder,
   updateAppSettings,
@@ -175,6 +176,9 @@ export function App() {
   const [bookmarks, setBookmarks] = useState<PageBookmark[]>([]);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [homeOpen, setHomeOpen] = useState(false);
+  const [newFolderIdsByLibrary, setNewFolderIdsByLibrary] = useState<
+    Record<string, string[]>
+  >({});
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -493,6 +497,14 @@ export function App() {
         folder.id,
         ...prev.filter((id) => id !== folder.id),
       ].slice(0, 20));
+      setNewFolderIdsByLibrary((prev) => {
+        const list = prev[folder.libraryId];
+        if (!list || !list.includes(folder.id)) return prev;
+        return {
+          ...prev,
+          [folder.libraryId]: list.filter((id) => id !== folder.id),
+        };
+      });
       if (options?.recordHistory !== false) {
         commitFolderHistory(
           pushFolderHistory(folderHistoryRef.current, folder.id),
@@ -662,6 +674,39 @@ export function App() {
       });
     return () => {
       active = false;
+    };
+  }, [loadLibraryDetails]);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    void subscribeLibraryChangedEvents((event) => {
+      if (!active) return;
+      if (event.addedFolderIds.length > 0) {
+        setNewFolderIdsByLibrary((prev) => {
+          const existing = prev[event.libraryId] ?? [];
+          const merged = Array.from(
+            new Set([...existing, ...event.addedFolderIds]),
+          );
+          return { ...prev, [event.libraryId]: merged };
+        });
+      }
+      void listLibraries().then((updatedLibs) => {
+        if (active) setLibraries(updatedLibs);
+      });
+      if (selectedLibraryIdRef.current === event.libraryId) {
+        void loadLibraryDetails(event.libraryId);
+      }
+    }).then((unsub) => {
+      if (active) {
+        unsubscribe = unsub;
+      } else {
+        unsub();
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
     };
   }, [loadLibraryDetails]);
 
@@ -1686,6 +1731,22 @@ export function App() {
     [handleRemoveLibrary],
   );
 
+  const newCountsByLibrary = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [libId, ids] of Object.entries(newFolderIdsByLibrary)) {
+      if (ids.length > 0) counts[libId] = ids.length;
+    }
+    return counts;
+  }, [newFolderIdsByLibrary]);
+
+  const currentLibraryNewFolderIds = useMemo(
+    () =>
+      new Set(
+        selectedLibraryId ? (newFolderIdsByLibrary[selectedLibraryId] ?? []) : [],
+      ),
+    [newFolderIdsByLibrary, selectedLibraryId],
+  );
+
   const isSearching = searchQuery.trim().length > 0;
   const parentFolder = currentFolder?.parentId
     ? (folderIndex.byId.get(currentFolder.parentId) ?? null)
@@ -1716,6 +1777,7 @@ export function App() {
         checkingUpdate={checkingUpdate}
         homeOpen={homeOpen}
         onToggleHome={() => setHomeOpen((prev) => !prev)}
+        newCountsByLibrary={newCountsByLibrary}
         bookmarkCount={bookmarks.length}
         onOpenBookmarks={() => setBookmarksOpen(true)}
         onCheckUpdate={onCheckUpdateClick}
@@ -1930,6 +1992,7 @@ export function App() {
                         showRelativePath={isSearching || favoritesOnly}
                         progressByFolder={progressByFolder}
                         favoriteIds={favoriteIds}
+                        newFolderIds={currentLibraryNewFolderIds}
                         gridDensity={appSettings.gridDensity}
                         viewMode={appSettings.folderViewMode}
                         onOpenFolder={handleOpenFolder}

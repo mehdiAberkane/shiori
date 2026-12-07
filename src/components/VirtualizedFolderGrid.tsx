@@ -20,6 +20,7 @@ interface VirtualizedFolderGridProps {
   showRelativePath: boolean;
   progressByFolder?: Record<string, ReadingProgress>;
   favoriteIds?: ReadonlySet<string>;
+  newFolderIds?: ReadonlySet<string>;
   gridDensity?: GridDensity;
   viewMode?: FolderViewMode;
   onOpenFolder: (folder: FolderEntry) => void;
@@ -34,6 +35,7 @@ interface FolderCardProps {
   folder: FolderEntry;
   active: boolean;
   favorite: boolean;
+  isNew: boolean;
   showRelativePath: boolean;
   progress: ReadingProgress | undefined;
   cardHeight: number;
@@ -50,6 +52,7 @@ const FolderCard = memo(function FolderCard({
   folder,
   active,
   favorite,
+  isNew,
   showRelativePath,
   progress,
   cardHeight,
@@ -275,6 +278,15 @@ const FolderCard = memo(function FolderCard({
           </span>
         )}
 
+        {isNew && (
+          <span
+            data-testid="folder-new-badge"
+            className="absolute bottom-2 left-2 rounded-md bg-emerald-500/95 px-2 py-0.5 text-[10px] font-semibold text-zinc-950 shadow"
+          >
+            Nouveau
+          </span>
+        )}
+
         {isContainer && (
           <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-md bg-zinc-950/90 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
             <Folder className="h-3 w-3 text-rose-400" aria-hidden="true" />
@@ -345,6 +357,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   showRelativePath,
   progressByFolder,
   favoriteIds,
+  newFolderIds,
   gridDensity = "normal",
   viewMode = "grid-md",
   onOpenFolder,
@@ -359,6 +372,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         folder={folder}
         active={folder.id === selectedFolderId}
         favorite={favoriteIds?.has(folder.id) ?? false}
+        isNew={newFolderIds?.has(folder.id) ?? false}
         showRelativePath={showRelativePath}
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
@@ -370,6 +384,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
     ),
     [
       favoriteIds,
+      newFolderIds,
       onFolderContextMenu,
       onOpenFolder,
       onToggleFavorite,

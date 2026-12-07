@@ -9,6 +9,7 @@ import {
   type FolderOpResult,
   type ImageEntry,
   type ImageSearchHit,
+  type LibraryChangedEvent,
   type LibraryScanSummary,
   type LibrarySummary,
   type PageBookmark,
@@ -25,6 +26,24 @@ interface ScanEventHandlers {
 }
 
 const mockScanSubscribers = new Set<ScanEventHandlers>();
+const mockLibraryChangedSubscribers = new Set<
+  (event: LibraryChangedEvent) => void
+>();
+
+export function subscribeMockLibraryChangedEvents(
+  handler: (event: LibraryChangedEvent) => void,
+): () => void {
+  mockLibraryChangedSubscribers.add(handler);
+  return () => {
+    mockLibraryChangedSubscribers.delete(handler);
+  };
+}
+
+export function emitMockLibraryChanged(event: LibraryChangedEvent): void {
+  for (const sub of mockLibraryChangedSubscribers) {
+    sub(event);
+  }
+}
 
 export function subscribeMockScanEvents(handlers: ScanEventHandlers): () => void {
   mockScanSubscribers.add(handlers);
