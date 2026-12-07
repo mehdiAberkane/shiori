@@ -3,6 +3,7 @@ import {
   type AppInfo,
   type AppSettings,
   type ConflictPolicy,
+  type ExternalOpenEvent,
   type FolderEntry,
   type FolderMetadata,
   type FolderOpMode,
@@ -558,7 +559,9 @@ export function mockRescanLibrary(libraryId: string): LibraryScanSummary {
 }
 
 export function mockListLibraryFolders(libraryId: string): FolderEntry[] {
-  if (!state.libraries.some((l) => l.id === libraryId)) {
+  const isTemp =
+    libraryId === "lib_temp_session" && Boolean(state.foldersByLibrary[libraryId]);
+  if (!isTemp && !state.libraries.some((l) => l.id === libraryId)) {
     throw new Error("unknown library identifier");
   }
   return (state.foldersByLibrary[libraryId] ?? []).map((f) => ({ ...f }));
@@ -1049,4 +1052,135 @@ export function mockDetectImageMargins(_imageId: string): {
   left: number;
 } {
   return { top: 0.08, right: 0.1, bottom: 0.08, left: 0.1 };
+}
+
+let mockPendingExternalOpen: ExternalOpenEvent | null = null;
+let mockTempSessionDisplayName: string | null = null;
+const mockExternalOpenListeners = new Set<(event: ExternalOpenEvent) => void>();
+
+export function subscribeMockExternalOpenEvents(
+  handler: (event: ExternalOpenEvent) => void,
+): () => void {
+  mockExternalOpenListeners.add(handler);
+  return () => {
+    mockExternalOpenListeners.delete(handler);
+  };
+}
+
+export function triggerMockExternalOpen(
+  displayName: string,
+  pageIndex: number | null = 0,
+): ExternalOpenEvent {
+  const tempLibId = "lib_temp_session";
+  const tempFolderId = "fld_temp_external_root";
+  const tempImg1Id = "img_temp_ext_001";
+  const tempImg2Id = "img_temp_ext_002";
+  const now = Date.now();
+  const images: ImageEntry[] = [
+    {
+      id: tempImg1Id,
+      name: "01.png",
+      extension: "png",
+      sizeBytes: 120_000,
+      modifiedMs: now,
+      isAnimatedGif: false,
+      width: 1200,
+      height: 1700,
+    },
+    {
+      id: tempImg2Id,
+      name: "02.png",
+      extension: "png",
+      sizeBytes: 125_000,
+      modifiedMs: now,
+      isAnimatedGif: false,
+      width: 1200,
+      height: 1700,
+    },
+  ];
+  const folder: FolderEntry = {
+    id: tempFolderId,
+    libraryId: tempLibId,
+    name: displayName,
+    relativePath: "",
+    parentId: null,
+    imageCount: images.length,
+    totalImageCount: images.length,
+    subfolderCount: 0,
+    coverImageId: tempImg1Id,
+    addedAtMs: now,
+  };
+  state.foldersByLibrary[tempLibId] = [folder];
+  state.imagesByFolder[tempFolderId] = images;
+  mockTempSessionDisplayName = displayName;
+
+  const event: ExternalOpenEvent = {
+    libraryId: tempLibId,
+    folderId: tempFolderId,
+    pageIndex,
+    isTemporary: true,
+    displayName,
+  };
+  for (const listener of mockExternalOpenListeners) {
+    listener(event);
+  }
+  return event;
+}
+
+export function mockTakePendingExternalOpen(): ExternalOpenEvent | null {
+  const pending = mockPendingExternalOpen;
+  mockPendingExternalOpen = null;
+  return pending;
+}
+
+export function mockDismissTemporarySession(): void {
+  const tempFolders = state.foldersByLibrary["lib_temp_session"] ?? [];
+  for (const folder of tempFolders) {
+    delete state.imagesByFolder[folder.id];
+  }
+  delete state.foldersByLibrary["lib_temp_session"];
+  mockTempSessionDisplayName = null;
+}
+
+export function mockPromoteTemporarySession(): LibraryScanSummary | null {
+  if (!mockTempSessionDisplayName) {
+    return null;
+  }
+  const name = mockTempSessionDisplayName;
+  const now = Date.now();
+  const newLibId = `lib_promoted_${now}`;
+  const newFolderId = `fld_promoted_${now}`;
+  const oldImages = state.imagesByFolder["fld_temp_external_root"] ?? [];
+  mockDismissTemporarySession();
+
+  const lib: LibrarySummary = {
+    id: newLibId,
+    name,
+    rootDisplay: `D:\\Externe\\${name}`,
+    available: true,
+    folderCount: 1,
+    imageCount: oldImages.length,
+    addedAtMs: now,
+  };
+  const folder: FolderEntry = {
+    id: newFolderId,
+    libraryId: newLibId,
+    name,
+    relativePath: "",
+    parentId: null,
+    imageCount: oldImages.length,
+    totalImageCount: oldImages.length,
+    subfolderCount: 0,
+    coverImageId: oldImages[0]?.id ?? null,
+    addedAtMs: now,
+  };
+  state.libraries.push(lib);
+  state.foldersByLibrary[newLibId] = [folder];
+  state.imagesByFolder[newFolderId] = oldImages;
+  return {
+    library: { ...lib },
+    folders: [{ ...folder }],
+    scanDurationMs: 5,
+    thumbnailsWarmed: oldImages.length > 0 ? 1 : 0,
+  };
 }

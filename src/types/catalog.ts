@@ -191,3 +191,11 @@ export interface ImageSearchHit {
   libraryId: string;
   libraryName: string;
 }
+
+export interface ExternalOpenEvent {
+  libraryId: string;
+  folderId: string;
+  pageIndex: number | null;
+  isTemporary: boolean;
+  displayName: string;
+}

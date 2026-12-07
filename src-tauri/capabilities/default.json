@@ -46,6 +46,9 @@
     "allow-reset-app-settings",
     "allow-get-thumbnail-cache-stats",
     "allow-clear-thumbnail-cache",
-    "allow-set-window-fullscreen"
+    "allow-set-window-fullscreen",
+    "allow-take-pending-external-open",
+    "allow-promote-temporary-session",
+    "allow-dismiss-temporary-session"
   ]
 }

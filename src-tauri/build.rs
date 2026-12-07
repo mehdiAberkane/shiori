@@ -39,6 +39,9 @@ fn main() {
         "get_thumbnail_cache_stats",
         "clear_thumbnail_cache",
         "set_window_fullscreen",
+        "take_pending_external_open",
+        "promote_temporary_session",
+        "dismiss_temporary_session",
     ]);
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
