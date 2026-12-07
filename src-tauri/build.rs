@@ -21,6 +21,7 @@ fn main() {
         "reset_app_settings",
         "get_thumbnail_cache_stats",
         "clear_thumbnail_cache",
+        "set_window_fullscreen",
     ]);
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))

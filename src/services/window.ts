@@ -1,11 +1,8 @@
-import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export async function setWindowFullscreen(enabled: boolean): Promise<boolean> {
   if (isTauri()) {
-    const win = getCurrentWindow();
-    await win.setFullscreen(enabled);
-    return win.isFullscreen();
+    return invoke<boolean>("set_window_fullscreen", { enabled });
   }
 
   if (typeof document !== "undefined") {
