@@ -230,10 +230,15 @@ pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String>
     Ok(info)
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn fetch_official_latest_release_json(current_version: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let output = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -268,8 +273,10 @@ fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let dest_str = dest.to_string_lossy();
         let output = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
