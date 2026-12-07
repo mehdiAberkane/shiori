@@ -904,6 +904,31 @@ impl CatalogService {
         verify_regular_file_under_root(&record.absolute_path, &record.library_root)
     }
 
+    /// Opens an image file once and verifies containment and regular-file status against its
+    /// library root on the open handle to minimize TOCTOU exposure.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AccessError::NotFound` if missing or `AccessError::Forbidden` if it escapes root
+    /// or traverses a symlink / NTFS junction.
+    pub fn open_verified_image_file(
+        &self,
+        record: &VerifiedImageRecord,
+    ) -> Result<fs::File, AccessError> {
+        verify_regular_file_under_root(&record.absolute_path, &record.library_root)?;
+        let file = fs::File::open(&record.absolute_path).map_err(|_| AccessError::NotFound)?;
+        let handle_meta = file.metadata().map_err(|_| AccessError::NotFound)?;
+        if !handle_meta.is_file() || is_reparse_point(&handle_meta) {
+            return Err(AccessError::Forbidden);
+        }
+        let canonical =
+            fs::canonicalize(&record.absolute_path).map_err(|_| AccessError::NotFound)?;
+        if !canonical.starts_with(&*record.library_root) {
+            return Err(AccessError::Forbidden);
+        }
+        Ok(file)
+    }
+
     /// Resolves an image by identifier and enforces strict containment under its
     /// registered library root, rejecting symlinks or disappeared files.
     ///
@@ -2002,6 +2027,22 @@ fn path_depth(rel: &str) -> usize {
     }
 }
 
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn verify_regular_file_under_root(file_path: &Path, root: &Path) -> Result<(), AccessError> {
     if !file_path.starts_with(root) {
         return Err(AccessError::Forbidden);
@@ -2013,7 +2054,7 @@ fn verify_regular_file_under_root(file_path: &Path, root: &Path) -> Result<(), A
         .map_err(|_| AccessError::Forbidden)?;
     let mut cursor = root.to_path_buf();
     let root_meta = fs::symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+    if is_reparse_point(&root_meta) || !root_meta.is_dir() {
         return Err(AccessError::Forbidden);
     }
 
@@ -2023,13 +2064,13 @@ fn verify_regular_file_under_root(file_path: &Path, root: &Path) -> Result<(), A
             _ => return Err(AccessError::Forbidden),
         }
         let meta = fs::symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
-        if meta.file_type().is_symlink() {
+        if is_reparse_point(&meta) {
             return Err(AccessError::Forbidden);
         }
     }
 
     let final_meta = fs::symlink_metadata(file_path).map_err(|_| AccessError::NotFound)?;
-    if !final_meta.is_file() {
+    if !final_meta.is_file() || is_reparse_point(&final_meta) {
         return Err(AccessError::Forbidden);
     }
 
@@ -2819,5 +2860,58 @@ mod tests {
             .expect("quick copy image 2");
         assert_eq!(img2.final_name, "01 (2).png");
         assert!(quick_dest.join("01 (2).png").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ignores_ntfs_junction_during_scan_and_rejects_read_with_forbidden() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("SafeLibrary");
+        let outside_dir = workspace.path().join("OutsideSecret");
+        let normal_ch = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&normal_ch).expect("normal_ch");
+        fs::create_dir_all(&outside_dir).expect("outside_dir");
+        write_tiny_png(&normal_ch.join("01.png"));
+        write_tiny_png(&outside_dir.join("secret.png"));
+
+        let junction_path = lib_root.join("EscapedJunction");
+        let status = Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction_path.to_string_lossy(),
+                &outside_dir.to_string_lossy(),
+            ])
+            .status()
+            .expect("run mklink /J");
+        assert!(status.success(), "mklink /J should succeed on Windows");
+
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+        )
+        .expect("init catalog");
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+
+        assert!(
+            !added.folders.iter().any(|f| f.name == "EscapedJunction"),
+            "NTFS junction must not be indexed"
+        );
+
+        let canonical_root = fs::canonicalize(&lib_root).expect("canon root");
+        let escaped_file = canonical_root.join("EscapedJunction").join("secret.png");
+        assert_eq!(
+            verify_regular_file_under_root(&escaped_file, &canonical_root),
+            Err(AccessError::Forbidden)
+        );
     }
 }

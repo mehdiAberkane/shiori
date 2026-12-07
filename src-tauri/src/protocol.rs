@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
@@ -13,6 +12,23 @@ use crate::view_cache::select_view_width_tier;
 pub const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable";
 pub const CACHE_CONTROL_REVALIDATE: &str = "private, max-age=3600, must-revalidate";
 pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
+pub const X_CONTENT_TYPE_OPTIONS_NOSNIFF: &str = "nosniff";
+
+/// Restricts `Access-Control-Allow-Origin` strictly to trusted Shiori application origins.
+/// Returns `None` for any external/untrusted origin so the header is omitted.
+#[must_use]
+pub fn resolve_allowed_cors_origin(origin: Option<&str>) -> Option<&'static str> {
+    match origin {
+        None | Some("http://tauri.localhost") => Some("http://tauri.localhost"),
+        Some("https://tauri.localhost") => Some("https://tauri.localhost"),
+        Some("tauri://localhost") => Some("tauri://localhost"),
+        #[cfg(debug_assertions)]
+        Some("http://localhost:1420") => Some("http://localhost:1420"),
+        #[cfg(debug_assertions)]
+        Some("http://127.0.0.1:1420") => Some("http://127.0.0.1:1420"),
+        _ => None,
+    }
+}
 
 pub struct ProtocolRequest<'a> {
     pub path_and_query: &'a str,
@@ -122,13 +138,12 @@ pub fn handle_protocol_request_with_headers(
             }
 
             let content_type = mime_for_extension(record.extension);
-            serve_image_file(
-                &record.absolute_path,
-                content_type,
-                cache_control,
-                etag,
-                req.range,
-            )
+            let file = match catalog.open_verified_image_file(&record) {
+                Ok(f) => f,
+                Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+                Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
+            };
+            serve_open_image_file(file, content_type, cache_control, etag, req.range)
         }
         "view" => {
             let record = match catalog.resolve_verified_image(image_id) {
@@ -158,8 +173,9 @@ pub fn handle_protocol_request_with_headers(
                 {
                     return not_modified(cache_control, etag);
                 }
-                return serve_image_file(
-                    &record.absolute_path,
+                return serve_verified_record(
+                    catalog,
+                    &record,
                     mime_for_extension(record.extension),
                     cache_control,
                     etag,
@@ -198,8 +214,9 @@ pub fn handle_protocol_request_with_headers(
             if let Ok((orig_w, _)) = image::image_dimensions(&record.absolute_path)
                 && orig_w <= tier_width
             {
-                return serve_image_file(
-                    &record.absolute_path,
+                return serve_verified_record(
+                    catalog,
+                    &record,
                     mime_for_extension(record.extension),
                     cache_control,
                     etag,
@@ -237,8 +254,9 @@ pub fn handle_protocol_request_with_headers(
                         body: bytes,
                     }
                 }
-                Err(ref e) if e == "ORIGINAL_SMALL_ENOUGH" => serve_image_file(
-                    &record.absolute_path,
+                Err(ref e) if e == "ORIGINAL_SMALL_ENOUGH" => serve_verified_record(
+                    catalog,
+                    &record,
                     mime_for_extension(record.extension),
                     cache_control,
                     etag,
@@ -345,16 +363,29 @@ pub fn handle_protocol_request_with_headers(
     }
 }
 
-fn serve_image_file(
-    path: &Path,
+fn serve_verified_record(
+    catalog: &CatalogService,
+    record: &crate::catalog::VerifiedImageRecord,
     content_type: &'static str,
     cache_control: &'static str,
     etag: String,
     range_header: Option<&str>,
 ) -> ProtocolResponse {
-    let Ok(mut file) = File::open(path) else {
-        return plain_error(404, b"failed to read image file");
+    let file = match catalog.open_verified_image_file(record) {
+        Ok(f) => f,
+        Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+        Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
     };
+    serve_open_image_file(file, content_type, cache_control, etag, range_header)
+}
+
+fn serve_open_image_file(
+    mut file: File,
+    content_type: &'static str,
+    cache_control: &'static str,
+    etag: String,
+    range_header: Option<&str>,
+) -> ProtocolResponse {
     let Ok(meta) = file.metadata() else {
         return plain_error(404, b"failed to read image metadata");
     };
