@@ -11,7 +11,14 @@ import {
   GalleryVertical,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
+  Search,
+  SkipBack,
+  SkipForward,
   Square,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   DEFAULT_PREFETCH_MEMORY_BUDGET_BYTES,
@@ -28,9 +35,23 @@ import {
   orderSpreadForDisplay,
 } from "../lib/readingModes";
 import { type FitMode, resolveViewerKeyAction } from "../lib/viewerKeys";
+import {
+  DEFAULT_ZOOM_STATE,
+  GIF_SPEED_OPTIONS,
+  type GifPlaybackSpeed,
+  LOUPE_ZOOM,
+  SLIDESHOW_INTERVALS_MS,
+  type SlideshowIntervalMs,
+  type ZoomPanState,
+  computeNextSlideshowPage,
+  panByDelta,
+  stepGifFrame,
+  zoomAtPoint,
+} from "../lib/viewerZoom";
 import { getImageUrl, getViewImageUrl } from "../services/backend";
 import { setWindowFullscreen } from "../services/window";
 import type { ImageEntry } from "../types/catalog";
+import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
 import { WebtoonStrip } from "./WebtoonStrip";
 
 interface ImageViewerProps {
@@ -123,8 +144,18 @@ export function ImageViewer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [webtoonJump, setWebtoonJump] = useState<{ index: number; token: number } | null>(null);
+  const [zoomState, setZoomState] = useState<ZoomPanState>(DEFAULT_ZOOM_STATE);
+  const [isPanning, setIsPanning] = useState(false);
+  const [gifPlaying, setGifPlaying] = useState(true);
+  const [gifSpeed, setGifSpeed] = useState<GifPlaybackSpeed>(1);
+  const [gifFrameIndex, setGifFrameIndex] = useState(0);
+  const [gifFrameCount, setGifFrameCount] = useState(0);
+  const [slideshowActive, setSlideshowActive] = useState(false);
+  const [slideshowIntervalMs, setSlideshowIntervalMs] =
+    useState<SlideshowIntervalMs>(3000);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const panOriginRef = useRef<{ x: number; y: number } | null>(null);
   const jumpSeqRef = useRef(1);
   const decodeSeqRef = useRef(0);
   const ownedCacheRef = useRef<ImagePrefetchCache | null>(null);
@@ -419,7 +450,16 @@ export function ImageViewer({
   ]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (readingMode === "webtoon" || fitMode === "width" || fitMode === "actual") {
+    if (readingMode === "webtoon") {
+      return;
+    }
+    if (event.ctrlKey || zoomState.scale > 1) {
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+      applyZoom(zoomState.scale * factor, event.clientX, event.clientY);
+      return;
+    }
+    if (fitMode === "width" || fitMode === "actual") {
       return;
     }
     if (event.deltaY > 0) {
@@ -439,6 +479,74 @@ export function ImageViewer({
       onPageChange?.(reportedPageIndex, totalPages);
     }
   }, [onPageChange, reportedPageIndex, totalPages]);
+
+  // Reset zoom/pan and GIF frame index when changing page or fit mode
+  useEffect(() => {
+    setZoomState(DEFAULT_ZOOM_STATE);
+    setGifFrameIndex(0);
+    setGifPlaying(true);
+  }, [fitMode, pageIndex, readingMode]);
+
+  // Slideshow automatic page advancement
+  useEffect(() => {
+    if (!slideshowActive || totalPages <= 1) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setPageIndex((prev) => {
+        const next = computeNextSlideshowPage(prev, totalPages);
+        if (next === null) {
+          setSlideshowActive(false);
+          return prev;
+        }
+        return next;
+      });
+    }, slideshowIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [slideshowActive, slideshowIntervalMs, totalPages]);
+
+  const applyZoom = useCallback(
+    (nextScale: number, pointerX?: number, pointerY?: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const vw = rect?.width || 1280;
+      const vh = rect?.height || 800;
+      const px = pointerX !== undefined && rect ? pointerX - rect.left : vw / 2;
+      const py = pointerY !== undefined && rect ? pointerY - rect.top : vh / 2;
+      setZoomState((prev) => zoomAtPoint(prev, nextScale, px, py, vw, vh));
+    },
+    [],
+  );
+
+  const handleToggleLoupe = useCallback(() => {
+    setZoomState((prev) =>
+      prev.scale > 1
+        ? DEFAULT_ZOOM_STATE
+        : { scale: LOUPE_ZOOM, x: 0, y: 0 },
+    );
+  }, []);
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (zoomState.scale <= 1 || event.button !== 0) return;
+    event.preventDefault();
+    panOriginRef.current = { x: event.clientX, y: event.clientY };
+    setIsPanning(true);
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!isPanning || !panOriginRef.current) return;
+    const dx = event.clientX - panOriginRef.current.x;
+    const dy = event.clientY - panOriginRef.current.y;
+    panOriginRef.current = { x: event.clientX, y: event.clientY };
+    const rect = stageRef.current?.getBoundingClientRect();
+    const vw = rect?.width || 1280;
+    const vh = rect?.height || 800;
+    setZoomState((prev) => panByDelta(prev, dx, dy, vw, vh));
+  };
+
+  const handlePointerUp = () => {
+    panOriginRef.current = null;
+    setIsPanning(false);
+  };
 
   if (!currentImage) {
     return null;
@@ -616,6 +724,95 @@ export function ImageViewer({
             </div>
           )}
 
+          {readingMode !== "webtoon" && (
+            <div
+              role="group"
+              aria-label="Zoom"
+              className="flex items-center rounded-lg border border-zinc-700/80 bg-zinc-900/90 p-0.5"
+            >
+              <button
+                type="button"
+                aria-label="Dézoomer"
+                onClick={() => applyZoom(zoomState.scale / 1.25)}
+                className="rounded-md p-1 text-zinc-300 transition hover:text-white"
+              >
+                <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Réinitialiser le zoom"
+                onClick={() => setZoomState(DEFAULT_ZOOM_STATE)}
+                className="min-w-[44px] rounded-md px-1.5 py-1 text-xs font-medium text-zinc-200 tabular-nums transition hover:text-white"
+              >
+                {Math.round(zoomState.scale * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="Zoomer"
+                onClick={() => applyZoom(zoomState.scale * 1.25)}
+                className="rounded-md p-1 text-zinc-300 transition hover:text-white"
+              >
+                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Loupe rapide"
+                aria-pressed={zoomState.scale > 1}
+                onClick={handleToggleLoupe}
+                className={`rounded-md p-1 transition ${
+                  zoomState.scale > 1
+                    ? "bg-rose-600 text-white"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          <div
+            role="group"
+            aria-label="Diaporama"
+            className="flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900/90 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={slideshowActive}
+              aria-label={
+                slideshowActive ? "Arrêter le diaporama" : "Démarrer le diaporama"
+              }
+              onClick={() => setSlideshowActive((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                slideshowActive
+                  ? "bg-rose-600 text-white"
+                  : "text-zinc-300 hover:text-white"
+              }`}
+            >
+              {slideshowActive ? (
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden md:inline">Diaporama</span>
+            </button>
+            <select
+              aria-label="Intervalle du diaporama"
+              value={slideshowIntervalMs}
+              onChange={(e) =>
+                setSlideshowIntervalMs(
+                  Number(e.target.value) as SlideshowIntervalMs,
+                )
+              }
+              className="rounded bg-zinc-950 px-1.5 py-1 text-[11px] text-zinc-200 focus:outline-none"
+            >
+              {SLIDESHOW_INTERVALS_MS.map((ms) => (
+                <option key={ms} value={ms}>
+                  {ms / 1000}s
+                </option>
+              ))}
+            </select>
+          </div>
+
           <button
             type="button"
             aria-label={isFullscreen ? "Quitter le plein écran" : "Plein écran"}
@@ -654,45 +851,146 @@ export function ImageViewer({
         <div
           ref={stageRef}
           onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={handlePointerUp}
           onDoubleClick={() => void toggleFullscreen()}
-          className={`relative flex-1 ${getStageClassForFit(fitMode)}`}
+          className={`relative flex-1 ${getStageClassForFit(fitMode)} ${
+            zoomState.scale > 1
+              ? isPanning
+                ? "cursor-grabbing"
+                : "cursor-grab"
+              : ""
+          }`}
         >
-          {readingMode === "double" ? (
+          <div
+            data-testid="viewer-zoom-layer"
+            style={
+              zoomState.scale > 1
+                ? {
+                    transform: `translate3d(${zoomState.x}px, ${zoomState.y}px, 0) scale(${zoomState.scale})`,
+                    transformOrigin: "center center",
+                  }
+                : undefined
+            }
+            className="flex h-full w-full items-center justify-center"
+          >
+            {readingMode === "double" ? (
+              <div
+                data-testid="double-page-spread"
+                className="flex h-full w-full items-center justify-center gap-0.5"
+              >
+                {displayedIndices.map((idx) => {
+                  const img = images[idx];
+                  if (!img) return null;
+                  const isPair = displayedIndices.length === 2;
+                  return (
+                    <img
+                      key={img.id}
+                      src={resolveDisplayUrl(img)}
+                      alt={`${folderName} — ${img.name}`}
+                      decoding="async"
+                      draggable={false}
+                      className={
+                        isPair
+                          ? "max-h-full max-w-[50%] object-contain select-none"
+                          : getImageClassForFit(fitMode)
+                      }
+                    />
+                  );
+                })}
+              </div>
+            ) : renderedImage ? (
+              renderedImage.isAnimatedGif ? (
+                <AnimatedGifCanvas
+                  key={renderedImage.id}
+                  src={resolveDisplayUrl(renderedImage)}
+                  alt={`${folderName} — ${renderedImage.name}`}
+                  className={getImageClassForFit(fitMode)}
+                  playing={gifPlaying}
+                  speed={gifSpeed}
+                  frameIndex={gifFrameIndex}
+                  onFrameCountChange={setGifFrameCount}
+                  onFrameIndexChange={setGifFrameIndex}
+                />
+              ) : (
+                <img
+                  key={renderedImage.id}
+                  src={resolveDisplayUrl(renderedImage)}
+                  alt={`${folderName} — ${renderedImage.name}`}
+                  decoding="async"
+                  draggable={false}
+                  className={getImageClassForFit(fitMode)}
+                />
+              )
+            ) : null}
+          </div>
+
+          {hasAnimatedGifOnScreen && readingMode === "single" && (
             <div
-              data-testid="double-page-spread"
-              className="flex h-full w-full items-center justify-center gap-0.5"
+              role="group"
+              aria-label="Contrôles GIF"
+              className={`absolute bottom-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900/95 px-3 py-1.5 text-xs text-zinc-100 shadow-lg transition-opacity duration-200 ${barsOpacity}`}
             >
-              {displayedIndices.map((idx) => {
-                const img = images[idx];
-                if (!img) return null;
-                const isPair = displayedIndices.length === 2;
-                return (
-                  <img
-                    key={img.id}
-                    src={resolveDisplayUrl(img)}
-                    alt={`${folderName} — ${img.name}`}
-                    decoding="async"
-                    draggable={false}
-                    className={
-                      isPair
-                        ? "max-h-full max-w-[50%] object-contain select-none"
-                        : getImageClassForFit(fitMode)
-                    }
-                  />
-                );
-              })}
+              <button
+                type="button"
+                aria-label={gifPlaying ? "Mettre le GIF en pause" : "Lire le GIF"}
+                onClick={() => setGifPlaying((prev) => !prev)}
+                className="rounded-md p-1 text-zinc-200 hover:bg-zinc-800 hover:text-white"
+              >
+                {gifPlaying ? (
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="Image GIF précédente"
+                onClick={() => {
+                  setGifPlaying(false);
+                  setGifFrameIndex((prev) =>
+                    stepGifFrame(prev, Math.max(gifFrameCount, 2), -1),
+                  );
+                }}
+                className="rounded-md p-1 text-zinc-200 hover:bg-zinc-800 hover:text-white"
+              >
+                <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Image GIF suivante"
+                onClick={() => {
+                  setGifPlaying(false);
+                  setGifFrameIndex((prev) =>
+                    stepGifFrame(prev, Math.max(gifFrameCount, 2), 1),
+                  );
+                }}
+                className="rounded-md p-1 text-zinc-200 hover:bg-zinc-800 hover:text-white"
+              >
+                <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <select
+                aria-label="Vitesse du GIF"
+                value={gifSpeed}
+                onChange={(e) =>
+                  setGifSpeed(Number(e.target.value) as GifPlaybackSpeed)
+                }
+                className="rounded bg-zinc-950 px-1.5 py-0.5 text-[11px] text-zinc-200 focus:outline-none"
+              >
+                {GIF_SPEED_OPTIONS.map((spd) => (
+                  <option key={spd} value={spd}>
+                    {spd}×
+                  </option>
+                ))}
+              </select>
+              {gifFrameCount > 0 && (
+                <span className="text-[11px] text-zinc-400 tabular-nums">
+                  {gifFrameIndex + 1}/{gifFrameCount}
+                </span>
+              )}
             </div>
-          ) : (
-            renderedImage && (
-              <img
-                key={renderedImage.id}
-                src={resolveDisplayUrl(renderedImage)}
-                alt={`${folderName} — ${renderedImage.name}`}
-                decoding="async"
-                draggable={false}
-                className={getImageClassForFit(fitMode)}
-              />
-            )
           )}
 
           {canGoPrev && (
