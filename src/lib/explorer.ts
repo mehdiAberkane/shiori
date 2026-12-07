@@ -1,7 +1,18 @@
-import type { FolderEntry } from "../types/catalog";
+import type { FolderEntry, FolderMetadata, ReadingProgress } from "../types/catalog";
 
-export type FolderSortMode = "natural" | "pages" | "subfolders";
+export type FolderSortMode =
+  | "natural"
+  | "pages"
+  | "subfolders"
+  | "rating"
+  | "progress"
+  | "updated";
 export type SortDirection = "asc" | "desc";
+
+export interface FolderSortContext {
+  metadataByFolder?: Readonly<Record<string, FolderMetadata>>;
+  progressByFolder?: Readonly<Record<string, ReadingProgress>>;
+}
 
 export interface FolderIndex {
   rootFolder: FolderEntry | null;
@@ -119,11 +130,23 @@ export function getBreadcrumb(
   return trail;
 }
 
+function progressRatio(
+  folder: FolderEntry,
+  progressByFolder?: Readonly<Record<string, ReadingProgress>>,
+): number {
+  const prog = progressByFolder?.[folder.id];
+  if (!prog) return 0;
+  if (prog.completed) return 1;
+  const total = Math.max(1, prog.totalPages || folder.imageCount || 1);
+  return Math.min(1, (prog.lastPageIndex + 1) / total);
+}
+
 export function sortFolders(
   folders: readonly FolderEntry[],
   mode: FolderSortMode,
   direction: SortDirection,
   naturalRankById?: ReadonlyMap<string, number>,
+  sortContext?: FolderSortContext,
 ): FolderEntry[] {
   const factor = direction === "asc" ? 1 : -1;
   return [...folders].sort((a, b) => {
@@ -132,6 +155,18 @@ export function sortFolders(
       diff = a.totalImageCount - b.totalImageCount;
     } else if (mode === "subfolders") {
       diff = a.subfolderCount - b.subfolderCount;
+    } else if (mode === "rating") {
+      const ra = sortContext?.metadataByFolder?.[a.id]?.rating ?? 0;
+      const rb = sortContext?.metadataByFolder?.[b.id]?.rating ?? 0;
+      diff = ra - rb;
+    } else if (mode === "progress") {
+      diff =
+        progressRatio(a, sortContext?.progressByFolder) -
+        progressRatio(b, sortContext?.progressByFolder);
+    } else if (mode === "updated") {
+      const ua = sortContext?.metadataByFolder?.[a.id]?.updatedAtMs ?? 0;
+      const ub = sortContext?.metadataByFolder?.[b.id]?.updatedAtMs ?? 0;
+      diff = ua - ub;
     }
     if (diff !== 0) {
       return diff * factor;
@@ -153,6 +188,7 @@ export function getVisibleFolders(
   query: string,
   sortMode: FolderSortMode,
   sortDirection: SortDirection,
+  sortContext?: FolderSortContext,
 ): FolderEntry[] {
   const normalizedQuery = normalizeSearchText(query);
 
@@ -162,7 +198,13 @@ export function getVisibleFolders(
       const hay = index.searchableById.get(folder.id) ?? "";
       return tokens.every((token) => hay.includes(token));
     });
-    return sortFolders(matches, sortMode, sortDirection, index.naturalRankById);
+    return sortFolders(
+      matches,
+      sortMode,
+      sortDirection,
+      index.naturalRankById,
+      sortContext,
+    );
   }
 
   const targetParentId = currentFolderId ?? index.rootFolder?.id ?? null;
@@ -172,6 +214,7 @@ export function getVisibleFolders(
     sortMode,
     sortDirection,
     index.naturalRankById,
+    sortContext,
   );
 }
 

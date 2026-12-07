@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use catalog::{CatalogService, NativeFolderPicker};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
-use metadata_store::{MetadataStore, PageBookmark};
+use metadata_store::{FolderMetadata, MetadataStore, PageBookmark};
 use models::{
     AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
     ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
@@ -189,6 +189,60 @@ fn set_folder_favorite(
     metadata
         .set_favorite(&folder_id, favorite)
         .map(|meta| meta.favorite)
+}
+
+#[tauri::command]
+fn list_folder_metadata(
+    metadata: State<'_, Arc<MetadataStore>>,
+) -> HashMap<String, FolderMetadata> {
+    metadata.list_all_metadata()
+}
+
+#[tauri::command]
+fn set_folder_tags(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_id: String,
+    tags: Vec<String>,
+) -> Result<FolderMetadata, String> {
+    metadata.set_tags(&folder_id, tags)
+}
+
+#[tauri::command]
+fn set_folder_rating(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_id: String,
+    rating: Option<u8>,
+) -> Result<FolderMetadata, String> {
+    metadata.set_rating(&folder_id, rating)
+}
+
+#[tauri::command]
+fn list_tag_colors(metadata: State<'_, Arc<MetadataStore>>) -> HashMap<String, String> {
+    metadata
+        .get_preference("tagColors")
+        .and_then(|val| serde_json::from_value::<HashMap<String, String>>(val).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_tag_color(
+    metadata: State<'_, Arc<MetadataStore>>,
+    tag: String,
+    color: String,
+) -> Result<HashMap<String, String>, String> {
+    let clean_tag = tag.trim().to_string();
+    if clean_tag.is_empty() {
+        return Err("tag name cannot be empty".to_string());
+    }
+    let mut colors = metadata
+        .get_preference("tagColors")
+        .and_then(|val| serde_json::from_value::<HashMap<String, String>>(val).ok())
+        .unwrap_or_default();
+    colors.insert(clean_tag, color);
+    let json_val = serde_json::to_value(&colors)
+        .map_err(|e| format!("failed to serialize tag colors: {e}"))?;
+    metadata.set_preference("tagColors", json_val)?;
+    Ok(colors)
 }
 
 #[tauri::command]
@@ -664,6 +718,11 @@ pub fn run() {
             set_folder_read_status,
             list_favorite_folders,
             set_folder_favorite,
+            list_folder_metadata,
+            set_folder_tags,
+            set_folder_rating,
+            list_tag_colors,
+            set_tag_color,
             list_bookmarks,
             upsert_bookmark,
             remove_bookmark,

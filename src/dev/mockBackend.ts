@@ -303,6 +303,12 @@ export function resetMockBackend(empty = false): void {
   mockAppSettings = { ...DEFAULT_APP_SETTINGS };
   mockQuickCopyDest = null;
   mockBookmarks = [];
+  for (const key of Object.keys(mockMetadataByFolder)) {
+    delete mockMetadataByFolder[key];
+  }
+  for (const key of Object.keys(mockTagColors)) {
+    delete mockTagColors[key];
+  }
   mockThumbCacheStats = {
     totalBytes: 24 * 1024 * 1024,
     fileCount: 142,
@@ -588,6 +594,7 @@ export function mockSetFolderReadStatus(
 
 const mockMetadataByFolder: Record<string, FolderMetadata> = {};
 const mockPreferences: Record<string, unknown> = {};
+const mockTagColors: Record<string, string> = {};
 
 function ensureMockMetadata(folderId: string): FolderMetadata {
   const existing = mockMetadataByFolder[folderId];
@@ -648,6 +655,21 @@ export function mockSetFolderRating(
   meta.rating = rating;
   meta.updatedAtMs = Date.now();
   return { ...meta, tags: [...meta.tags] };
+}
+
+export function mockListTagColors(): Record<string, string> {
+  return { ...mockTagColors };
+}
+
+export function mockSetTagColor(
+  tag: string,
+  color: string,
+): Record<string, string> {
+  const clean = tag.trim();
+  if (clean) {
+    mockTagColors[clean] = color;
+  }
+  return { ...mockTagColors };
 }
 
 export function mockListPreferences(): Record<string, unknown> {
