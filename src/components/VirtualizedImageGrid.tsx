@@ -1,5 +1,5 @@
 import { memo, useCallback } from "react";
-import { Film, Zap } from "lucide-react";
+import { Bookmark, Film, Zap } from "lucide-react";
 import { getThumbnailUrl } from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
@@ -7,6 +7,7 @@ import { VirtualizedGrid } from "./VirtualizedGrid";
 interface VirtualizedImageGridProps {
   images: readonly ImageEntry[];
   gridDensity?: GridDensity;
+  bookmarkedPageIndices?: ReadonlySet<number>;
   onOpenPage: (index: number) => void;
   onQuickCopyImage?: (image: ImageEntry) => void;
 }
@@ -24,6 +25,7 @@ interface ImageCardProps {
   img: ImageEntry;
   index: number;
   cardHeight: number;
+  bookmarked: boolean;
   onOpenPage: (index: number) => void;
   onQuickCopyImage?: (image: ImageEntry) => void;
 }
@@ -32,6 +34,7 @@ const ImageCard = memo(function ImageCard({
   img,
   index,
   cardHeight,
+  bookmarked,
   onOpenPage,
   onQuickCopyImage,
 }: ImageCardProps) {
@@ -67,6 +70,15 @@ const ImageCard = memo(function ImageCard({
           )}
         </div>
       </button>
+      {bookmarked && (
+        <span
+          data-testid="page-bookmark-badge"
+          title="Page marquée"
+          className="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center rounded-md bg-zinc-950/85 p-1 text-amber-400 shadow"
+        >
+          <Bookmark className="h-3.5 w-3.5 fill-amber-400" aria-hidden="true" />
+        </span>
+      )}
       {onQuickCopyImage && (
         <button
           type="button"
@@ -88,6 +100,7 @@ const ImageCard = memo(function ImageCard({
 export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   images,
   gridDensity = "normal",
+  bookmarkedPageIndices,
   onOpenPage,
   onQuickCopyImage,
 }: VirtualizedImageGridProps) {
@@ -99,11 +112,12 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         img={img}
         index={idx}
         cardHeight={cardHeight}
+        bookmarked={bookmarkedPageIndices?.has(idx) ?? false}
         onOpenPage={onOpenPage}
         onQuickCopyImage={onQuickCopyImage}
       />
     ),
-    [onOpenPage, onQuickCopyImage],
+    [bookmarkedPageIndices, onOpenPage, onQuickCopyImage],
   );
 
   return (

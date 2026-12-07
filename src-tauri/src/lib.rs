@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use catalog::{CatalogService, NativeFolderPicker};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
-use metadata_store::MetadataStore;
+use metadata_store::{MetadataStore, PageBookmark};
 use models::{
     AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
     ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
@@ -189,6 +189,28 @@ fn set_folder_favorite(
     metadata
         .set_favorite(&folder_id, favorite)
         .map(|meta| meta.favorite)
+}
+
+#[tauri::command]
+fn list_bookmarks(metadata: State<'_, Arc<MetadataStore>>) -> Vec<PageBookmark> {
+    metadata.list_bookmarks()
+}
+
+#[tauri::command]
+fn upsert_bookmark(
+    metadata: State<'_, Arc<MetadataStore>>,
+    bookmark: PageBookmark,
+) -> Result<PageBookmark, String> {
+    metadata.upsert_bookmark(bookmark)
+}
+
+#[tauri::command]
+fn remove_bookmark(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_id: String,
+    page_index: usize,
+) -> Result<bool, String> {
+    metadata.remove_bookmark(&folder_id, page_index)
 }
 
 #[tauri::command]
@@ -642,6 +664,9 @@ pub fn run() {
             set_folder_read_status,
             list_favorite_folders,
             set_folder_favorite,
+            list_bookmarks,
+            upsert_bookmark,
+            remove_bookmark,
             rename_folder,
             trash_folder,
             copy_or_move_folder,

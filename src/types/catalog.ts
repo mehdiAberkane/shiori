@@ -71,6 +71,16 @@ export interface ReadingProgress {
 
 export type ReadingStatus = "unread" | "in_progress" | "read";
 
+export interface PageBookmark {
+  folderId: string;
+  pageIndex: number;
+  imageId: string;
+  folderName: string;
+  libraryId: string;
+  note?: string;
+  createdAtMs: number;
+}
+
 export interface FolderMetadata {
   folderId: string;
   fingerprint?: string;
@@ -78,6 +88,7 @@ export interface FolderMetadata {
   favorite: boolean;
   tags: string[];
   rating?: number;
+  bookmarks?: PageBookmark[];
   updatedAtMs: number;
 }
 

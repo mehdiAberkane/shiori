@@ -17,6 +17,7 @@ import {
   Star,
   X,
 } from "lucide-react";
+import { BookmarksModal } from "./components/BookmarksModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
 import {
@@ -78,6 +79,7 @@ import {
   getQuickCopyDestination,
   getThumbnailCacheStats,
   installLatestUpdate,
+  listBookmarks,
   listFavoriteFolders,
   listFolderImages,
   listLibraries,
@@ -86,6 +88,7 @@ import {
   pickQuickCopyDestination,
   quickCopyFolder,
   quickCopyImage,
+  removeBookmark,
   removeLibrary,
   renameFolder,
   rescanLibrary,
@@ -97,12 +100,14 @@ import {
   trashFolder,
   updateAppSettings,
   updateReadingProgress,
+  upsertBookmark,
 } from "./services/backend";
 import {
   DEFAULT_APP_SETTINGS,
   type DefaultReadingMode,
   type FolderClipboard,
   type FolderViewMode,
+  type PageBookmark,
 } from "./types/catalog";
 
 export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
@@ -150,6 +155,8 @@ export function App() {
   const [quickCopyDestination, setQuickCopyDestination] = useState<string | null>(
     null,
   );
+  const [bookmarks, setBookmarks] = useState<PageBookmark[]>([]);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -557,6 +564,7 @@ export function App() {
       getAppSettings(),
       listFavoriteFolders(),
       getQuickCopyDestination(),
+      listBookmarks(),
     ])
       .then(
         async ([
@@ -566,6 +574,7 @@ export function App() {
           savedSettings,
           savedFavorites,
           savedQuickCopyDest,
+          savedBookmarks,
         ]) => {
           if (!active) return;
           setInfo(appData);
@@ -574,6 +583,7 @@ export function App() {
           setAppSettings(savedSettings);
           setFavoriteIds(new Set(savedFavorites));
           setQuickCopyDestination(savedQuickCopyDest);
+          setBookmarks(savedBookmarks);
           setSettingsLoaded(true);
           if (libs.length > 0) {
             setSelectedLibraryId(libs[0].id);
@@ -1103,6 +1113,119 @@ export function App() {
     [navigateToGlobalFolder],
   );
 
+  const currentFolderBookmarks = useMemo(
+    () =>
+      currentFolder
+        ? bookmarks.filter((b) => b.folderId === currentFolder.id)
+        : [],
+    [bookmarks, currentFolder],
+  );
+
+  const currentBookmarkedPageIndices = useMemo(
+    () => new Set(currentFolderBookmarks.map((b) => b.pageIndex)),
+    [currentFolderBookmarks],
+  );
+
+  const handleToggleBookmark = useCallback(
+    async (pageIndex: number, image: ImageEntry) => {
+      if (!currentFolder) return;
+      const existing = bookmarks.find(
+        (b) => b.folderId === currentFolder.id && b.pageIndex === pageIndex,
+      );
+      try {
+        if (existing) {
+          await removeBookmark(currentFolder.id, pageIndex);
+          setBookmarks((prev) =>
+            prev.filter(
+              (b) =>
+                !(b.folderId === currentFolder.id && b.pageIndex === pageIndex),
+            ),
+          );
+          setStatusBanner(`Marque-page retiré (page ${pageIndex + 1}).`);
+        } else {
+          const created = await upsertBookmark({
+            folderId: currentFolder.id,
+            pageIndex,
+            imageId: image.id,
+            folderName: currentFolder.name,
+            libraryId: currentFolder.libraryId,
+            createdAtMs: Date.now(),
+          });
+          setBookmarks((prev) => [
+            created,
+            ...prev.filter(
+              (b) =>
+                !(b.folderId === created.folderId && b.pageIndex === created.pageIndex),
+            ),
+          ]);
+          setStatusBanner(`Page ${pageIndex + 1} ajoutée aux marque-pages.`);
+        }
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [bookmarks, currentFolder],
+  );
+
+  const handleUpdateBookmarkNote = useCallback(
+    async (pageIndex: number, image: ImageEntry, note: string) => {
+      if (!currentFolder) return;
+      const existing = bookmarks.find(
+        (b) => b.folderId === currentFolder.id && b.pageIndex === pageIndex,
+      );
+      try {
+        const saved = await upsertBookmark({
+          folderId: currentFolder.id,
+          pageIndex,
+          imageId: image.id,
+          folderName: currentFolder.name,
+          libraryId: currentFolder.libraryId,
+          note: note.trim() || undefined,
+          createdAtMs: existing?.createdAtMs ?? Date.now(),
+        });
+        setBookmarks((prev) =>
+          prev.map((b) =>
+            b.folderId === saved.folderId && b.pageIndex === saved.pageIndex
+              ? saved
+              : b,
+          ),
+        );
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [bookmarks, currentFolder],
+  );
+
+  const handleRemoveBookmark = useCallback(
+    async (folderId: string, pageIndex: number) => {
+      try {
+        await removeBookmark(folderId, pageIndex);
+        setBookmarks((prev) =>
+          prev.filter(
+            (b) => !(b.folderId === folderId && b.pageIndex === pageIndex),
+          ),
+        );
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [],
+  );
+
+  const handleOpenBookmark = useCallback(
+    (bookmark: PageBookmark) => {
+      setBookmarksOpen(false);
+      setFavoritesOnly(false);
+      void navigateToGlobalFolder(
+        bookmark.libraryId,
+        bookmark.folderId,
+        bookmark.pageIndex,
+      );
+    },
+    [navigateToGlobalFolder],
+  );
+
   const mostRecentProgress = useMemo(() => {
     let best: ReadingProgress | null = null;
     for (const entry of Object.values(progressByFolder)) {
@@ -1428,6 +1551,8 @@ export function App() {
         onToggleExpand={handleToggleExpand}
         onSelectFolder={handleOpenFolder}
         checkingUpdate={checkingUpdate}
+        bookmarkCount={bookmarks.length}
+        onOpenBookmarks={() => setBookmarksOpen(true)}
         onCheckUpdate={onCheckUpdateClick}
         onOpenSettings={handleOpenSettings}
       />
@@ -1695,6 +1820,7 @@ export function App() {
                     <VirtualizedImageGrid
                       images={images}
                       gridDensity={appSettings.gridDensity}
+                      bookmarkedPageIndices={currentBookmarkedPageIndices}
                       onOpenPage={setViewerPageIndex}
                       onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
                     />
@@ -1776,6 +1902,17 @@ export function App() {
         onClearQuickCopyDestination={handleClearQuickCopyDestination}
       />
 
+      {bookmarksOpen && (
+        <BookmarksModal
+          bookmarks={bookmarks}
+          onClose={() => setBookmarksOpen(false)}
+          onOpenBookmark={handleOpenBookmark}
+          onRemoveBookmark={(folderId, pageIndex) =>
+            void handleRemoveBookmark(folderId, pageIndex)
+          }
+        />
+      )}
+
       {viewerPageIndex !== null && currentFolder && images.length > 0 && (
         <ImageViewer
           key={currentFolder.id}
@@ -1790,6 +1927,11 @@ export function App() {
           prefetchEnabled={appSettings.prefetchEnabled}
           prefetchBudgetMb={appSettings.prefetchBudgetMb}
           onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
+          bookmarks={currentFolderBookmarks}
+          onToggleBookmark={(idx, img) => void handleToggleBookmark(idx, img)}
+          onUpdateBookmarkNote={(idx, img, note) =>
+            void handleUpdateBookmarkNote(idx, img, note)
+          }
           onClose={handleCloseViewer}
           onPageChange={(pageIndex, totalPages) =>
             handleViewerPageChange(currentFolder.id, pageIndex, totalPages)

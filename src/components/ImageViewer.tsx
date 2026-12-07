@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Bookmark,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -51,7 +52,7 @@ import {
 } from "../lib/viewerZoom";
 import { getImageUrl, getViewImageUrl } from "../services/backend";
 import { setWindowFullscreen } from "../services/window";
-import type { ImageEntry } from "../types/catalog";
+import type { ImageEntry, PageBookmark } from "../types/catalog";
 import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
 import { WebtoonStrip } from "./WebtoonStrip";
 
@@ -74,6 +75,13 @@ interface ImageViewerProps {
   prefetchEnabled?: boolean;
   prefetchBudgetMb?: number;
   onQuickCopyImage?: (image: ImageEntry) => void;
+  bookmarks?: readonly PageBookmark[];
+  onToggleBookmark?: (pageIndex: number, image: ImageEntry) => void;
+  onUpdateBookmarkNote?: (
+    pageIndex: number,
+    image: ImageEntry,
+    note: string,
+  ) => void;
 }
 
 const FIT_OPTIONS: ReadonlyArray<{ mode: FitMode; label: string; keyHint: string }> = [
@@ -134,6 +142,9 @@ export function ImageViewer({
   prefetchEnabled = true,
   prefetchBudgetMb,
   onQuickCopyImage,
+  bookmarks = [],
+  onToggleBookmark,
+  onUpdateBookmarkNote,
 }: ImageViewerProps) {
   const safeInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
   const [pageIndex, setPageIndex] = useState(safeInitial);
@@ -156,6 +167,35 @@ export function ImageViewer({
   const [slideshowActive, setSlideshowActive] = useState(false);
   const [slideshowIntervalMs, setSlideshowIntervalMs] =
     useState<SlideshowIntervalMs>(3000);
+  const [noteDraft, setNoteDraft] = useState("");
+
+  const currentBookmark = useMemo(
+    () => bookmarks.find((b) => b.pageIndex === pageIndex) ?? null,
+    [bookmarks, pageIndex],
+  );
+  const sortedBookmarkIndices = useMemo(
+    () =>
+      Array.from(new Set(bookmarks.map((b) => b.pageIndex)))
+        .filter((idx) => idx >= 0 && idx < images.length)
+        .sort((a, b) => a - b),
+    [bookmarks, images.length],
+  );
+  const prevBookmarkIndex = useMemo(() => {
+    for (let i = sortedBookmarkIndices.length - 1; i >= 0; i--) {
+      if (sortedBookmarkIndices[i] < pageIndex) return sortedBookmarkIndices[i];
+    }
+    return null;
+  }, [pageIndex, sortedBookmarkIndices]);
+  const nextBookmarkIndex = useMemo(() => {
+    for (const idx of sortedBookmarkIndices) {
+      if (idx > pageIndex) return idx;
+    }
+    return null;
+  }, [pageIndex, sortedBookmarkIndices]);
+
+  useEffect(() => {
+    setNoteDraft(currentBookmark?.note ?? "");
+  }, [currentBookmark?.note, pageIndex]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const panOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -417,6 +457,11 @@ export function ImageViewer({
         case "toggle-fullscreen":
           void toggleFullscreen();
           break;
+        case "toggle-bookmark":
+          if (currentImage && onToggleBookmark) {
+            onToggleBookmark(pageIndex, currentImage);
+          }
+          break;
         case "fit-contain":
           setFitMode("contain");
           break;
@@ -442,9 +487,12 @@ export function ImageViewer({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    currentImage,
     goToPage,
     isFullscreen,
     onClose,
+    onToggleBookmark,
+    pageIndex,
     readingDirection,
     readingMode,
     stepPage,
@@ -816,6 +864,59 @@ export function ImageViewer({
             </select>
           </div>
 
+          {onToggleBookmark && currentImage && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={Boolean(currentBookmark)}
+                aria-label={
+                  currentBookmark
+                    ? "Retirer le marque-page de cette page"
+                    : "Ajouter un marque-page sur cette page"
+                }
+                title="Marque-page (B)"
+                onClick={() => onToggleBookmark(pageIndex, currentImage)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  currentBookmark
+                    ? "border-amber-500/70 bg-amber-500/20 text-amber-200"
+                    : "border-zinc-700/80 bg-zinc-900/90 text-zinc-100 hover:border-amber-500/60 hover:text-white"
+                }`}
+              >
+                <Bookmark
+                  className={`h-3.5 w-3.5 ${
+                    currentBookmark
+                      ? "fill-amber-400 text-amber-400"
+                      : "text-amber-400"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="hidden lg:inline">
+                  {currentBookmark ? "Marquée" : "Marquer"}
+                </span>
+              </button>
+              {currentBookmark && onUpdateBookmarkNote && (
+                <input
+                  type="text"
+                  aria-label="Note du marque-page"
+                  value={noteDraft}
+                  placeholder="Ajouter une note…"
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  onBlur={() => {
+                    if (noteDraft.trim() !== (currentBookmark.note ?? "")) {
+                      onUpdateBookmarkNote(pageIndex, currentImage, noteDraft);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  className="w-36 rounded-lg border border-amber-500/50 bg-zinc-900/95 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                />
+              )}
+            </div>
+          )}
+
           {onQuickCopyImage && currentImage && (
             <button
               type="button"
@@ -1079,15 +1180,74 @@ export function ImageViewer({
           </button>
         </div>
 
-        <input
-          type="range"
-          min={1}
-          max={totalPages}
-          value={pageIndex + 1}
-          aria-label="Aller à la page"
-          onChange={(e) => goToPage(Number(e.target.value) - 1)}
-          className="h-1.5 flex-1 cursor-pointer accent-rose-500"
-        />
+        <div className="relative flex flex-1 items-center">
+          <input
+            type="range"
+            min={1}
+            max={totalPages}
+            value={pageIndex + 1}
+            aria-label="Aller à la page"
+            onChange={(e) => goToPage(Number(e.target.value) - 1)}
+            className="h-1.5 w-full cursor-pointer accent-rose-500"
+          />
+          {sortedBookmarkIndices.length > 0 && totalPages > 1 && (
+            <div className="pointer-events-none absolute inset-x-0 -top-2.5 h-3">
+              {sortedBookmarkIndices.map((idx) => {
+                const pct = (idx / Math.max(1, totalPages - 1)) * 100;
+                const bm = bookmarks.find((b) => b.pageIndex === idx);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    data-testid="slider-bookmark-marker"
+                    aria-label={`Aller au marque-page page ${idx + 1}`}
+                    title={
+                      bm?.note
+                        ? `Page ${idx + 1} — ${bm.note}`
+                        : `Marque-page : page ${idx + 1}`
+                    }
+                    onClick={() => goToPage(idx)}
+                    style={{ left: `${pct}%` }}
+                    className="pointer-events-auto absolute top-0 h-2.5 w-2.5 -translate-x-1/2 rounded-full border border-zinc-950 bg-amber-400 shadow transition-transform hover:scale-125"
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {sortedBookmarkIndices.length > 0 && (
+          <div className="flex items-center gap-0.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-1 py-0.5">
+            <button
+              type="button"
+              disabled={prevBookmarkIndex === null}
+              aria-label="Marque-page précédent"
+              title="Aller au marque-page précédent"
+              onClick={() => {
+                if (prevBookmarkIndex !== null) goToPage(prevBookmarkIndex);
+              }}
+              className="rounded p-1 text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-35"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <Bookmark
+              className="h-3 w-3 fill-amber-400 text-amber-400"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              disabled={nextBookmarkIndex === null}
+              aria-label="Marque-page suivant"
+              title="Aller au marque-page suivant"
+              onClick={() => {
+                if (nextBookmarkIndex !== null) goToPage(nextBookmarkIndex);
+              }}
+              className="rounded p-1 text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-35"
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         <span className="min-w-[88px] text-center text-xs font-medium text-zinc-200 tabular-nums">
           {pageCounterText}

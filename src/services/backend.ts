@@ -12,6 +12,7 @@ import {
   mockGetQuickCopyDestination,
   mockGetThumbnailCacheStats,
   mockInstallLatestUpdate,
+  mockListBookmarks,
   mockListFavoriteFolders,
   mockListFolderImages,
   mockListLibraries,
@@ -20,6 +21,7 @@ import {
   mockPickQuickCopyDestination,
   mockQuickCopyFolder,
   mockQuickCopyImage,
+  mockRemoveBookmark,
   mockRemoveLibrary,
   mockRenameFolder,
   mockRescanLibrary,
@@ -31,6 +33,7 @@ import {
   mockTrashFolder,
   mockUpdateAppSettings,
   mockUpdateReadingProgress,
+  mockUpsertBookmark,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type {
@@ -44,6 +47,7 @@ import type {
   ImageSearchHit,
   LibraryScanSummary,
   LibrarySummary,
+  PageBookmark,
   ReadingProgress,
   ReadingStatus,
   ScanDoneEvent,
@@ -63,6 +67,7 @@ export type {
   ImageSearchHit,
   LibraryScanSummary,
   LibrarySummary,
+  PageBookmark,
   ReadingProgress,
   ReadingStatus,
   ScanDoneEvent,
@@ -341,6 +346,32 @@ export async function listFavoriteFolders(): Promise<string[]> {
     return mockListFavoriteFolders();
   }
   return invoke<string[]>("list_favorite_folders");
+}
+
+export async function listBookmarks(): Promise<PageBookmark[]> {
+  if (!isTauri()) {
+    return mockListBookmarks();
+  }
+  return invoke<PageBookmark[]>("list_bookmarks");
+}
+
+export async function upsertBookmark(
+  bookmark: PageBookmark,
+): Promise<PageBookmark> {
+  if (!isTauri()) {
+    return mockUpsertBookmark(bookmark);
+  }
+  return invoke<PageBookmark>("upsert_bookmark", { bookmark });
+}
+
+export async function removeBookmark(
+  folderId: string,
+  pageIndex: number,
+): Promise<boolean> {
+  if (!isTauri()) {
+    return mockRemoveBookmark(folderId, pageIndex);
+  }
+  return invoke<boolean>("remove_bookmark", { folderId, pageIndex });
 }
 
 export async function setFolderFavorite(

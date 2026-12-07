@@ -11,6 +11,7 @@ import {
   type ImageSearchHit,
   type LibraryScanSummary,
   type LibrarySummary,
+  type PageBookmark,
   type ReadingProgress,
   type ScanDoneEvent,
   type ScanProgressEvent,
@@ -289,6 +290,7 @@ let dynamicCounter = 1;
 let mockProgressByFolder: Record<string, ReadingProgress> = {};
 let mockAppSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
 let mockQuickCopyDest: string | null = null;
+let mockBookmarks: PageBookmark[] = [];
 let mockThumbCacheStats: ThumbnailCacheStats = {
   totalBytes: 24 * 1024 * 1024,
   fileCount: 142,
@@ -300,6 +302,7 @@ export function resetMockBackend(empty = false): void {
   mockProgressByFolder = {};
   mockAppSettings = { ...DEFAULT_APP_SETTINGS };
   mockQuickCopyDest = null;
+  mockBookmarks = [];
   mockThumbCacheStats = {
     totalBytes: 24 * 1024 * 1024,
     fileCount: 142,
@@ -947,4 +950,46 @@ export function mockQuickCopyImage(imageId: string): FolderOpResult {
     }
   }
   throw new Error("unknown image identifier");
+}
+
+export function mockListBookmarks(): PageBookmark[] {
+  return [...mockBookmarks].sort(
+    (a, b) =>
+      b.createdAtMs - a.createdAtMs ||
+      a.folderName.localeCompare(b.folderName) ||
+      a.pageIndex - b.pageIndex,
+  );
+}
+
+export function mockUpsertBookmark(bookmark: PageBookmark): PageBookmark {
+  const cleanedNote = bookmark.note?.trim();
+  const normalized: PageBookmark = {
+    ...bookmark,
+    note: cleanedNote ? cleanedNote : undefined,
+    createdAtMs: bookmark.createdAtMs || Date.now(),
+  };
+  const existingIdx = mockBookmarks.findIndex(
+    (b) =>
+      b.folderId === normalized.folderId &&
+      b.pageIndex === normalized.pageIndex,
+  );
+  if (existingIdx >= 0) {
+    normalized.createdAtMs =
+      bookmark.createdAtMs || mockBookmarks[existingIdx].createdAtMs;
+    mockBookmarks[existingIdx] = normalized;
+  } else {
+    mockBookmarks.push(normalized);
+  }
+  return { ...normalized };
+}
+
+export function mockRemoveBookmark(
+  folderId: string,
+  pageIndex: number,
+): boolean {
+  const before = mockBookmarks.length;
+  mockBookmarks = mockBookmarks.filter(
+    (b) => !(b.folderId === folderId && b.pageIndex === pageIndex),
+  );
+  return mockBookmarks.length !== before;
 }

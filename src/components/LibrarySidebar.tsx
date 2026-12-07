@@ -1,5 +1,13 @@
 import { memo } from "react";
-import { Download, FolderPlus, HardDrive, RefreshCw, Settings, Trash2 } from "lucide-react";
+import {
+  Bookmark,
+  Download,
+  FolderPlus,
+  HardDrive,
+  RefreshCw,
+  Settings,
+  Trash2,
+} from "lucide-react";
 import type { FolderIndex } from "../lib/explorer";
 import type { AppInfo, FolderEntry, LibrarySummary } from "../types/catalog";
 import { FolderTree } from "./FolderTree";
@@ -21,6 +29,8 @@ interface LibrarySidebarProps {
   checkingUpdate?: boolean;
   onCheckUpdate?: () => void;
   onOpenSettings?: () => void;
+  bookmarkCount?: number;
+  onOpenBookmarks?: () => void;
 }
 
 export const LibrarySidebar = memo(function LibrarySidebar({
@@ -40,6 +50,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   checkingUpdate = false,
   onCheckUpdate,
   onOpenSettings,
+  bookmarkCount = 0,
+  onOpenBookmarks,
 }: LibrarySidebarProps) {
   return (
     <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50">
@@ -167,8 +179,30 @@ export const LibrarySidebar = memo(function LibrarySidebar({
         )}
       </div>
 
-      {(onCheckUpdate || onOpenSettings) && (
+      {(onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
         <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5">
+          {onOpenBookmarks && (
+            <button
+              type="button"
+              onClick={onOpenBookmarks}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-amber-500/50 hover:text-white"
+            >
+              <Bookmark
+                className={`h-3.5 w-3.5 ${
+                  bookmarkCount > 0
+                    ? "fill-amber-400 text-amber-400"
+                    : "text-amber-400"
+                }`}
+                aria-hidden="true"
+              />
+              <span>Mes marque-pages</span>
+              {bookmarkCount > 0 && (
+                <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 tabular-nums">
+                  {bookmarkCount}
+                </span>
+              )}
+            </button>
+          )}
           {onOpenSettings && (
             <button
               type="button"
