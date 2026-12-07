@@ -12,12 +12,12 @@ use image::{
 };
 use sha2::{Digest, Sha256};
 
-pub const MAX_THUMB_DIMENSION: u32 = 360;
+pub const MAX_THUMB_DIMENSION: u32 = 512;
 pub const COMPACT_THUMB_DIMENSION: u32 = 96;
 pub const MAX_SOURCE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_THUMB_CACHE_BYTES: u64 = 512 * 1024 * 1024;
-pub const CACHE_VERSION_PREFIX: &str = "v2_";
-const JPEG_THUMB_QUALITY: u8 = 78;
+pub const CACHE_VERSION_PREFIX: &str = "v3_";
+const JPEG_THUMB_QUALITY: u8 = 82;
 const VIEW_JPEG_QUALITY: u8 = 88;
 const MAX_DECODE_DIMENSION: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
@@ -44,7 +44,7 @@ impl ThumbnailSize {
     #[must_use]
     pub const fn cache_tag(self) -> &'static str {
         match self {
-            Self::Grid => "360",
+            Self::Grid => "512",
             Self::Compact => "96",
         }
     }
@@ -392,10 +392,12 @@ fn generate_thumbnail_bytes(
                 decode_raster_image(&path_buf)?
             };
 
-            let resized = if decoded.width() > max_dim || decoded.height() > max_dim {
-                decoded.thumbnail(max_dim, max_dim)
+            let prepared = crop_tall_webtoon_if_needed(decoded);
+
+            let resized = if prepared.width() > max_dim || prepared.height() > max_dim {
+                prepared.thumbnail(max_dim, max_dim)
             } else {
-                decoded
+                prepared
             };
 
             if has_real_transparency(&resized) {
@@ -424,6 +426,23 @@ fn generate_thumbnail_bytes(
     match result {
         Ok(inner) => inner,
         Err(_) => Err("decoder panicked while processing image".to_string()),
+    }
+}
+
+/// For very tall vertical strips (e.g. Webtoon panels with height/width > 2.0), crops the
+/// top 2:3 portrait region before thumbnail resizing so the card preview remains sharp
+/// instead of shrinking down to a blurry ~48px-wide strip.
+fn crop_tall_webtoon_if_needed(decoded: DynamicImage) -> DynamicImage {
+    let w = decoded.width();
+    let h = decoded.height();
+    if w > 0 && h > w.saturating_mul(2) {
+        let target_h = u32::try_from((u64::from(w) * 3) / 2)
+            .unwrap_or(h)
+            .min(h)
+            .max(1);
+        decoded.crop_imm(0, 0, w, target_h)
+    } else {
+        decoded
     }
 }
 
@@ -721,7 +740,7 @@ mod tests {
         let legacy_flat_v2 = cache_dir.join("v2_360_0123456789abcdef0123456789abcdef.jpg");
         let sharded_dir = cache_dir.join("lib_demo").join("01");
         fs::create_dir_all(&sharded_dir).expect("sharded dir");
-        let modern = sharded_dir.join("v2_360_0123456789abcdef0123456789abcdef.jpg");
+        let modern = sharded_dir.join("v3_512_0123456789abcdef0123456789abcdef.jpg");
         fs::write(&legacy, b"legacy-lossless-webp").expect("write legacy");
         fs::write(&legacy_flat_v2, b"legacy-flat-v2").expect("write legacy flat v2");
         fs::write(&modern, b"v2-sharded-thumb").expect("write modern");
@@ -750,6 +769,49 @@ mod tests {
         assert!(thumb.starts_with(&[0xFF, 0xD8, 0xFF]));
         assert!(thumb.len() < 10_000);
         assert_ne!(thumb, raw_avif);
+    }
+
+    #[test]
+    fn crops_tall_webtoon_strip_to_sharp_hidpi_thumbnail() {
+        let dir = tempdir().expect("tempdir");
+        let cache_dir = dir.path().join("thumbs");
+        let webtoon_path = dir.path().join("webtoon_ch1.jpg");
+
+        // Create an 800x6000 vertical Webtoon strip
+        let img = RgbImage::from_fn(800, 6000, |x, y| {
+            Rgb([
+                u8::try_from(x % 256).unwrap_or(0),
+                u8::try_from((y / 24) % 256).unwrap_or(0),
+                128,
+            ])
+        });
+        img.save_with_format(&webtoon_path, ImageFormat::Jpeg)
+            .expect("save webtoon jpg");
+        let meta = fs::metadata(&webtoon_path).expect("meta");
+
+        let (bytes, mime) = get_or_create_thumbnail(
+            &cache_dir,
+            "img_webtoon",
+            &webtoon_path,
+            "jpg",
+            meta.len(),
+            2000,
+        )
+        .expect("generate webtoon thumb");
+        assert_eq!(mime, "image/jpeg");
+        assert!(
+            bytes.len() < 64 * 1024,
+            "thumbnail should remain lightweight"
+        );
+
+        let decoded = image::load_from_memory(&bytes).expect("decode thumb");
+        assert!(
+            decoded.width() >= 300,
+            "expected sharp Webtoon thumbnail width >= 300px, got {}x{}",
+            decoded.width(),
+            decoded.height()
+        );
+        assert!(decoded.height() <= MAX_THUMB_DIMENSION);
     }
 
     #[test]
