@@ -1,6 +1,6 @@
 [package]
 name = "shiori"
-version = "0.2.0"
+version = "0.3.0"
 description = "Fast Windows manga, comic, image folder and animated GIF reader"
 authors = ["mehdiAberkane"]
 edition = "2024"
