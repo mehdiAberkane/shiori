@@ -19,6 +19,7 @@ use crate::folder_ops::{
     TrashHandler, copy_dir_recursive_no_symlinks, count_regular_files_no_symlinks, move_dir_safe,
     resolve_destination_path, validate_folder_name, verify_regular_dir_under_root,
 };
+use crate::margin_crop::{MarginCropRect, detect_margins_from_bytes, detect_margins_from_path};
 use crate::metadata_store::{
     ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
@@ -246,6 +247,7 @@ pub struct CatalogService {
     cache_purge_lock: Arc<RwLock<()>>,
     thumb_queue: ThumbnailQueue,
     view_cache: ViewVariantCache,
+    margin_cache: RwLock<HashMap<String, MarginCropRect>>,
     metadata_store: Option<Arc<MetadataStore>>,
     picker: Box<dyn FolderPicker>,
     trash: Box<dyn TrashHandler>,
@@ -293,6 +295,7 @@ impl CatalogService {
             cache_purge_lock: Arc::new(RwLock::new(())),
             thumb_queue: ThumbnailQueue::new(),
             view_cache: ViewVariantCache::default(),
+            margin_cache: RwLock::new(HashMap::new()),
             metadata_store: None,
             picker,
             trash: Box::new(NativeTrashHandler),
@@ -966,6 +969,43 @@ impl CatalogService {
             return Err(AccessError::Forbidden);
         }
         Ok(file)
+    }
+
+    /// Resolves an image by identifier and detects uniform white/black margins on a downscaled
+    /// copy, caching the result in memory per `(image_id, modified_ms, size_bytes)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the image is unknown, inaccessible, or fails decoding.
+    pub fn detect_image_margins(&self, image_id: &str) -> Result<MarginCropRect, String> {
+        let record = self
+            .resolve_verified_image(image_id)
+            .map_err(|_| "image not found or access denied".to_string())?;
+        let cache_key = format!(
+            "{}:{}:{}",
+            record.image_id, record.modified_ms, record.size_bytes
+        );
+        if let Some(hit) = self
+            .margin_cache
+            .read()
+            .expect("margin cache poisoned")
+            .get(&cache_key)
+            .copied()
+        {
+            return Ok(hit);
+        }
+        let rect = if let Some(entry_idx) = record.archive_entry_index {
+            let bytes = read_zip_entry_bytes(&record.absolute_path, entry_idx)?;
+            detect_margins_from_bytes(&bytes)?
+        } else {
+            detect_margins_from_path(&record.absolute_path)?
+        };
+        let mut guard = self.margin_cache.write().expect("margin cache poisoned");
+        if guard.len() > 2_000 {
+            guard.clear();
+        }
+        guard.insert(cache_key, rect);
+        Ok(rect)
     }
 
     /// Resolves an image by identifier and enforces strict containment under its

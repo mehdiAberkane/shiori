@@ -6,6 +6,7 @@ import {
   mockClearQuickCopyDestination,
   mockClearThumbnailCache,
   mockCopyOrMoveFolder,
+  mockDetectImageMargins,
   mockExportFolderViaDialog,
   mockGetAppInfo,
   mockGetAppSettings,
@@ -41,6 +42,7 @@ import {
   mockUpsertBookmark,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
+import type { MarginCropRect } from "../lib/readingComfort";
 import type {
   AppInfo,
   AppSettings,
@@ -399,6 +401,15 @@ export async function setTagColor(
     return mockSetTagColor(tag, color);
   }
   return invoke<Record<string, string>>("set_tag_color", { tag, color });
+}
+
+export async function detectImageMargins(
+  imageId: string,
+): Promise<MarginCropRect> {
+  if (!isTauri()) {
+    return mockDetectImageMargins(imageId);
+  }
+  return invoke<MarginCropRect>("detect_image_margins", { imageId });
 }
 
 export async function listBookmarks(): Promise<PageBookmark[]> {

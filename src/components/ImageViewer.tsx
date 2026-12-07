@@ -17,6 +17,7 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Square,
   Zap,
   ZoomIn,
@@ -50,7 +51,20 @@ import {
   stepGifFrame,
   zoomAtPoint,
 } from "../lib/viewerZoom";
-import { getImageUrl, getViewImageUrl } from "../services/backend";
+import {
+  DEFAULT_READING_COMFORT,
+  type MarginCropRect,
+  type ReadingComfortSettings,
+  buildComfortCssFilter,
+  buildCropStyle,
+  loadReadingComfort,
+  saveReadingComfort,
+} from "../lib/readingComfort";
+import {
+  detectImageMargins,
+  getImageUrl,
+  getViewImageUrl,
+} from "../services/backend";
 import { setWindowFullscreen } from "../services/window";
 import type { ImageEntry, PageBookmark } from "../types/catalog";
 import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
@@ -168,6 +182,26 @@ export function ImageViewer({
   const [slideshowIntervalMs, setSlideshowIntervalMs] =
     useState<SlideshowIntervalMs>(3000);
   const [noteDraft, setNoteDraft] = useState("");
+  const [comfort, setComfort] = useState<ReadingComfortSettings>(() =>
+    loadReadingComfort(folderName),
+  );
+  const [comfortOpen, setComfortOpen] = useState(false);
+  const [cropByImageId, setCropByImageId] = useState<
+    Record<string, MarginCropRect>
+  >({});
+
+  const updateComfort = useCallback(
+    (updater: (prev: ReadingComfortSettings) => ReadingComfortSettings) => {
+      setComfort((prev) => {
+        const next = updater(prev);
+        saveReadingComfort(next, folderName);
+        return next;
+      });
+    },
+    [folderName],
+  );
+
+  const comfortFilter = useMemo(() => buildComfortCssFilter(comfort), [comfort]);
 
   const currentBookmark = useMemo(
     () => bookmarks.find((b) => b.pageIndex === pageIndex) ?? null,
@@ -196,6 +230,30 @@ export function ImageViewer({
   useEffect(() => {
     setNoteDraft(currentBookmark?.note ?? "");
   }, [currentBookmark?.note, pageIndex]);
+
+  useEffect(() => {
+    const activeImage = images[pageIndex];
+    if (!comfort.autoCropMargins || !activeImage) {
+      return;
+    }
+    const targetId = activeImage.id;
+    if (cropByImageId[targetId]) {
+      return;
+    }
+    let active = true;
+    void detectImageMargins(targetId)
+      .then((rect) => {
+        if (active) {
+          setCropByImageId((prev) => ({ ...prev, [targetId]: rect }));
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, [comfort.autoCropMargins, cropByImageId, images, pageIndex]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const panOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -462,6 +520,21 @@ export function ImageViewer({
             onToggleBookmark(pageIndex, currentImage);
           }
           break;
+        case "toggle-comfort-panel":
+          setComfortOpen((prev) => !prev);
+          break;
+        case "toggle-margin-crop":
+          updateComfort((prev) => ({
+            ...prev,
+            autoCropMargins: !prev.autoCropMargins,
+          }));
+          break;
+        case "toggle-night-mode":
+          updateComfort((prev) => ({
+            ...prev,
+            nightMode: !prev.nightMode,
+          }));
+          break;
         case "fit-contain":
           setFitMode("contain");
           break;
@@ -498,6 +571,7 @@ export function ImageViewer({
     stepPage,
     toggleFullscreen,
     totalPages,
+    updateComfort,
   ]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -932,6 +1006,22 @@ export function ImageViewer({
 
           <button
             type="button"
+            aria-expanded={comfortOpen}
+            aria-label="Confort de lecture"
+            title="Confort de lecture : marges, luminosité, mode nuit (C)"
+            onClick={() => setComfortOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              comfortOpen || comfort.nightMode || comfort.autoCropMargins
+                ? "border-rose-500/70 bg-rose-500/20 text-rose-200"
+                : "border-zinc-700/80 bg-zinc-900/90 text-zinc-100 hover:border-zinc-500 hover:text-white"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Confort</span>
+          </button>
+
+          <button
+            type="button"
             aria-label={isFullscreen ? "Quitter le plein écran" : "Plein écran"}
             title={
               isFullscreen
@@ -953,8 +1043,120 @@ export function ImageViewer({
         </div>
       </header>
 
+      {comfortOpen && (
+        <div
+          role="region"
+          aria-label="Panneau de confort de lecture"
+          className="absolute top-14 right-4 z-30 w-72 rounded-xl border border-zinc-700/90 bg-zinc-950/95 p-4 text-xs text-zinc-200 shadow-2xl backdrop-blur-md"
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <span className="font-semibold text-white">Confort de lecture</span>
+            <button
+              type="button"
+              onClick={() => updateComfort(() => ({ ...DEFAULT_READING_COMFORT }))}
+              className="rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              Réinitialiser
+            </button>
+          </div>
+          <div className="space-y-3">
+            <label className="flex cursor-pointer items-center justify-between gap-2">
+              <span>Rognage auto des marges (M)</span>
+              <input
+                type="checkbox"
+                checked={comfort.autoCropMargins}
+                onChange={(e) =>
+                  updateComfort((prev) => ({
+                    ...prev,
+                    autoCropMargins: e.target.checked,
+                  }))
+                }
+                className="accent-rose-500"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-2">
+              <span>Mode nuit doux (N)</span>
+              <input
+                type="checkbox"
+                checked={comfort.nightMode}
+                onChange={(e) =>
+                  updateComfort((prev) => ({
+                    ...prev,
+                    nightMode: e.target.checked,
+                  }))
+                }
+                className="accent-rose-500"
+              />
+            </label>
+            <label className="block">
+              <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                <span>Luminosité</span>
+                <span className="tabular-nums">{comfort.brightness}%</span>
+              </div>
+              <input
+                type="range"
+                min={60}
+                max={140}
+                value={comfort.brightness}
+                aria-label="Luminosité"
+                onChange={(e) =>
+                  updateComfort((prev) => ({
+                    ...prev,
+                    brightness: Number(e.target.value),
+                  }))
+                }
+                className="h-1.5 w-full cursor-pointer accent-rose-500"
+              />
+            </label>
+            <label className="block">
+              <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                <span>Contraste</span>
+                <span className="tabular-nums">{comfort.contrast}%</span>
+              </div>
+              <input
+                type="range"
+                min={70}
+                max={150}
+                value={comfort.contrast}
+                aria-label="Contraste"
+                onChange={(e) =>
+                  updateComfort((prev) => ({
+                    ...prev,
+                    contrast: Number(e.target.value),
+                  }))
+                }
+                className="h-1.5 w-full cursor-pointer accent-rose-500"
+              />
+            </label>
+            <label className="block">
+              <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                <span>Teinte chaude</span>
+                <span className="tabular-nums">{comfort.warmth}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={50}
+                value={comfort.warmth}
+                aria-label="Teinte chaude"
+                onChange={(e) =>
+                  updateComfort((prev) => ({
+                    ...prev,
+                    warmth: Number(e.target.value),
+                  }))
+                }
+                className="h-1.5 w-full cursor-pointer accent-amber-500"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
       {readingMode === "webtoon" ? (
-        <div className="relative flex-1 overflow-hidden">
+        <div
+          className="relative flex-1 overflow-hidden"
+          style={comfortFilter ? { filter: comfortFilter } : undefined}
+        >
           <WebtoonStrip
             folderName={folderName}
             images={images}
@@ -983,14 +1185,20 @@ export function ImageViewer({
         >
           <div
             data-testid="viewer-zoom-layer"
-            style={
-              zoomState.scale > 1
+            data-night-mode={comfort.nightMode ? "true" : "false"}
+            data-auto-crop={comfort.autoCropMargins ? "true" : "false"}
+            style={{
+              ...(comfort.autoCropMargins
+                ? buildCropStyle(cropByImageId[currentImage.id])
+                : {}),
+              ...(zoomState.scale > 1
                 ? {
                     transform: `translate3d(${zoomState.x}px, ${zoomState.y}px, 0) scale(${zoomState.scale})`,
                     transformOrigin: "center center",
                   }
-                : undefined
-            }
+                : {}),
+              ...(comfortFilter ? { filter: comfortFilter } : {}),
+            }}
             className="flex h-full w-full items-center justify-center"
           >
             {readingMode === "double" ? (

@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod catalog_index;
 mod command_rules;
 pub mod folder_ops;
+pub mod margin_crop;
 pub mod metadata_store;
 pub mod models;
 pub mod natural_sort;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 
 use catalog::{CatalogService, NativeFolderPicker};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
+use margin_crop::MarginCropRect;
 use metadata_store::{FolderMetadata, MetadataStore, PageBookmark};
 use models::{
     AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
@@ -244,6 +246,17 @@ fn set_tag_color(
         .map_err(|e| format!("failed to serialize tag colors: {e}"))?;
     metadata.set_preference("tagColors", json_val)?;
     Ok(colors)
+}
+
+#[tauri::command]
+async fn detect_image_margins(
+    catalog: State<'_, Arc<CatalogService>>,
+    image_id: String,
+) -> Result<MarginCropRect, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.detect_image_margins(&image_id))
+        .await
+        .map_err(|e| format!("margin detection task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -724,6 +737,7 @@ pub fn run() {
             set_folder_rating,
             list_tag_colors,
             set_tag_color,
+            detect_image_margins,
             list_bookmarks,
             upsert_bookmark,
             remove_bookmark,

@@ -7,6 +7,9 @@ export type ViewerKeyAction =
   | "last"
   | "toggle-fullscreen"
   | "toggle-bookmark"
+  | "toggle-comfort-panel"
+  | "toggle-margin-crop"
+  | "toggle-night-mode"
   | "fit-contain"
   | "fit-width"
   | "fit-height"
@@ -58,6 +61,15 @@ export function resolveViewerKeyAction(event: KeyLikeEvent): ViewerKeyAction {
     case "b":
     case "B":
       return "toggle-bookmark";
+    case "c":
+    case "C":
+      return "toggle-comfort-panel";
+    case "m":
+    case "M":
+      return "toggle-margin-crop";
+    case "n":
+    case "N":
+      return "toggle-night-mode";
     case "1":
       return "fit-contain";
     case "2":

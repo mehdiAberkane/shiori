@@ -1022,3 +1022,12 @@ export function mockRemoveBookmark(
   );
   return mockBookmarks.length !== before;
 }
+
+export function mockDetectImageMargins(_imageId: string): {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+} {
+  return { top: 0.08, right: 0.1, bottom: 0.08, left: 0.1 };
+}

@@ -26,6 +26,7 @@
     "allow-set-folder-rating",
     "allow-list-tag-colors",
     "allow-set-tag-color",
+    "allow-detect-image-margins",
     "allow-list-bookmarks",
     "allow-upsert-bookmark",
     "allow-remove-bookmark",
