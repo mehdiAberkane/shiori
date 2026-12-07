@@ -9,6 +9,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::archives::{inspect_zip_archive, is_supported_archive_extension, read_zip_entry_bytes};
 use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
@@ -29,8 +30,9 @@ use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
 use crate::thumb_queue::ThumbnailQueue;
 use crate::thumbnails::{
-    DEFAULT_MAX_THUMB_CACHE_BYTES, cleanup_legacy_thumbnails, detect_animated_gif,
-    enforce_cache_size_limit, get_or_create_thumbnail, library_cache_dir, purge_library_thumbnails,
+    DEFAULT_MAX_THUMB_CACHE_BYTES, ThumbnailSize, cleanup_legacy_thumbnails, detect_animated_gif,
+    enforce_cache_size_limit, get_or_create_thumbnail, get_or_create_thumbnail_from_bytes,
+    library_cache_dir, purge_library_thumbnails,
 };
 use crate::view_cache::ViewVariantCache;
 
@@ -85,6 +87,7 @@ pub struct VerifiedImageRecord {
     pub library_id: Arc<str>,
     pub absolute_path: PathBuf,
     pub library_root: Arc<PathBuf>,
+    pub archive_entry_index: Option<usize>,
 }
 
 /// Compact representation of an image identifier: standard `img_<24 hex>` hashes are stored
@@ -129,6 +132,7 @@ struct StoredImage {
     gif_checked: bool,
     width: Option<u32>,
     height: Option<u32>,
+    archive_entry_index: Option<usize>,
 }
 
 impl StoredImage {
@@ -156,6 +160,7 @@ impl StoredImage {
             gif_checked: self.gif_checked,
             width: self.width,
             height: self.height,
+            archive_entry_index: self.archive_entry_index,
         }
     }
 
@@ -172,6 +177,7 @@ impl StoredImage {
             gif_checked,
             width: img.width,
             height: img.height,
+            archive_entry_index: img.archive_entry_index,
         }
     }
 }
@@ -191,9 +197,11 @@ struct FolderDiskMeta {
 }
 
 impl FolderDiskMeta {
-    fn image_absolute_path(&self, file_name: &str) -> PathBuf {
+    fn image_absolute_path(&self, file_name: &str, archive_entry_index: Option<usize>) -> PathBuf {
         let mut p = dir_abs_path(&self.library_root, &self.relative_path);
-        p.push(file_name);
+        if archive_entry_index.is_none() {
+            p.push(file_name);
+        }
         p
     }
 }
@@ -766,6 +774,9 @@ impl CatalogService {
                 Some(meta) => images
                     .iter()
                     .filter(|img| {
+                        if img.archive_entry_index.is_some() {
+                            return false;
+                        }
                         let needs_dims = (img.width.is_none() || img.height.is_none())
                             && img.extension != "avif";
                         let needs_gif = img.extension == "gif" && !img.gif_checked;
@@ -777,7 +788,7 @@ impl CatalogService {
                         let needs_gif = img.extension == "gif" && !img.gif_checked;
                         LazyImageWork {
                             id: img.id.clone(),
-                            path: meta.image_absolute_path(&img.name),
+                            path: meta.image_absolute_path(&img.name, img.archive_entry_index),
                             library_root: Arc::clone(&meta.library_root),
                             needs_dims,
                             needs_gif,
@@ -915,8 +926,9 @@ impl CatalogService {
             size_bytes: img.size_bytes,
             modified_ms: img.modified_ms,
             library_id: Arc::clone(&meta.library_id),
-            absolute_path: meta.image_absolute_path(&img.name),
+            absolute_path: meta.image_absolute_path(&img.name, img.archive_entry_index),
             library_root: Arc::clone(&meta.library_root),
+            archive_entry_index: img.archive_entry_index,
         })
     }
 
@@ -1512,14 +1524,28 @@ impl CatalogService {
                             return;
                         }
                         let lib_cache = library_cache_dir(&thumbs_root, &rec.library_id);
-                        let _ = get_or_create_thumbnail(
-                            &lib_cache,
-                            &rec.image_id,
-                            &rec.absolute_path,
-                            rec.extension,
-                            rec.size_bytes,
-                            rec.modified_ms,
-                        );
+                        if let Some(entry_idx) = rec.archive_entry_index {
+                            if let Ok(raw) = read_zip_entry_bytes(&rec.absolute_path, entry_idx) {
+                                let _ = get_or_create_thumbnail_from_bytes(
+                                    &lib_cache,
+                                    &rec.image_id,
+                                    &raw,
+                                    rec.extension,
+                                    rec.size_bytes,
+                                    rec.modified_ms,
+                                    ThumbnailSize::Grid,
+                                );
+                            }
+                        } else {
+                            let _ = get_or_create_thumbnail(
+                                &lib_cache,
+                                &rec.image_id,
+                                &rec.absolute_path,
+                                rec.extension,
+                                rec.size_bytes,
+                                rec.modified_ms,
+                            );
+                        }
                     });
                     if is_still_registered() {
                         let _ = enforce_cache_size_limit(&thumbs_root, max_bytes);
@@ -1720,8 +1746,9 @@ fn apply_scanned_dirs_to_state(
                 size_bytes: img.size_bytes,
                 modified_ms: img.modified_ms,
                 library_id: Arc::clone(&meta.library_id),
-                absolute_path: meta.image_absolute_path(&img.name),
+                absolute_path: meta.image_absolute_path(&img.name, img.archive_entry_index),
                 library_root: Arc::clone(&meta.library_root),
+                archive_entry_index: img.archive_entry_index,
             })
         })
         .take(MAX_WARMED_COVERS_PER_SCAN)
@@ -1828,6 +1855,7 @@ where
         .map(|slice| slice.iter().map(|img| (&img.id, img)).collect())
         .unwrap_or_default();
 
+    let mut archive_dirs: Vec<ScannedDir> = Vec::new();
     for entry in read_dir.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -1857,7 +1885,82 @@ where
             continue;
         }
 
-        if cached_hit.is_some() || !file_type.is_file() {
+        if !file_type.is_file() {
+            continue;
+        }
+
+        // Index .cbz / .zip comic archives as virtual folders using Central Directory only
+        if let Some(ext_os) = path.extension().and_then(|e| e.to_str())
+            && is_supported_archive_extension(ext_os)
+            && let Some(archive_name) = path.file_name().and_then(|s| s.to_str())
+            && let Ok(meta) = entry.metadata()
+            && !is_reparse_point(&meta)
+            && meta.len() > 0
+        {
+            let archive_mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| u64::try_from(d.as_millis()).ok())
+                .unwrap_or(0);
+            let archive_rel = if rel_norm.is_empty() {
+                archive_name.to_string()
+            } else {
+                format!("{rel_norm}/{archive_name}")
+            };
+            let cached_archive = ctx
+                .prev_dir_cache
+                .get(&archive_rel)
+                .filter(|c| archive_mtime > 0 && c.dir_modified_ms == archive_mtime);
+            if let Some(cached) = cached_archive {
+                let cached_imgs = ctx
+                    .prev_images_by_folder
+                    .get(&cached.folder_id)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(Vec::new()));
+                archive_dirs.push(ScannedDir {
+                    folder_id: cached.folder_id.clone(),
+                    name: cached.name.clone(),
+                    relative_path: archive_rel,
+                    dir_modified_ms: cached.dir_modified_ms,
+                    images: cached_imgs,
+                });
+            } else if let Ok(entries) = inspect_zip_archive(&path)
+                && !entries.is_empty()
+            {
+                let folder_id =
+                    hash_prefixed_id("fld", &format!("{}:{archive_rel}", ctx.library_id));
+                let archived_images: Vec<StoredImage> = entries
+                    .into_iter()
+                    .map(|e| StoredImage {
+                        id: CompactImageId::from_hash_input(&format!(
+                            "{}:{archive_rel}#{}",
+                            ctx.library_id, e.entry_index
+                        )),
+                        name: Box::from(e.display_name),
+                        extension: e.extension,
+                        size_bytes: e.uncompressed_bytes,
+                        modified_ms: archive_mtime,
+                        is_animated_gif: false,
+                        gif_checked: e.extension != "gif",
+                        width: None,
+                        height: None,
+                        archive_entry_index: Some(e.entry_index),
+                    })
+                    .collect();
+                ctx.any_content_changed.fetch_add(1, Ordering::Relaxed);
+                archive_dirs.push(ScannedDir {
+                    folder_id,
+                    name: archive_name.to_string(),
+                    relative_path: archive_rel,
+                    dir_modified_ms: archive_mtime,
+                    images: Arc::new(archived_images),
+                });
+            }
+            continue;
+        }
+
+        if cached_hit.is_some() {
             continue;
         }
 
@@ -1914,6 +2017,7 @@ where
             gif_checked,
             width,
             height,
+            archive_entry_index: None,
         });
     }
 
@@ -1967,7 +2071,10 @@ where
     }
 
     if subdirs.is_empty() {
-        return vec![current_dir];
+        let mut out = Vec::with_capacity(archive_dirs.len() + 1);
+        out.push(current_dir);
+        out.append(&mut archive_dirs);
+        return out;
     }
 
     let mut children: Vec<ScannedDir> = subdirs
@@ -1977,8 +2084,9 @@ where
         })
         .collect();
 
-    let mut out = Vec::with_capacity(children.len() + 1);
+    let mut out = Vec::with_capacity(children.len() + archive_dirs.len() + 1);
     out.push(current_dir);
+    out.append(&mut archive_dirs);
     out.append(&mut children);
     out
 }
@@ -2652,6 +2760,7 @@ mod tests {
                     gif_checked: true,
                     width: Some(800),
                     height: Some(1200),
+                    archive_entry_index: None,
                 });
             }
             dirs.push(PersistedDir {

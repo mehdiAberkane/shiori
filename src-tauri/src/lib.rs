@@ -1,3 +1,4 @@
+pub mod archives;
 pub mod catalog;
 pub mod catalog_index;
 mod command_rules;
