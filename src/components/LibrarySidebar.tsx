@@ -4,6 +4,7 @@ import {
   Download,
   FolderPlus,
   HardDrive,
+  Home,
   RefreshCw,
   Settings,
   Trash2,
@@ -31,6 +32,8 @@ interface LibrarySidebarProps {
   onOpenSettings?: () => void;
   bookmarkCount?: number;
   onOpenBookmarks?: () => void;
+  homeOpen?: boolean;
+  onToggleHome?: () => void;
 }
 
 export const LibrarySidebar = memo(function LibrarySidebar({
@@ -52,6 +55,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onOpenSettings,
   bookmarkCount = 0,
   onOpenBookmarks,
+  homeOpen = false,
+  onToggleHome,
 }: LibrarySidebarProps) {
   return (
     <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50">
@@ -179,8 +184,24 @@ export const LibrarySidebar = memo(function LibrarySidebar({
         )}
       </div>
 
-      {(onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
+      {(onToggleHome || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
         <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5">
+          {onToggleHome && (
+            <button
+              type="button"
+              aria-pressed={homeOpen}
+              onClick={onToggleHome}
+              title="Écran d'accueil (Alt+H)"
+              className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                homeOpen
+                  ? "border-rose-500/60 bg-rose-500/15 font-medium text-rose-200"
+                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-rose-500/50 hover:text-white"
+              }`}
+            >
+              <Home className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              <span>Accueil</span>
+            </button>
+          )}
           {onOpenBookmarks && (
             <button
               type="button"
