@@ -28,11 +28,14 @@ interface SettingsModalProps {
   cacheStats: ThumbnailCacheStats | null;
   clearingCache: boolean;
   checkingUpdate: boolean;
+  quickCopyDestination?: string | null;
   onClose: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onResetSettings: () => void;
   onClearCache: () => void;
   onCheckUpdate: () => void;
+  onPickQuickCopyDestination?: () => void;
+  onClearQuickCopyDestination?: () => void;
 }
 
 type SettingsTab = "appearance" | "reading" | "performance" | "application";
@@ -112,11 +115,14 @@ export function SettingsModal({
   cacheStats,
   clearingCache,
   checkingUpdate,
+  quickCopyDestination = null,
   onClose,
   onUpdateSettings,
   onResetSettings,
   onClearCache,
   onCheckUpdate,
+  onPickQuickCopyDestination,
+  onClearQuickCopyDestination,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
 
@@ -469,6 +475,35 @@ export function SettingsModal({
 
             {activeTab === "application" && (
               <>
+                {onPickQuickCopyDestination && (
+                  <section className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                    <p className="text-xs font-medium text-zinc-100">
+                      Dossier de copie rapide
+                    </p>
+                    <p className="truncate text-xs text-zinc-400">
+                      {quickCopyDestination ?? "Aucun dossier défini"}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={onPickQuickCopyDestination}
+                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-500"
+                      >
+                        Choisir le dossier de copie rapide
+                      </button>
+                      {quickCopyDestination && onClearQuickCopyDestination && (
+                        <button
+                          type="button"
+                          onClick={onClearQuickCopyDestination}
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:text-white"
+                        >
+                          Effacer
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
+
                 <section className="space-y-3">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <span className="text-xs text-zinc-200">

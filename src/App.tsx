@@ -69,11 +69,13 @@ import {
   type UpdateInfo,
   addLibrary,
   checkForUpdate,
+  clearQuickCopyDestination,
   clearThumbnailCache,
   copyOrMoveFolder,
   exportFolderViaDialog,
   getAppInfo,
   getAppSettings,
+  getQuickCopyDestination,
   getThumbnailCacheStats,
   installLatestUpdate,
   listFavoriteFolders,
@@ -81,6 +83,9 @@ import {
   listLibraries,
   listLibraryFolders,
   listReadingProgress,
+  pickQuickCopyDestination,
+  quickCopyFolder,
+  quickCopyImage,
   removeLibrary,
   renameFolder,
   rescanLibrary,
@@ -142,6 +147,9 @@ export function App() {
   const [recentFolderIds, setRecentFolderIds] = useState<string[]>([]);
   const [cacheStats, setCacheStats] = useState<ThumbnailCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [quickCopyDestination, setQuickCopyDestination] = useState<string | null>(
+    null,
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -548,15 +556,24 @@ export function App() {
       listReadingProgress(),
       getAppSettings(),
       listFavoriteFolders(),
+      getQuickCopyDestination(),
     ])
       .then(
-        async ([appData, libs, savedProgress, savedSettings, savedFavorites]) => {
+        async ([
+          appData,
+          libs,
+          savedProgress,
+          savedSettings,
+          savedFavorites,
+          savedQuickCopyDest,
+        ]) => {
           if (!active) return;
           setInfo(appData);
           setLibraries(libs);
           setProgressByFolder(savedProgress);
           setAppSettings(savedSettings);
           setFavoriteIds(new Set(savedFavorites));
+          setQuickCopyDestination(savedQuickCopyDest);
           setSettingsLoaded(true);
           if (libs.length > 0) {
             setSelectedLibraryId(libs[0].id);
@@ -1154,6 +1171,65 @@ export function App() {
       });
   }, []);
 
+  const handlePickQuickCopyDestination = useCallback(() => {
+    void pickQuickCopyDestination()
+      .then((dest) => {
+        setQuickCopyDestination(dest);
+        if (dest) {
+          setStatusBanner(`Dossier de copie rapide défini : ${dest}`);
+        }
+      })
+      .catch((err: unknown) => {
+        setErrorMessage(`Impossible de définir le dossier de copie rapide : ${String(err)}`);
+      });
+  }, []);
+
+  const handleClearQuickCopyDestination = useCallback(() => {
+    void clearQuickCopyDestination()
+      .then(() => {
+        setQuickCopyDestination(null);
+        setStatusBanner("Dossier de copie rapide effacé.");
+      })
+      .catch((err: unknown) => {
+        setErrorMessage(String(err));
+      });
+  }, []);
+
+  const handleQuickCopyFolder = useCallback(async (folder: FolderEntry) => {
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const res = await quickCopyFolder(folder.id);
+      if (res.affectedLibraryIds.length > 0) {
+        const libs = await listLibraries();
+        setLibraries(libs);
+        if (
+          selectedLibraryIdRef.current &&
+          res.affectedLibraryIds.includes(selectedLibraryIdRef.current)
+        ) {
+          await loadLibraryDetails(selectedLibraryIdRef.current);
+        }
+      }
+      setStatusBanner(
+        `Copie rapide réussie : « ${res.finalName} » (${res.filesProcessed} fichiers).`,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [loadLibraryDetails]);
+
+  const handleQuickCopyImage = useCallback(async (image: ImageEntry) => {
+    setErrorMessage(null);
+    try {
+      const res = await quickCopyImage(image.id);
+      setStatusBanner(`Image copiée rapidement : « ${res.finalName} ».`);
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    }
+  }, []);
+
   const handleClearThumbnailCache = useCallback(() => {
     setClearingCache(true);
     void clearThumbnailCache()
@@ -1620,6 +1696,7 @@ export function App() {
                       images={images}
                       gridDensity={appSettings.gridDensity}
                       onOpenPage={setViewerPageIndex}
+                      onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
                     />
                   </div>
                 </section>
@@ -1639,6 +1716,7 @@ export function App() {
           onPasteInto={(folder) => void handlePasteIntoFolder(folder)}
           onRename={setRenameTarget}
           onExport={(folder) => void handleExportFolder(folder)}
+          onQuickCopy={(folder) => void handleQuickCopyFolder(folder)}
           onTrash={setTrashTarget}
         />
       )}
@@ -1688,11 +1766,14 @@ export function App() {
         cacheStats={cacheStats}
         clearingCache={clearingCache}
         checkingUpdate={checkingUpdate}
+        quickCopyDestination={quickCopyDestination}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onResetSettings={handleResetSettings}
         onClearCache={handleClearThumbnailCache}
         onCheckUpdate={onCheckUpdateClick}
+        onPickQuickCopyDestination={handlePickQuickCopyDestination}
+        onClearQuickCopyDestination={handleClearQuickCopyDestination}
       />
 
       {viewerPageIndex !== null && currentFolder && images.length > 0 && (
@@ -1708,6 +1789,7 @@ export function App() {
           defaultOpenFullscreen={appSettings.openViewerFullscreen}
           prefetchEnabled={appSettings.prefetchEnabled}
           prefetchBudgetMb={appSettings.prefetchBudgetMb}
+          onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
           onClose={handleCloseViewer}
           onPageChange={(pageIndex, totalPages) =>
             handleViewerPageChange(currentFolder.id, pageIndex, totalPages)

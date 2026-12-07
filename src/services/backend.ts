@@ -3,11 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
   mockCheckForUpdate,
+  mockClearQuickCopyDestination,
   mockClearThumbnailCache,
   mockCopyOrMoveFolder,
   mockExportFolderViaDialog,
   mockGetAppInfo,
   mockGetAppSettings,
+  mockGetQuickCopyDestination,
   mockGetThumbnailCacheStats,
   mockInstallLatestUpdate,
   mockListFavoriteFolders,
@@ -15,6 +17,9 @@ import {
   mockListLibraries,
   mockListLibraryFolders,
   mockListReadingProgress,
+  mockPickQuickCopyDestination,
+  mockQuickCopyFolder,
+  mockQuickCopyImage,
   mockRemoveLibrary,
   mockRenameFolder,
   mockRescanLibrary,
@@ -356,6 +361,46 @@ export async function searchGlobalImages(
     return mockSearchGlobalImages(query, limit);
   }
   return invoke<ImageSearchHit[]>("search_global_images", { query, limit });
+}
+
+export async function getQuickCopyDestination(): Promise<string | null> {
+  if (!isTauri()) {
+    return mockGetQuickCopyDestination();
+  }
+  return invoke<string | null>("get_quick_copy_destination");
+}
+
+export async function pickQuickCopyDestination(): Promise<string | null> {
+  if (!isTauri()) {
+    return mockPickQuickCopyDestination();
+  }
+  return invoke<string | null>("pick_quick_copy_destination");
+}
+
+export async function clearQuickCopyDestination(): Promise<void> {
+  if (!isTauri()) {
+    mockClearQuickCopyDestination();
+    return;
+  }
+  await invoke<void>("clear_quick_copy_destination");
+}
+
+export async function quickCopyFolder(
+  folderId: string,
+): Promise<FolderOpResult> {
+  if (!isTauri()) {
+    return mockQuickCopyFolder(folderId);
+  }
+  return invoke<FolderOpResult>("quick_copy_folder", { folderId });
+}
+
+export async function quickCopyImage(
+  imageId: string,
+): Promise<FolderOpResult> {
+  if (!isTauri()) {
+    return mockQuickCopyImage(imageId);
+  }
+  return invoke<FolderOpResult>("quick_copy_image", { imageId });
 }
 
 export async function subscribeScanEvents(handlers: {
