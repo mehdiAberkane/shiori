@@ -1,0 +1,837 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::models::ReadingProgress;
+
+pub const METADATA_FILE_NAME: &str = "metadata.json";
+const LEGACY_PROGRESS_FILE_NAME: &str = "reading-progress.json";
+pub const METADATA_SCHEMA_VERSION: u32 = 2;
+const FINGERPRINT_SAMPLE_COUNT: usize = 8;
+const DEFAULT_FLUSH_COALESCE_INTERVAL: Duration = Duration::from_millis(800);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderMetadata {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ReadingProgress>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+impl FolderMetadata {
+    fn new_empty(folder_id: String, now_ms: u64) -> Self {
+        Self {
+            folder_id,
+            fingerprint: None,
+            progress: None,
+            favorite: false,
+            tags: Vec::new(),
+            rating: None,
+            updated_at_ms: now_ms,
+        }
+    }
+
+    fn is_meaningful(&self) -> bool {
+        self.progress.is_some() || self.favorite || !self.tags.is_empty() || self.rating.is_some()
+    }
+}
+
+/// Lightweight input used to compute a path-independent content fingerprint for a folder.
+pub struct ImageFingerprintPart<'a> {
+    pub name: &'a str,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+}
+
+/// Descriptor passed by `CatalogService` after a library scan to reconcile renamed/moved folders.
+#[derive(Debug, Clone)]
+pub struct ScannedFolderFingerprint {
+    pub folder_id: String,
+    pub fingerprint: Option<String>,
+}
+
+/// Computes a deterministic, path-independent fingerprint (`fp_<24 hex>`) from a folder's
+/// image count and first `FINGERPRINT_SAMPLE_COUNT` images (name, size, mtime).
+/// Returns `None` for empty folders.
+#[must_use]
+pub fn compute_folder_fingerprint(images: &[ImageFingerprintPart<'_>]) -> Option<String> {
+    if images.is_empty() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"shiori-fp-v1:");
+    hasher.update((images.len() as u64).to_le_bytes());
+    for img in images.iter().take(FINGERPRINT_SAMPLE_COUNT) {
+        hasher.update(b"|");
+        hasher.update(img.name.as_bytes());
+        hasher.update(b":");
+        hasher.update(img.size_bytes.to_le_bytes());
+        hasher.update(b":");
+        hasher.update(img.modified_ms.to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(27);
+    out.push_str("fp_");
+    for byte in &digest[..12] {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedMetadataV2 {
+    version: u32,
+    folders: HashMap<String, FolderMetadata>,
+    #[serde(default)]
+    preferences: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyProgressFileV1 {
+    version: u32,
+    entries: HashMap<String, ReadingProgress>,
+}
+
+struct MetadataState {
+    folders: HashMap<String, FolderMetadata>,
+    preferences: HashMap<String, serde_json::Value>,
+    dirty: bool,
+    last_flush: Instant,
+}
+
+/// Unified, versioned, atomic metadata store for reading progress, favorites, tags, ratings,
+/// and global preferences.
+///
+/// Supports numbered schema migrations (`v0` legacy `reading-progress.json` -> `v1` -> `v2`),
+/// automatic backup of corrupted files, path-independent folder reconciliation across renames
+/// and moves, and coalesced disk writes.
+pub struct MetadataStore {
+    file_path: PathBuf,
+    coalesce_interval: Duration,
+    state: RwLock<MetadataState>,
+}
+
+impl MetadataStore {
+    /// Initializes the metadata store in `data_dir`, running any needed schema migration
+    /// and backing up corrupted files cleanly so startup never fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `data_dir` cannot be created.
+    pub fn new(data_dir: &Path) -> Result<Self, String> {
+        Self::with_coalesce_interval(data_dir, DEFAULT_FLUSH_COALESCE_INTERVAL)
+    }
+
+    /// Initializes the metadata store with a custom write-coalescing interval (useful in tests).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `data_dir` cannot be created.
+    pub fn with_coalesce_interval(
+        data_dir: &Path,
+        coalesce_interval: Duration,
+    ) -> Result<Self, String> {
+        fs::create_dir_all(data_dir)
+            .map_err(|e| format!("failed to create metadata data directory: {e}"))?;
+
+        let file_path = data_dir.join(METADATA_FILE_NAME);
+        let legacy_path = data_dir.join(LEGACY_PROGRESS_FILE_NAME);
+
+        let (folders, preferences, needs_initial_save) = load_or_migrate(&file_path, &legacy_path);
+
+        let store = Self {
+            file_path,
+            coalesce_interval,
+            state: RwLock::new(MetadataState {
+                folders,
+                preferences,
+                dirty: needs_initial_save,
+                last_flush: Instant::now()
+                    .checked_sub(coalesce_interval)
+                    .unwrap_or_else(Instant::now),
+            }),
+        };
+
+        if needs_initial_save {
+            let _ = store.flush();
+        }
+
+        Ok(store)
+    }
+
+    /// Forces an immediate atomic disk write if any changes are pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization or atomic file replacement fails.
+    pub fn flush(&self) -> Result<(), String> {
+        let payload = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            if !guard.dirty {
+                return Ok(());
+            }
+            guard.dirty = false;
+            guard.last_flush = Instant::now();
+            PersistedMetadataV2 {
+                version: METADATA_SCHEMA_VERSION,
+                folders: guard.folders.clone(),
+                preferences: guard.preferences.clone(),
+            }
+        };
+        save_metadata_atomic(&self.file_path, &payload)
+    }
+
+    fn mark_dirty_and_maybe_flush(&self, force: bool) -> Result<(), String> {
+        let should_flush = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            guard.dirty = true;
+            force || guard.last_flush.elapsed() >= self.coalesce_interval
+        };
+        if should_flush {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Returns a snapshot of all reading progress entries keyed by `folder_id`.
+    #[must_use]
+    pub fn list_reading_progress(&self) -> HashMap<String, ReadingProgress> {
+        let guard = self.state.read().expect("metadata lock poisoned");
+        guard
+            .folders
+            .iter()
+            .filter_map(|(id, meta)| meta.progress.clone().map(|p| (id.clone(), p)))
+            .collect()
+    }
+
+    /// Updates reading progress for `folder_id` (coalesced write to avoid writing on every page).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty or disk persistence fails.
+    pub fn update_progress(
+        &self,
+        folder_id: &str,
+        page_index: usize,
+        total_pages: usize,
+    ) -> Result<ReadingProgress, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        let clamped_page = if total_pages > 0 {
+            page_index.min(total_pages - 1)
+        } else {
+            0
+        };
+        let completed = total_pages > 0 && clamped_page + 1 >= total_pages;
+        let now = now_epoch_ms();
+        let entry = ReadingProgress {
+            folder_id: folder_id.to_string(),
+            last_page_index: clamped_page,
+            total_pages,
+            completed,
+            updated_at_ms: now,
+        };
+
+        {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard
+                .folders
+                .entry(folder_id.to_string())
+                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            record.progress = Some(entry.clone());
+            record.updated_at_ms = now;
+        }
+
+        // Coalesced write (non-forced unless interval elapsed; Drop guarantees flush on shutdown)
+        self.mark_dirty_and_maybe_flush(false)?;
+        Ok(entry)
+    }
+
+    /// Manually marks a folder as read or unread and flushes immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty or disk persistence fails.
+    pub fn set_read_status(
+        &self,
+        folder_id: &str,
+        total_pages: usize,
+        read: bool,
+    ) -> Result<Option<ReadingProgress>, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        let now = now_epoch_ms();
+        let result = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            if read {
+                let entry = ReadingProgress {
+                    folder_id: folder_id.to_string(),
+                    last_page_index: total_pages.saturating_sub(1),
+                    total_pages,
+                    completed: true,
+                    updated_at_ms: now,
+                };
+                let record = guard
+                    .folders
+                    .entry(folder_id.to_string())
+                    .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+                record.progress = Some(entry.clone());
+                record.updated_at_ms = now;
+                Some(entry)
+            } else {
+                if let Some(record) = guard.folders.get_mut(folder_id) {
+                    record.progress = None;
+                    record.updated_at_ms = now;
+                    if !record.is_meaningful() && record.fingerprint.is_none() {
+                        guard.folders.remove(folder_id);
+                    }
+                }
+                None
+            }
+        };
+
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(result)
+    }
+
+    /// Returns all persisted folder metadata records.
+    #[must_use]
+    pub fn list_all_metadata(&self) -> HashMap<String, FolderMetadata> {
+        self.state
+            .read()
+            .expect("metadata lock poisoned")
+            .folders
+            .clone()
+    }
+
+    /// Returns metadata for a specific folder if present.
+    #[must_use]
+    pub fn get_folder_metadata(&self, folder_id: &str) -> Option<FolderMetadata> {
+        self.state
+            .read()
+            .expect("metadata lock poisoned")
+            .folders
+            .get(folder_id)
+            .cloned()
+    }
+
+    /// Toggles the favorite flag for `folder_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty or persistence fails.
+    pub fn set_favorite(&self, folder_id: &str, favorite: bool) -> Result<FolderMetadata, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        let now = now_epoch_ms();
+        let updated = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard
+                .folders
+                .entry(folder_id.to_string())
+                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            record.favorite = favorite;
+            record.updated_at_ms = now;
+            record.clone()
+        };
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(updated)
+    }
+
+    /// Sets normalized, deduplicated tags for `folder_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty or persistence fails.
+    pub fn set_tags(&self, folder_id: &str, tags: Vec<String>) -> Result<FolderMetadata, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        let mut normalized: Vec<String> = tags
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        normalized.sort();
+        normalized.dedup();
+
+        let now = now_epoch_ms();
+        let updated = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard
+                .folders
+                .entry(folder_id.to_string())
+                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            record.tags = normalized;
+            record.updated_at_ms = now;
+            record.clone()
+        };
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(updated)
+    }
+
+    /// Sets or clears a 1..=5 star rating for `folder_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty, `rating` is outside `1..=5`, or persistence fails.
+    pub fn set_rating(
+        &self,
+        folder_id: &str,
+        rating: Option<u8>,
+    ) -> Result<FolderMetadata, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        if let Some(r) = rating
+            && !(1..=5).contains(&r)
+        {
+            return Err("rating must be between 1 and 5".to_string());
+        }
+        let now = now_epoch_ms();
+        let updated = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard
+                .folders
+                .entry(folder_id.to_string())
+                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            record.rating = rating;
+            record.updated_at_ms = now;
+            record.clone()
+        };
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(updated)
+    }
+
+    /// Reads a global preference value by key.
+    #[must_use]
+    pub fn get_preference(&self, key: &str) -> Option<serde_json::Value> {
+        self.state
+            .read()
+            .expect("metadata lock poisoned")
+            .preferences
+            .get(key)
+            .cloned()
+    }
+
+    /// Lists all persisted global preferences.
+    #[must_use]
+    pub fn list_preferences(&self) -> HashMap<String, serde_json::Value> {
+        self.state
+            .read()
+            .expect("metadata lock poisoned")
+            .preferences
+            .clone()
+    }
+
+    /// Writes a global preference value by key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `key` is empty or persistence fails.
+    pub fn set_preference(&self, key: &str, value: serde_json::Value) -> Result<(), String> {
+        if key.is_empty() {
+            return Err("preference key cannot be empty".to_string());
+        }
+        {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            guard.preferences.insert(key.to_string(), value);
+        }
+        self.mark_dirty_and_maybe_flush(true)
+    }
+
+    /// Reconciles scanned folders against persisted metadata using content fingerprints.
+    ///
+    /// Conflict resolution rule:
+    /// 1. Any folder whose `folder_id` already exists in the store keeps its own metadata
+    ///    and simply refreshes its stored fingerprint.
+    /// 2. Any newly seen `folder_id` with a non-empty fingerprint looks for orphaned records
+    ///    (old `folder_id`s absent from `all_active_folder_ids`) carrying the same fingerprint.
+    ///    If multiple orphaned candidates share the same fingerprint, the most recently updated
+    ///    (`updated_at_ms`) wins. Its metadata is migrated to the new `folder_id`.
+    ///
+    /// Returns the number of folders whose metadata was migrated after a rename or move.
+    pub fn reconcile_folders(
+        &self,
+        scanned: &[ScannedFolderFingerprint],
+        all_active_folder_ids: &HashSet<String>,
+    ) -> usize {
+        let mut migrated = 0usize;
+        let mut changed = false;
+
+        {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+
+            // Step 1: refresh fingerprints for already-known folder_ids
+            for item in scanned {
+                if let Some(record) = guard.folders.get_mut(&item.folder_id)
+                    && item.fingerprint.is_some()
+                    && record.fingerprint != item.fingerprint
+                {
+                    record.fingerprint.clone_from(&item.fingerprint);
+                    changed = true;
+                }
+            }
+
+            // Step 2: index orphaned meaningful records by fingerprint (picking latest updated_at_ms on conflict)
+            let mut orphan_by_fp: HashMap<String, (String, u64)> = HashMap::new();
+            for (old_id, record) in &guard.folders {
+                if all_active_folder_ids.contains(old_id) || !record.is_meaningful() {
+                    continue;
+                }
+                if let Some(ref fp) = record.fingerprint {
+                    let replace = orphan_by_fp
+                        .get(fp)
+                        .is_none_or(|(_, prev_ts)| record.updated_at_ms > *prev_ts);
+                    if replace {
+                        orphan_by_fp.insert(fp.clone(), (old_id.clone(), record.updated_at_ms));
+                    }
+                }
+            }
+
+            // Step 3: migrate matched orphans to newly discovered folder_ids
+            for item in scanned {
+                if guard.folders.contains_key(&item.folder_id) {
+                    continue;
+                }
+                let Some(ref fp) = item.fingerprint else {
+                    continue;
+                };
+                if let Some((old_id, _)) = orphan_by_fp.remove(fp)
+                    && let Some(mut old_record) = guard.folders.remove(&old_id)
+                {
+                    old_record.folder_id.clone_from(&item.folder_id);
+                    if let Some(ref mut prog) = old_record.progress {
+                        prog.folder_id.clone_from(&item.folder_id);
+                    }
+                    guard.folders.insert(item.folder_id.clone(), old_record);
+                    migrated += 1;
+                    changed = true;
+                }
+            }
+
+            if changed {
+                guard.dirty = true;
+            }
+        }
+
+        if changed {
+            let _ = self.flush();
+        }
+        migrated
+    }
+
+    /// Explicitly transfers metadata from `old_folder_id` to `new_folder_id` (used when
+    /// Shiori itself renames or moves a folder via SHI-7).
+    pub fn relocate_folder_id(&self, old_folder_id: &str, new_folder_id: &str) {
+        if old_folder_id == new_folder_id {
+            return;
+        }
+        let moved = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            if let Some(mut record) = guard.folders.remove(old_folder_id) {
+                record.folder_id = new_folder_id.to_string();
+                if let Some(ref mut prog) = record.progress {
+                    prog.folder_id = new_folder_id.to_string();
+                }
+                guard.folders.insert(new_folder_id.to_string(), record);
+                guard.dirty = true;
+                true
+            } else {
+                false
+            }
+        };
+        if moved {
+            let _ = self.flush();
+        }
+    }
+}
+
+impl Drop for MetadataStore {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+fn load_or_migrate(
+    metadata_path: &Path,
+    legacy_progress_path: &Path,
+) -> (
+    HashMap<String, FolderMetadata>,
+    HashMap<String, serde_json::Value>,
+    bool,
+) {
+    if metadata_path.exists() {
+        match fs::read_to_string(metadata_path) {
+            Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(val) => {
+                    let version = val
+                        .get("version")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok());
+                    match version {
+                        Some(METADATA_SCHEMA_VERSION) => {
+                            if let Ok(parsed) = serde_json::from_value::<PersistedMetadataV2>(val) {
+                                return (parsed.folders, parsed.preferences, false);
+                            }
+                        }
+                        Some(1) => {
+                            if let Ok(mut parsed) =
+                                serde_json::from_value::<PersistedMetadataV2>(val)
+                            {
+                                // Migration v1 -> v2: normalize tags & clamp ratings
+                                for record in parsed.folders.values_mut() {
+                                    record.tags.sort();
+                                    record.tags.dedup();
+                                    if let Some(r) = record.rating
+                                        && !(1..=5).contains(&r)
+                                    {
+                                        record.rating = None;
+                                    }
+                                }
+                                return (parsed.folders, parsed.preferences, true);
+                            }
+                        }
+                        _ => {}
+                    }
+                    backup_corrupt_file(metadata_path);
+                    return (HashMap::new(), HashMap::new(), false);
+                }
+                Err(_) => {
+                    backup_corrupt_file(metadata_path);
+                    return (HashMap::new(), HashMap::new(), false);
+                }
+            },
+            Err(_) => {
+                backup_corrupt_file(metadata_path);
+                return (HashMap::new(), HashMap::new(), false);
+            }
+        }
+    }
+
+    // Migration v0 -> v2: import legacy `reading-progress.json` from SHI-5 if present
+    if let Ok(raw) = fs::read_to_string(legacy_progress_path)
+        && let Ok(legacy) = serde_json::from_str::<LegacyProgressFileV1>(&raw)
+        && legacy.version == 1
+    {
+        let mut folders = HashMap::with_capacity(legacy.entries.len());
+        for (folder_id, prog) in legacy.entries {
+            let updated_at = prog.updated_at_ms;
+            folders.insert(
+                folder_id.clone(),
+                FolderMetadata {
+                    folder_id,
+                    fingerprint: None,
+                    progress: Some(prog),
+                    favorite: false,
+                    tags: Vec::new(),
+                    rating: None,
+                    updated_at_ms: updated_at,
+                },
+            );
+        }
+        return (folders, HashMap::new(), true);
+    }
+
+    (HashMap::new(), HashMap::new(), false)
+}
+
+fn backup_corrupt_file(path: &Path) {
+    let ts = now_epoch_ms();
+    let backup = path.with_extension(format!("json.corrupt.{ts}.bak"));
+    let _ = fs::rename(path, backup);
+}
+
+fn save_metadata_atomic(path: &Path, payload: &PersistedMetadataV2) -> Result<(), String> {
+    let serialized =
+        serde_json::to_string(payload).map_err(|e| format!("failed to serialize metadata: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serialized).map_err(|e| format!("failed to write temporary metadata: {e}"))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed to commit metadata: {err}"));
+    }
+    Ok(())
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn migrates_legacy_reading_progress_and_v1_schema_to_v2() {
+        let dir = tempdir().expect("tempdir");
+        let legacy = serde_json::json!({
+            "version": 1,
+            "entries": {
+                "fld_legacy_1": {
+                    "folderId": "fld_legacy_1",
+                    "lastPageIndex": 7,
+                    "totalPages": 24,
+                    "completed": false,
+                    "updatedAtMs": 1_760_000_000_000u64
+                }
+            }
+        });
+        fs::write(
+            dir.path().join(LEGACY_PROGRESS_FILE_NAME),
+            serde_json::to_string(&legacy).expect("json"),
+        )
+        .expect("write legacy");
+
+        let store = MetadataStore::new(dir.path()).expect("migrate v0->v2");
+        let progress = store.list_reading_progress();
+        assert_eq!(
+            progress.get("fld_legacy_1").map(|p| p.last_page_index),
+            Some(7)
+        );
+        assert!(dir.path().join(METADATA_FILE_NAME).exists());
+
+        // Test v1 -> v2 migration with duplicate tags & invalid rating
+        let v1_dir = tempdir().expect("v1 dir");
+        let v1 = serde_json::json!({
+            "version": 1,
+            "folders": {
+                "fld_a": {
+                    "folderId": "fld_a",
+                    "favorite": true,
+                    "tags": ["shonen", "action", "shonen"],
+                    "rating": 99,
+                    "updatedAtMs": 100
+                }
+            }
+        });
+        fs::write(
+            v1_dir.path().join(METADATA_FILE_NAME),
+            serde_json::to_string(&v1).expect("json"),
+        )
+        .expect("write v1");
+
+        let migrated = MetadataStore::new(v1_dir.path()).expect("migrate v1->v2");
+        let meta = migrated.get_folder_metadata("fld_a").expect("fld_a");
+        assert!(meta.favorite);
+        assert_eq!(meta.tags, vec!["action", "shonen"]);
+        assert_eq!(meta.rating, None);
+    }
+
+    #[test]
+    fn reconciles_metadata_after_folder_rename_or_move_via_content_fingerprint() {
+        let dir = tempdir().expect("tempdir");
+        let store =
+            MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("init");
+
+        let fp = compute_folder_fingerprint(&[
+            ImageFingerprintPart {
+                name: "01.png",
+                size_bytes: 512_000,
+                modified_ms: 1_760_000_000_000,
+            },
+            ImageFingerprintPart {
+                name: "02.png",
+                size_bytes: 610_000,
+                modified_ms: 1_760_000_001_000,
+            },
+        ])
+        .expect("fingerprint");
+
+        // Record progress, favorite, tags & rating under original folder_id
+        store.update_progress("fld_old", 5, 20).expect("progress");
+        store.set_favorite("fld_old", true).expect("favorite");
+        store
+            .set_tags("fld_old", vec!["seinen".to_string(), "favori".to_string()])
+            .expect("tags");
+        store.set_rating("fld_old", Some(5)).expect("rating");
+
+        // Initial scan binds fingerprint to fld_old
+        let active_initial: HashSet<String> = ["fld_old".to_string()].into_iter().collect();
+        let migrated_0 = store.reconcile_folders(
+            &[ScannedFolderFingerprint {
+                folder_id: "fld_old".to_string(),
+                fingerprint: Some(fp.clone()),
+            }],
+            &active_initial,
+        );
+        assert_eq!(migrated_0, 0);
+
+        // User renames folder -> new folder_id `fld_renamed` with same image fingerprint
+        let active_after_rename: HashSet<String> =
+            ["fld_renamed".to_string()].into_iter().collect();
+        let migrated_1 = store.reconcile_folders(
+            &[ScannedFolderFingerprint {
+                folder_id: "fld_renamed".to_string(),
+                fingerprint: Some(fp),
+            }],
+            &active_after_rename,
+        );
+        assert_eq!(migrated_1, 1);
+
+        assert!(store.get_folder_metadata("fld_old").is_none());
+        let recovered = store
+            .get_folder_metadata("fld_renamed")
+            .expect("recovered metadata");
+        assert!(recovered.favorite);
+        assert_eq!(recovered.rating, Some(5));
+        assert_eq!(recovered.tags, vec!["favori", "seinen"]);
+        assert_eq!(
+            recovered.progress.as_ref().map(|p| p.last_page_index),
+            Some(5)
+        );
+        assert_eq!(
+            recovered.progress.as_ref().map(|p| p.folder_id.as_str()),
+            Some("fld_renamed")
+        );
+    }
+
+    #[test]
+    fn backs_up_corrupted_metadata_file_and_restarts_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let meta_path = dir.path().join(METADATA_FILE_NAME);
+        fs::write(&meta_path, b"{not valid json!!!").expect("write corrupt");
+
+        let store = MetadataStore::new(dir.path()).expect("survives corruption");
+        assert!(store.list_all_metadata().is_empty());
+        assert!(!meta_path.exists());
+
+        // Verify backup file was created alongside
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("metadata.json.corrupt."))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+    }
+}

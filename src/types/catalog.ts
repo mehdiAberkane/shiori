@@ -70,3 +70,13 @@ export interface ReadingProgress {
 }
 
 export type ReadingStatus = "unread" | "in_progress" | "read";
+
+export interface FolderMetadata {
+  folderId: string;
+  fingerprint?: string;
+  progress?: ReadingProgress;
+  favorite: boolean;
+  tags: string[];
+  rating?: number;
+  updatedAtMs: number;
+}
