@@ -7,6 +7,7 @@ import {
   mockClearThumbnailCache,
   mockCopyOrMoveFolder,
   mockDetectImageMargins,
+  mockDismissTemporarySession,
   mockExportFolderViaDialog,
   mockGetAppInfo,
   mockGetAppSettings,
@@ -22,6 +23,7 @@ import {
   mockListReadingProgress,
   mockListTagColors,
   mockPickQuickCopyDestination,
+  mockPromoteTemporarySession,
   mockQuickCopyFolder,
   mockQuickCopyImage,
   mockRemoveBookmark,
@@ -36,10 +38,12 @@ import {
   mockSetFolderTags,
   mockSetTagColor,
   mockSvgCoverDataUri,
+  mockTakePendingExternalOpen,
   mockTrashFolder,
   mockUpdateAppSettings,
   mockUpdateReadingProgress,
   mockUpsertBookmark,
+  subscribeMockExternalOpenEvents,
   subscribeMockLibraryChangedEvents,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
@@ -48,6 +52,7 @@ import type {
   AppInfo,
   AppSettings,
   ConflictPolicy,
+  ExternalOpenEvent,
   FolderEntry,
   FolderMetadata,
   FolderOpMode,
@@ -541,6 +546,42 @@ export async function subscribeLibraryChangedEvents(
     return subscribeMockLibraryChangedEvents(handler);
   }
   const unlisten = await listen<LibraryChangedEvent>("library-changed", (event) => {
+    handler(event.payload);
+  });
+  return () => {
+    unlisten();
+  };
+}
+
+export async function takePendingExternalOpen(): Promise<ExternalOpenEvent | null> {
+  if (!isTauri()) {
+    return mockTakePendingExternalOpen();
+  }
+  return invoke<ExternalOpenEvent | null>("take_pending_external_open");
+}
+
+export async function promoteTemporarySession(): Promise<LibraryScanSummary | null> {
+  if (!isTauri()) {
+    return mockPromoteTemporarySession();
+  }
+  return invoke<LibraryScanSummary | null>("promote_temporary_session");
+}
+
+export async function dismissTemporarySession(): Promise<void> {
+  if (!isTauri()) {
+    mockDismissTemporarySession();
+    return;
+  }
+  await invoke<void>("dismiss_temporary_session");
+}
+
+export async function subscribeExternalOpenEvents(
+  handler: (event: ExternalOpenEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return subscribeMockExternalOpenEvents(handler);
+  }
+  const unlisten = await listen<ExternalOpenEvent>("external-open", (event) => {
     handler(event.payload);
   });
   return () => {

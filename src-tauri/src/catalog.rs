@@ -14,6 +14,7 @@ use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
 };
+use crate::external_open::{ExternalOpenEvent, ValidatedExternalTarget};
 use crate::folder_ops::{
     ConflictPolicy, FolderOpMode, FolderOpProgressEvent, FolderOpResult, NativeTrashHandler,
     TrashHandler, copy_dir_recursive_no_symlinks, count_regular_files_no_symlinks, move_dir_safe,
@@ -40,6 +41,7 @@ use crate::view_cache::ViewVariantCache;
 const LIBRARIES_FILE_NAME: &str = "libraries.json";
 const LIBRARIES_SCHEMA_VERSION: u32 = 2;
 const THUMBNAILS_DIR_NAME: &str = "thumbnails";
+pub const TEMP_SESSION_LIBRARY_ID: &str = "lib_temp_session";
 const MAX_WARMED_COVERS_PER_SCAN: usize = 48;
 const PROGRESS_EMIT_STEP: usize = 16;
 
@@ -248,6 +250,7 @@ pub struct CatalogService {
     thumb_queue: ThumbnailQueue,
     view_cache: ViewVariantCache,
     margin_cache: RwLock<HashMap<String, MarginCropRect>>,
+    temp_session_root: RwLock<Option<PathBuf>>,
     metadata_store: Option<Arc<MetadataStore>>,
     picker: Box<dyn FolderPicker>,
     trash: Box<dyn TrashHandler>,
@@ -296,6 +299,7 @@ impl CatalogService {
             thumb_queue: ThumbnailQueue::new(),
             view_cache: ViewVariantCache::default(),
             margin_cache: RwLock::new(HashMap::new()),
+            temp_session_root: RwLock::new(None),
             metadata_store: None,
             picker,
             trash: Box::new(NativeTrashHandler),
@@ -774,12 +778,233 @@ impl CatalogService {
     pub fn list_library_folders(&self, library_id: &str) -> Result<Vec<FolderEntry>, String> {
         let folders_arc = {
             let guard = self.state.read().expect("catalog state poisoned");
-            if !guard.libraries.iter().any(|l| l.id == library_id) {
+            let is_known_library = guard.libraries.iter().any(|l| l.id == library_id)
+                || (library_id == TEMP_SESSION_LIBRARY_ID
+                    && guard.folders_by_library.contains_key(library_id));
+            if !is_known_library {
                 return Err("unknown library identifier".to_string());
             }
             guard.folders_by_library.get(library_id).cloned()
         };
         Ok(folders_arc.map_or_else(Vec::new, |arc| arc.as_ref().clone()))
+    }
+
+    /// Opens a validated external folder, image, or archive target (from OS Explorer,
+    /// CLI arguments, or native drag-and-drop). If the target is already inside a registered
+    /// library, it resolves directly to that library; otherwise it creates an ephemeral
+    /// in-memory temporary session without persisting to `libraries.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the target directory cannot be scanned or contains no resolvable folder.
+    pub fn open_external_target(
+        &self,
+        target: &ValidatedExternalTarget,
+    ) -> Result<ExternalOpenEvent, String> {
+        // 1. Check whether target.root_dir already belongs to a registered library
+        let matching_lib: Option<(String, PathBuf, String)> = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            guard
+                .libraries
+                .iter()
+                .find(|lib| {
+                    target.root_dir == lib.canonical_root
+                        || target.root_dir.starts_with(&lib.canonical_root)
+                })
+                .map(|lib| (lib.id.clone(), lib.canonical_root.clone(), lib.name.clone()))
+        };
+
+        if let Some((lib_id, lib_root, lib_name)) = matching_lib {
+            let rel_base = target
+                .root_dir
+                .strip_prefix(&lib_root)
+                .ok()
+                .map(|p| {
+                    p.components()
+                        .filter_map(|c| match c {
+                            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let desired_rel = match &target.target_archive_name {
+                Some(archive) if rel_base.is_empty() => archive.clone(),
+                Some(archive) => format!("{rel_base}/{archive}"),
+                None => rel_base,
+            };
+
+            // Rescan if the folder is not yet indexed (e.g. newly added folder)
+            let existing = self.find_folder_and_page(
+                &lib_id,
+                &desired_rel,
+                target.target_image_name.as_deref(),
+            );
+            let (folder_id, page_index, folder_name) = if let Some(found) = existing {
+                found
+            } else {
+                let _ = self.rescan_library(&lib_id);
+                self.find_folder_and_page(
+                    &lib_id,
+                    &desired_rel,
+                    target.target_image_name.as_deref(),
+                )
+                .ok_or_else(|| "target folder not found in registered library".to_string())?
+            };
+
+            return Ok(ExternalOpenEvent {
+                library_id: lib_id,
+                folder_id,
+                page_index,
+                is_temporary: false,
+                display_name: if folder_name.is_empty() {
+                    lib_name
+                } else {
+                    folder_name
+                },
+            });
+        }
+
+        // 2. Open as an ephemeral temporary session (not persisted to libraries.json)
+        self.dismiss_temporary_session();
+
+        let display_name = target
+            .root_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Dossier externe")
+            .to_string();
+        let display_root = target.root_dir.to_string_lossy().into_owned();
+        let stored = StoredLibrary {
+            id: TEMP_SESSION_LIBRARY_ID.to_string(),
+            name: display_name.clone(),
+            canonical_root: target.root_dir.clone(),
+            display_root,
+            added_at_ms: now_epoch_ms(),
+        };
+
+        let root_modified_ms = fs::symlink_metadata(&stored.canonical_root)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+
+        let empty_cache = HashMap::new();
+        let empty_images = HashMap::new();
+        let discovered_counter = AtomicUsize::new(1);
+        let scanned_counter = AtomicUsize::new(0);
+        let any_content_changed = AtomicUsize::new(0);
+        let noop = |_ev: ScanProgressEvent| {};
+        let scan_ctx = RecursiveScanCtx {
+            library_id: &stored.id,
+            library_name: &stored.name,
+            scan_now_ms: now_epoch_ms(),
+            prev_dir_cache: &empty_cache,
+            prev_images_by_folder: &empty_images,
+            discovered_counter: &discovered_counter,
+            scanned_counter: &scanned_counter,
+            any_content_changed: &any_content_changed,
+            on_progress: &noop,
+        };
+        let scanned_dirs = scan_dir_recursive_par(
+            &scan_ctx,
+            &stored.canonical_root,
+            String::new(),
+            root_modified_ms,
+        );
+
+        {
+            let mut guard = self.state.write().expect("catalog state poisoned");
+            let _ = apply_scanned_dirs_to_state(&stored, scanned_dirs, true, &mut guard);
+        }
+        *self
+            .temp_session_root
+            .write()
+            .expect("temp session lock poisoned") = Some(target.root_dir.clone());
+
+        let desired_rel = target.target_archive_name.as_deref().unwrap_or("");
+        let (folder_id, page_index, _) = self
+            .find_folder_and_page(
+                TEMP_SESSION_LIBRARY_ID,
+                desired_rel,
+                target.target_image_name.as_deref(),
+            )
+            .ok_or_else(|| "unable to index external target folder".to_string())?;
+
+        Ok(ExternalOpenEvent {
+            library_id: TEMP_SESSION_LIBRARY_ID.to_string(),
+            folder_id,
+            page_index,
+            is_temporary: true,
+            display_name,
+        })
+    }
+
+    fn find_folder_and_page(
+        &self,
+        library_id: &str,
+        desired_rel: &str,
+        target_image_name: Option<&str>,
+    ) -> Option<(String, Option<usize>, String)> {
+        let guard = self.state.read().expect("catalog state poisoned");
+        let folders = guard.folders_by_library.get(library_id)?;
+        let folder = folders
+            .iter()
+            .find(|f| f.relative_path == desired_rel)
+            .or_else(|| folders.first())?;
+        let page_index = target_image_name.and_then(|img_name| {
+            let needle = img_name.to_ascii_lowercase();
+            guard
+                .images_by_folder
+                .get(&folder.id)?
+                .iter()
+                .position(|img| img.name.to_ascii_lowercase() == needle)
+        });
+        Some((folder.id.clone(), page_index, folder.name.clone()))
+    }
+
+    /// Clears the ephemeral temporary session (if any) from in-memory catalog state.
+    pub fn dismiss_temporary_session(&self) {
+        *self
+            .temp_session_root
+            .write()
+            .expect("temp session lock poisoned") = None;
+        let mut guard = self.state.write().expect("catalog state poisoned");
+        if let Some(folders) = guard.folders_by_library.remove(TEMP_SESSION_LIBRARY_ID) {
+            for folder in folders.iter() {
+                guard.folder_disk_meta.remove(&folder.id);
+                if let Some(images) = guard.images_by_folder.remove(&folder.id) {
+                    for img in images.iter() {
+                        guard.images_by_id.remove(&img.id);
+                    }
+                }
+            }
+        }
+        guard.summaries.remove(TEMP_SESSION_LIBRARY_ID);
+        guard.dir_cache_by_library.remove(TEMP_SESSION_LIBRARY_ID);
+    }
+
+    /// Promotes the active temporary session root into a permanent registered library.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory cannot be registered or overlaps an existing library.
+    pub fn promote_temporary_session(&self) -> Result<Option<LibraryScanSummary>, String> {
+        let root = {
+            self.temp_session_root
+                .read()
+                .expect("temp session lock poisoned")
+                .clone()
+        };
+        let Some(root_path) = root else {
+            return Ok(None);
+        };
+        self.dismiss_temporary_session();
+        let summary = self.register_and_scan_root(&root_path)?;
+        Ok(Some(summary))
     }
 
     /// Lists all indexed images in a specific folder in natural sort order,
@@ -3438,6 +3663,53 @@ mod tests {
         assert!(
             entry.added_at_ms > 0,
             "FolderEntry must expose non-zero added_at_ms"
+        );
+    }
+
+    #[test]
+    fn opens_temporary_session_without_persisting_and_promotes_to_library() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let external_dir = workspace.path().join("OneShotChapter");
+        fs::create_dir_all(&external_dir).expect("external dir");
+        write_tiny_png(&external_dir.join("01.png"));
+        write_tiny_png(&external_dir.join("02.png"));
+
+        let service = CatalogService::new(data_dir.clone(), Box::new(QueuePicker::new(vec![])))
+            .expect("init catalog");
+
+        let target = crate::external_open::validate_external_open_arg(
+            &external_dir.join("02.png").to_string_lossy(),
+        )
+        .expect("valid external target");
+        let event = service
+            .open_external_target(&target)
+            .expect("open temporary session");
+
+        assert!(event.is_temporary);
+        assert_eq!(event.library_id, TEMP_SESSION_LIBRARY_ID);
+        assert_eq!(event.page_index, Some(1));
+        assert!(
+            service.list_libraries().is_empty(),
+            "temporary session must not pollute persisted libraries"
+        );
+        let images = service
+            .list_folder_images(&event.folder_id)
+            .expect("list temporary folder images");
+        assert_eq!(images.len(), 2);
+
+        // Promote to a permanent library
+        let promoted = service
+            .promote_temporary_session()
+            .expect("promote")
+            .expect("summary");
+        assert_eq!(promoted.library.name, "OneShotChapter");
+        assert_eq!(service.list_libraries().len(), 1);
+        assert!(
+            service
+                .list_library_folders(TEMP_SESSION_LIBRARY_ID)
+                .is_err(),
+            "temporary session should be cleared after promotion"
         );
     }
 }

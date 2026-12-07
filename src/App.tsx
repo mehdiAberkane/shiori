@@ -78,6 +78,7 @@ import {
   clearQuickCopyDestination,
   clearThumbnailCache,
   copyOrMoveFolder,
+  dismissTemporarySession,
   exportFolderViaDialog,
   getAppInfo,
   getAppSettings,
@@ -93,6 +94,7 @@ import {
   listReadingProgress,
   listTagColors,
   pickQuickCopyDestination,
+  promoteTemporarySession,
   quickCopyFolder,
   quickCopyImage,
   removeBookmark,
@@ -106,8 +108,10 @@ import {
   setFolderReadStatus,
   setFolderTags,
   setTagColor,
+  subscribeExternalOpenEvents,
   subscribeLibraryChangedEvents,
   subscribeScanEvents,
+  takePendingExternalOpen,
   trashFolder,
   updateAppSettings,
   updateReadingProgress,
@@ -116,6 +120,7 @@ import {
 import {
   DEFAULT_APP_SETTINGS,
   type DefaultReadingMode,
+  type ExternalOpenEvent,
   type FolderClipboard,
   type FolderMetadata,
   type FolderViewMode,
@@ -136,6 +141,8 @@ export function App() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [images, setImages] = useState<ImageEntry[]>([]);
   const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
+  const [temporarySession, setTemporarySession] =
+    useState<ExternalOpenEvent | null>(null);
   const [progressByFolder, setProgressByFolder] = useState<
     Record<string, ReadingProgress>
   >({});
@@ -709,6 +716,120 @@ export function App() {
       unsubscribe?.();
     };
   }, [loadLibraryDetails]);
+
+  const applyExternalOpen = useCallback(
+    async (event: ExternalOpenEvent) => {
+      setErrorMessage(null);
+      setHomeOpen(false);
+      setTemporarySession(event.isTemporary ? event : null);
+      try {
+        const nextFolders = await listLibraryFolders(event.libraryId);
+        const nextIndex = buildFolderIndex(nextFolders);
+        setSelectedLibraryId(event.libraryId);
+        setFolders(nextFolders);
+        const targetFolder =
+          nextIndex.byId.get(event.folderId) ??
+          nextIndex.rootFolder ??
+          nextFolders[0] ??
+          null;
+        if (targetFolder) {
+          setCurrentFolderId(targetFolder.id);
+          commitFolderHistory(createFolderHistory(targetFolder.id));
+          setExpandedIds(new Set([targetFolder.id]));
+          const nextImages = await listFolderImages(targetFolder.id);
+          setImages(nextImages);
+          if (event.pageIndex !== null && nextImages.length > 0) {
+            const clamped = Math.max(
+              0,
+              Math.min(event.pageIndex, nextImages.length - 1),
+            );
+            setViewerPageIndex(clamped);
+          } else {
+            setViewerPageIndex(null);
+          }
+        }
+        if (event.isTemporary) {
+          setStatusBanner(
+            `Session temporaire ouverte : « ${event.displayName} ».`,
+          );
+        }
+      } catch (err: unknown) {
+        setErrorMessage(
+          `Impossible d'ouvrir la cible externe : ${String(err)}`,
+        );
+      }
+    },
+    [commitFolderHistory],
+  );
+
+  const handlePromoteTemporarySession = useCallback(async () => {
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const summary = await promoteTemporarySession();
+      setTemporarySession(null);
+      if (summary) {
+        const libs = await listLibraries();
+        setLibraries(libs);
+        setSelectedLibraryId(summary.library.id);
+        await loadLibraryDetails(summary.library.id);
+        setStatusBanner(
+          `Bibliothèque « ${summary.library.name} » ajoutée de façon permanente.`,
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [loadLibraryDetails]);
+
+  const handleDismissTemporarySession = useCallback(async () => {
+    setTemporarySession(null);
+    setViewerPageIndex(null);
+    try {
+      await dismissTemporarySession();
+    } catch {
+      // ignore cleanup error
+    }
+    const fallbackLib = libraries[0]?.id ?? null;
+    setSelectedLibraryId(fallbackLib);
+    if (fallbackLib) {
+      await loadLibraryDetails(fallbackLib);
+    } else {
+      setFolders([]);
+      setCurrentFolderId(null);
+      setImages([]);
+    }
+  }, [libraries, loadLibraryDetails]);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    void takePendingExternalOpen().then((pending) => {
+      if (active && pending) {
+        void applyExternalOpen(pending);
+      }
+    });
+
+    void subscribeExternalOpenEvents((event) => {
+      if (active) {
+        void applyExternalOpen(event);
+      }
+    }).then((unsub) => {
+      if (active) {
+        unsubscribe = unsub;
+      } else {
+        unsub();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [applyExternalOpen]);
 
   useEffect(() => {
     let active = true;
@@ -1815,6 +1936,40 @@ export function App() {
                 aria-label="Ignorer la mise à jour"
                 onClick={() => setAvailableUpdate(null)}
                 className="rounded p-1 text-emerald-300/80 hover:bg-emerald-500/20 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+        {temporarySession && (
+          <div
+            role="status"
+            aria-label="Session temporaire"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/40 px-6 py-2 text-xs text-amber-100"
+          >
+            <div className="flex items-center gap-2">
+              <FolderOpen className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span>
+                Ouvert depuis l'Explorateur :{" "}
+                <strong className="text-white">{temporarySession.displayName}</strong>{" "}
+                (session temporaire, non enregistrée)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePromoteTemporarySession()}
+                className="rounded-lg bg-amber-600 px-3 py-1 font-medium text-white transition-colors hover:bg-amber-500 disabled:opacity-50"
+              >
+                Ajouter comme bibliothèque
+              </button>
+              <button
+                type="button"
+                aria-label="Fermer la session temporaire"
+                onClick={() => void handleDismissTemporarySession()}
+                className="rounded p-1 text-amber-200/80 hover:bg-amber-500/20 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>

@@ -2,6 +2,7 @@ pub mod archives;
 pub mod catalog;
 pub mod catalog_index;
 mod command_rules;
+pub mod external_open;
 pub mod folder_ops;
 pub mod margin_crop;
 pub mod metadata_store;
@@ -18,9 +19,10 @@ pub mod watcher;
 pub mod window_state;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use catalog::{CatalogService, NativeFolderPicker};
+use external_open::{ExternalOpenEvent, extract_first_cli_arg, validate_external_open_arg};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use margin_crop::MarginCropRect;
 use metadata_store::{FolderMetadata, MetadataStore, PageBookmark};
@@ -584,6 +586,52 @@ async fn install_latest_update(app: AppHandle) -> Result<UpdateInfo, String> {
     Ok(info)
 }
 
+struct PendingExternalOpen(Mutex<Option<ExternalOpenEvent>>);
+
+#[tauri::command]
+fn take_pending_external_open(
+    pending: State<'_, Arc<PendingExternalOpen>>,
+) -> Option<ExternalOpenEvent> {
+    pending.0.lock().ok().and_then(|mut slot| slot.take())
+}
+
+#[tauri::command]
+async fn promote_temporary_session(
+    catalog: State<'_, Arc<CatalogService>>,
+    watcher: State<'_, Arc<LibraryWatcher>>,
+) -> Result<Option<LibraryScanSummary>, String> {
+    let service = Arc::clone(&catalog);
+    let result = tauri::async_runtime::spawn_blocking(move || service.promote_temporary_session())
+        .await
+        .map_err(|e| sanitize_ipc_error("promote temporary session task failed", &e.to_string()))?
+        .map_err(|e| sanitize_ipc_error("promote temporary session", &e))?;
+    if result.is_some() {
+        watcher.sync_roots(catalog.list_library_roots());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn dismiss_temporary_session(catalog: State<'_, Arc<CatalogService>>) {
+    catalog.dismiss_temporary_session();
+}
+
+fn dispatch_external_open_arg(app: &AppHandle, raw_arg: String) {
+    let Ok(target) = validate_external_open_arg(&raw_arg) else {
+        return;
+    };
+    let Some(catalog) = app.try_state::<Arc<CatalogService>>() else {
+        return;
+    };
+    let service = Arc::clone(&catalog);
+    let emit_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(event) = service.open_external_target(&target) {
+            let _ = emit_app.emit("external-open", event);
+        }
+    });
+}
+
 /// Starts the Tauri application runtime.
 ///
 /// # Panics
@@ -594,6 +642,16 @@ pub fn run() {
     let context = tauri::generate_context!();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(main_window) = app.get_webview_window("main") {
+                let _ = main_window.unminimize();
+                let _ = main_window.show();
+                let _ = main_window.set_focus();
+            }
+            if let Some(raw_arg) = extract_first_cli_arg(&args) {
+                dispatch_external_open_arg(app, raw_arg);
+            }
+        }))
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -631,10 +689,19 @@ pub fn run() {
                 },
             ));
             watcher.sync_roots(catalog.list_library_roots());
+            let pending_external = Arc::new(PendingExternalOpen(Mutex::new(None)));
+            if let Some(raw_arg) = extract_first_cli_arg(std::env::args())
+                && let Ok(target) = validate_external_open_arg(&raw_arg)
+                && let Ok(event) = catalog.open_external_target(&target)
+                && let Ok(mut slot) = pending_external.0.lock()
+            {
+                *slot = Some(event);
+            }
             app.manage(settings);
             app.manage(window_state);
             app.manage(metadata);
             app.manage(watcher);
+            app.manage(pending_external);
             app.manage(Arc::clone(&catalog));
 
             let bg_handle = app.handle().clone();
@@ -674,6 +741,14 @@ pub fn run() {
                             store.record_geometry(geom);
                         }
                         let _ = store.flush();
+                    }
+                    WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                        if let Some(first_path) = paths.first() {
+                            dispatch_external_open_arg(
+                                window.app_handle(),
+                                first_path.to_string_lossy().into_owned(),
+                            );
+                        }
                     }
                     _ => {}
                 }
@@ -788,6 +863,9 @@ pub fn run() {
             get_thumbnail_cache_stats,
             clear_thumbnail_cache,
             set_window_fullscreen,
+            take_pending_external_open,
+            promote_temporary_session,
+            dismiss_temporary_session,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");
