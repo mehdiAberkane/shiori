@@ -969,7 +969,14 @@ impl CatalogService {
         }
 
         let files_count = count_regular_files_no_symlinks(&abs_dir);
-        fs::rename(&abs_dir, &target_dir).map_err(|e| format!("failed to rename folder: {e}"))?;
+        {
+            let _warmup_guard = self
+                .cache_purge_lock
+                .write()
+                .expect("cache purge lock poisoned");
+            fs::rename(&abs_dir, &target_dir)
+                .map_err(|e| format!("failed to rename folder: {e}"))?;
+        }
 
         let new_rel = match parent_relative_path(&rel_path) {
             Some(p) if !p.is_empty() => format!("{p}/{valid_name}"),
@@ -1010,7 +1017,13 @@ impl CatalogService {
             .to_string();
         let files_count = count_regular_files_no_symlinks(&abs_dir);
 
-        self.trash.trash_dir(&abs_dir)?;
+        {
+            let _warmup_guard = self
+                .cache_purge_lock
+                .write()
+                .expect("cache purge lock poisoned");
+            self.trash.trash_dir(&abs_dir)?;
+        }
         let _ = self.rescan_library(&lib_id);
 
         Ok(FolderOpResult {
