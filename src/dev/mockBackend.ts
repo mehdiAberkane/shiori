@@ -8,6 +8,7 @@ import {
   type FolderOpMode,
   type FolderOpResult,
   type ImageEntry,
+  type ImageSearchHit,
   type LibraryScanSummary,
   type LibrarySummary,
   type ReadingProgress,
@@ -848,6 +849,36 @@ export function mockListFavoriteFolders(): string[] {
     .filter(([, meta]) => meta.favorite)
     .map(([id]) => id)
     .sort();
+}
+
+export function mockSearchGlobalImages(
+  query: string,
+  limit = 20,
+): ImageSearchHit[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle || limit <= 0) return [];
+  const hits: ImageSearchHit[] = [];
+  for (const lib of state.libraries) {
+    const folders = state.foldersByLibrary[lib.id] ?? [];
+    for (const folder of folders) {
+      const imgs = state.imagesByFolder[folder.id] ?? [];
+      for (let i = 0; i < imgs.length; i++) {
+        if (imgs[i].name.toLowerCase().includes(needle)) {
+          hits.push({
+            imageId: imgs[i].id,
+            imageName: imgs[i].name,
+            pageIndex: i,
+            folderId: folder.id,
+            folderName: folder.name,
+            libraryId: lib.id,
+            libraryName: lib.name,
+          });
+          if (hits.length >= limit) return hits;
+        }
+      }
+    }
+  }
+  return hits;
 }
 
 export function mockSvgCoverDataUri(imageId: string): string {

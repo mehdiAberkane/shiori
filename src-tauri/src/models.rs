@@ -88,3 +88,15 @@ pub struct ReadingProgress {
     pub completed: bool,
     pub updated_at_ms: u64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSearchHit {
+    pub image_id: String,
+    pub image_name: String,
+    pub page_index: usize,
+    pub folder_id: String,
+    pub folder_name: String,
+    pub library_id: String,
+    pub library_name: String,
+}

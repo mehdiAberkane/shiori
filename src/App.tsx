@@ -17,6 +17,7 @@ import {
   Star,
   X,
 } from "lucide-react";
+import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
 import {
   FolderContextMenu,
@@ -27,6 +28,7 @@ import {
 import { ImageViewer } from "./components/ImageViewer";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { SettingsModal } from "./components/SettingsModal";
+import { ShortcutsHelpModal } from "./components/ShortcutsHelpModal";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
 import { VirtualizedImageGrid } from "./components/VirtualizedImageGrid";
 import {
@@ -46,6 +48,10 @@ import {
   pushFolderHistory,
 } from "./lib/folderHistory";
 import {
+  type GlobalFolderItem,
+  normalizeForSearch,
+} from "./lib/globalSearch";
+import {
   findAdjacentReadableFolder,
   getFolderReadingStatus,
   getResumePageIndex,
@@ -55,6 +61,7 @@ import {
   type AppSettings,
   type FolderEntry,
   type ImageEntry,
+  type ImageSearchHit,
   type LibrarySummary,
   type ReadingProgress,
   type ScanProgressEvent,
@@ -78,6 +85,7 @@ import {
   renameFolder,
   rescanLibrary,
   resetAppSettings,
+  searchGlobalImages,
   setFolderFavorite,
   setFolderReadStatus,
   subscribeScanEvents,
@@ -87,6 +95,7 @@ import {
 } from "./services/backend";
 import {
   DEFAULT_APP_SETTINGS,
+  type DefaultReadingMode,
   type FolderClipboard,
   type FolderViewMode,
 } from "./types/catalog";
@@ -127,6 +136,10 @@ export function App() {
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [globalFolders, setGlobalFolders] = useState<GlobalFolderItem[]>([]);
+  const [recentFolderIds, setRecentFolderIds] = useState<string[]>([]);
   const [cacheStats, setCacheStats] = useState<ThumbnailCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
 
@@ -404,6 +417,10 @@ export function App() {
       const requestSeq = ++folderRequestSeqRef.current;
       setErrorMessage(null);
       setCurrentFolderId(folder.id);
+      setRecentFolderIds((prev) => [
+        folder.id,
+        ...prev.filter((id) => id !== folder.id),
+      ].slice(0, 20));
       if (options?.recordHistory !== false) {
         commitFolderHistory(
           pushFolderHistory(folderHistoryRef.current, folder.id),
@@ -715,6 +732,12 @@ export function App() {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
         if (currentFolder) {
           event.preventDefault();
@@ -742,6 +765,12 @@ export function App() {
         target?.tagName === "TEXTAREA" ||
         target?.tagName === "SELECT";
       if (inInput) return;
+
+      if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
         if (currentFolder && currentFolder.parentId !== null) {
@@ -981,6 +1010,137 @@ export function App() {
       handleUpdateSettings({ ...appSettings, folderViewMode: mode });
     },
     [appSettings, handleUpdateSettings],
+  );
+
+  // Refresh cross-library folder index whenever Command Palette opens
+  useEffect(() => {
+    if (!paletteOpen) return;
+    let active = true;
+    void Promise.all(
+      libraries.map(async (lib) => {
+        const libFolders = await listLibraryFolders(lib.id);
+        return libFolders
+          .filter((f) => f.parentId !== null)
+          .map<GlobalFolderItem>((f) => ({
+            folderId: f.id,
+            folderName: f.name,
+            relativePath: f.relativePath,
+            libraryId: lib.id,
+            libraryName: lib.name,
+            imageCount: f.imageCount,
+            subfolderCount: f.subfolderCount,
+            normName: normalizeForSearch(f.name),
+            normPath: normalizeForSearch(f.relativePath),
+          }));
+      }),
+    )
+      .then((chunks) => {
+        if (active) setGlobalFolders(chunks.flat());
+      })
+      .catch(() => {
+        // Ignore transient palette load errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [libraries, paletteOpen]);
+
+  const navigateToGlobalFolder = useCallback(
+    async (
+      libraryId: string,
+      folderId: string,
+      openAtPageIndex?: number,
+    ) => {
+      let targetFolders = folders;
+      if (libraryId !== selectedLibraryIdRef.current) {
+        setSelectedLibraryId(libraryId);
+        targetFolders = await listLibraryFolders(libraryId);
+        setFolders(targetFolders);
+      }
+      const nextIndex = buildFolderIndex(targetFolders);
+      const target = nextIndex.byId.get(folderId);
+      if (!target) return;
+      await openFolderById(target, nextIndex);
+      if (openAtPageIndex !== undefined && target.imageCount > 0) {
+        setViewerPageIndex(
+          Math.max(0, Math.min(openAtPageIndex, target.imageCount - 1)),
+        );
+      }
+    },
+    [folders, openFolderById],
+  );
+
+  const handleSelectGlobalFolder = useCallback(
+    (item: GlobalFolderItem) => {
+      setFavoritesOnly(false);
+      void navigateToGlobalFolder(item.libraryId, item.folderId);
+    },
+    [navigateToGlobalFolder],
+  );
+
+  const handleSelectGlobalImage = useCallback(
+    (hit: ImageSearchHit) => {
+      setFavoritesOnly(false);
+      void navigateToGlobalFolder(hit.libraryId, hit.folderId, hit.pageIndex);
+    },
+    [navigateToGlobalFolder],
+  );
+
+  const mostRecentProgress = useMemo(() => {
+    let best: ReadingProgress | null = null;
+    for (const entry of Object.values(progressByFolder)) {
+      if (!best || entry.updatedAtMs > best.updatedAtMs) {
+        best = entry;
+      }
+    }
+    return best;
+  }, [progressByFolder]);
+
+  const handleResumeLastReading = useCallback(() => {
+    if (!mostRecentProgress) return;
+    const match = globalFolders.find(
+      (f) => f.folderId === mostRecentProgress.folderId,
+    );
+    const libId = match?.libraryId ?? selectedLibraryIdRef.current;
+    if (!libId) return;
+    const resumeIdx = getResumePageIndex(
+      mostRecentProgress,
+      mostRecentProgress.totalPages,
+    );
+    void navigateToGlobalFolder(libId, mostRecentProgress.folderId, resumeIdx);
+  }, [globalFolders, mostRecentProgress, navigateToGlobalFolder]);
+
+  const handleOpenRandomFolder = useCallback(() => {
+    const readable =
+      globalFolders.length > 0
+        ? globalFolders.filter((f) => f.imageCount > 0)
+        : folders
+            .filter((f) => f.imageCount > 0 && selectedLibraryIdRef.current)
+            .map<GlobalFolderItem>((f) => ({
+              folderId: f.id,
+              folderName: f.name,
+              relativePath: f.relativePath,
+              libraryId: selectedLibraryIdRef.current!,
+              libraryName: "",
+              imageCount: f.imageCount,
+              subfolderCount: f.subfolderCount,
+            }));
+    if (readable.length === 0) return;
+    const chosen = readable[Math.floor(Math.random() * readable.length)];
+    void navigateToGlobalFolder(chosen.libraryId, chosen.folderId);
+  }, [folders, globalFolders, navigateToGlobalFolder]);
+
+  const handleChangeDefaultReadingMode = useCallback(
+    (mode: DefaultReadingMode) => {
+      handleUpdateSettings({ ...appSettings, defaultReadingMode: mode });
+      setStatusBanner(`Mode de lecture par défaut : ${mode}.`);
+    },
+    [appSettings, handleUpdateSettings],
+  );
+
+  const handleSearchPaletteImages = useCallback(
+    (q: string) => searchGlobalImages(q, 20),
+    [],
   );
 
   const handleResetSettings = useCallback(() => {
@@ -1498,6 +1658,28 @@ export function App() {
           onConfirm={() => void handleConfirmTrash()}
         />
       )}
+
+      <CommandPalette
+        open={paletteOpen}
+        folders={globalFolders}
+        recentFolderIds={recentFolderIds}
+        canResumeLastReading={mostRecentProgress !== null}
+        onClose={() => setPaletteOpen(false)}
+        onSelectFolder={handleSelectGlobalFolder}
+        onSelectImage={handleSelectGlobalImage}
+        onSearchImages={handleSearchPaletteImages}
+        onResumeLastReading={handleResumeLastReading}
+        onOpenRandomFolder={handleOpenRandomFolder}
+        onAddLibrary={onAddLibraryClick}
+        onOpenSettings={handleOpenSettings}
+        onChangeDefaultReadingMode={handleChangeDefaultReadingMode}
+        onOpenShortcutsHelp={() => setShortcutsOpen(true)}
+      />
+
+      <ShortcutsHelpModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
 
       <SettingsModal
         open={settingsOpen}

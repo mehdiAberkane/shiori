@@ -19,6 +19,7 @@ import {
   mockRenameFolder,
   mockRescanLibrary,
   mockResetAppSettings,
+  mockSearchGlobalImages,
   mockSetFolderFavorite,
   mockSetFolderReadStatus,
   mockSvgCoverDataUri,
@@ -35,6 +36,7 @@ import type {
   FolderOpMode,
   FolderOpResult,
   ImageEntry,
+  ImageSearchHit,
   LibraryScanSummary,
   LibrarySummary,
   ReadingProgress,
@@ -53,6 +55,7 @@ export type {
   FolderOpMode,
   FolderOpResult,
   ImageEntry,
+  ImageSearchHit,
   LibraryScanSummary,
   LibrarySummary,
   ReadingProgress,
@@ -343,6 +346,16 @@ export async function setFolderFavorite(
     return mockSetFolderFavorite(folderId, favorite).favorite;
   }
   return invoke<boolean>("set_folder_favorite", { folderId, favorite });
+}
+
+export async function searchGlobalImages(
+  query: string,
+  limit = 20,
+): Promise<ImageSearchHit[]> {
+  if (!isTauri()) {
+    return mockSearchGlobalImages(query, limit);
+  }
+  return invoke<ImageSearchHit[]>("search_global_images", { query, limit });
 }
 
 export async function subscribeScanEvents(handlers: {

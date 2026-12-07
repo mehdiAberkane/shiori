@@ -22,8 +22,8 @@ use crate::metadata_store::{
     ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
 use crate::models::{
-    FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, SUPPORTED_IMAGE_EXTENSIONS,
-    ScanDoneEvent, ScanProgressEvent,
+    FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
+    SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent, ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
@@ -332,6 +332,55 @@ impl CatalogService {
                 .map_err(|e| format!("failed to create thumbnail cache directory: {e}"))?;
         }
         Ok(stats.file_count)
+    }
+
+    /// Searches indexed image filenames across all registered libraries (case-insensitive).
+    #[must_use]
+    pub fn search_global_images(&self, query: &str, limit: usize) -> Vec<ImageSearchHit> {
+        let needle = query.trim().to_ascii_lowercase();
+        if needle.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let max_hits = limit.min(100);
+        let guard = self.state.read().expect("catalog state poisoned");
+        let lib_names: HashMap<&str, &str> = guard
+            .libraries
+            .iter()
+            .map(|l| (l.id.as_str(), l.name.as_str()))
+            .collect();
+
+        let mut hits = Vec::new();
+        for (lib_id, folders) in &guard.folders_by_library {
+            let lib_name = lib_names
+                .get(lib_id.as_str())
+                .copied()
+                .unwrap_or("Bibliothèque");
+            for folder in folders.iter() {
+                if folder.image_count == 0 {
+                    continue;
+                }
+                let Some(images) = guard.images_by_folder.get(&folder.id) else {
+                    continue;
+                };
+                for (page_index, img) in images.iter().enumerate() {
+                    if img.name.to_ascii_lowercase().contains(&needle) {
+                        hits.push(ImageSearchHit {
+                            image_id: img.id.to_string_id(),
+                            image_name: img.name.to_string(),
+                            page_index,
+                            folder_id: folder.id.clone(),
+                            folder_name: folder.name.clone(),
+                            library_id: lib_id.clone(),
+                            library_name: lib_name.to_string(),
+                        });
+                        if hits.len() >= max_hits {
+                            return hits;
+                        }
+                    }
+                }
+            }
+        }
+        hits
     }
 
     #[must_use]

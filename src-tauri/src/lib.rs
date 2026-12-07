@@ -21,8 +21,8 @@ use catalog::{CatalogService, NativeFolderPicker};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use metadata_store::MetadataStore;
 use models::{
-    AppInfo, FolderEntry, ImageEntry, LibraryScanSummary, LibrarySummary, ReadingProgress,
-    SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
+    AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
+    ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
 use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
 use settings::{AppSettings, SettingsStore, ThumbnailCacheStats};
@@ -117,6 +117,19 @@ async fn list_folder_images(
     tauri::async_runtime::spawn_blocking(move || service.list_folder_images(&folder_id))
         .await
         .map_err(|e| format!("folder images task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn search_global_images(
+    catalog: State<'_, Arc<CatalogService>>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ImageSearchHit>, String> {
+    let service = Arc::clone(&catalog);
+    let max_hits = limit.unwrap_or(20);
+    tauri::async_runtime::spawn_blocking(move || service.search_global_images(&query, max_hits))
+        .await
+        .map_err(|e| format!("global image search task failed: {e}"))
 }
 
 #[tauri::command]
@@ -538,6 +551,7 @@ pub fn run() {
             rescan_library,
             list_library_folders,
             list_folder_images,
+            search_global_images,
             list_reading_progress,
             update_reading_progress,
             set_folder_read_status,
