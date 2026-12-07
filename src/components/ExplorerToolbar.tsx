@@ -242,6 +242,7 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
           className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500/60 focus:outline-none"
         >
           <option value="natural">Tri naturel</option>
+          <option value="added">Date d&apos;ajout</option>
           <option value="rating">Note (étoiles)</option>
           <option value="pages">Nombre de pages</option>
           <option value="progress">Progression</option>

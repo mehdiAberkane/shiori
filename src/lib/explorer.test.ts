@@ -101,6 +101,24 @@ describe("explorer logic", () => {
     expect(byPagesDesc.map((f) => f.name)).toEqual(["Chapitre 10", "Chapitre 2"]);
   });
 
+  it("sorts folders by addedAtMs ascending/descending with natural tie-breaking (SHI-13)", () => {
+    const datedFolders: FolderEntry[] = [
+      makeFolder({ id: "root", parentId: null, name: "Root", relativePath: "" }),
+      makeFolder({ id: "a", name: "Chapitre 10", addedAtMs: 2_000 }),
+      makeFolder({ id: "b", name: "Chapitre 2", addedAtMs: 2_000 }),
+      makeFolder({ id: "c", name: "Chapitre 1", addedAtMs: 1_000 }),
+      makeFolder({ id: "d", name: "Chapitre 3", addedAtMs: 3_000 }),
+    ];
+    const index = buildFolderIndex(datedFolders);
+
+    expect(
+      getVisibleFolders(index, "root", "", "added", "asc").map((f) => f.id),
+    ).toEqual(["c", "b", "a", "d"]);
+    expect(
+      getVisibleFolders(index, "root", "", "added", "desc").map((f) => f.id),
+    ).toEqual(["d", "a", "b", "c"]);
+  });
+
   it("computes tight virtual windows and handles 3000 folders smoothly", () => {
     const large: FolderEntry[] = [
       makeFolder({
