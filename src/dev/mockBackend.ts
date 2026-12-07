@@ -183,6 +183,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 2,
           totalImageCount: 8,
           coverImageId: "img_demo_ch1_1",
+          addedAtMs: 1_760_000_000_000,
         },
         {
           id: berserkId,
@@ -194,6 +195,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 1,
           totalImageCount: 2,
           coverImageId: "img_demo_ber_1",
+          addedAtMs: 1_760_000_100_000,
         },
         {
           id: arcOrId,
@@ -205,6 +207,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 0,
           totalImageCount: 2,
           coverImageId: "img_demo_ber_1",
+          addedAtMs: 1_760_000_150_000,
         },
         {
           id: opId,
@@ -216,6 +219,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 3,
           totalImageCount: 6,
           coverImageId: "img_demo_ch1_1",
+          addedAtMs: 1_760_000_200_000,
         },
         {
           id: ch1Id,
@@ -227,6 +231,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 0,
           totalImageCount: 3,
           coverImageId: "img_demo_ch1_1",
+          addedAtMs: 1_760_000_210_000,
         },
         {
           id: ch2Id,
@@ -238,6 +243,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 0,
           totalImageCount: 2,
           coverImageId: "img_demo_ch2_1",
+          addedAtMs: 1_760_000_220_000,
         },
         {
           id: ch10Id,
@@ -249,6 +255,7 @@ function buildInitialMockData(): MockDataset {
           subfolderCount: 0,
           totalImageCount: 1,
           coverImageId: "img_demo_ch10_1",
+          addedAtMs: 1_760_000_230_000,
         },
       ],
     },

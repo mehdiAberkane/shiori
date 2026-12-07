@@ -187,6 +187,7 @@ struct CachedDirMeta {
     folder_id: String,
     name: String,
     dir_modified_ms: u64,
+    dir_added_at_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -1578,6 +1579,7 @@ fn hydrated_dirs_from_persisted(
             name: dir.name,
             relative_path: dir.relative_path,
             dir_modified_ms: dir.dir_modified_ms,
+            dir_added_at_ms: dir.dir_modified_ms,
             images: Arc::new(
                 dir.images
                     .into_iter()
@@ -1616,6 +1618,7 @@ fn apply_scanned_dirs_to_state(
                 folder_id: dir.folder_id.clone(),
                 name: dir.name.clone(),
                 dir_modified_ms: dir.dir_modified_ms,
+                dir_added_at_ms: dir.dir_added_at_ms,
             },
         );
     }
@@ -1707,6 +1710,11 @@ fn apply_scanned_dirs_to_state(
             subfolder_count: children_indices[idx].len(),
             total_image_count: total_counts[idx],
             cover_image_id: covers[idx].clone(),
+            added_at_ms: if dir.dir_added_at_ms > 0 {
+                dir.dir_added_at_ms
+            } else {
+                dir.dir_modified_ms
+            },
         };
         folder_entries.push(folder_entry);
 
@@ -1796,7 +1804,24 @@ struct ScannedDir {
     name: String,
     relative_path: String,
     dir_modified_ms: u64,
+    dir_added_at_ms: u64,
     images: Arc<Vec<StoredImage>>,
+}
+
+fn extract_added_at_ms(meta: &fs::Metadata, fallback_ms: u64) -> u64 {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .filter(|&ms| ms > 0)
+        .or_else(|| {
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| u64::try_from(d.as_millis()).ok())
+                .filter(|&ms| ms > 0)
+        })
+        .unwrap_or(fallback_ms)
 }
 
 struct RecursiveScanCtx<'a, F> {
@@ -1923,11 +1948,13 @@ where
                     name: cached.name.clone(),
                     relative_path: archive_rel,
                     dir_modified_ms: cached.dir_modified_ms,
+                    dir_added_at_ms: cached.dir_added_at_ms,
                     images: cached_imgs,
                 });
             } else if let Ok(entries) = inspect_zip_archive(&path)
                 && !entries.is_empty()
             {
+                let archive_added_at_ms = extract_added_at_ms(&meta, archive_mtime);
                 let folder_id =
                     hash_prefixed_id("fld", &format!("{}:{archive_rel}", ctx.library_id));
                 let archived_images: Vec<StoredImage> = entries
@@ -1954,6 +1981,7 @@ where
                     name: archive_name.to_string(),
                     relative_path: archive_rel,
                     dir_modified_ms: archive_mtime,
+                    dir_added_at_ms: archive_added_at_ms,
                     images: Arc::new(archived_images),
                 });
             }
@@ -2037,6 +2065,7 @@ where
             name: cached.name.clone(),
             relative_path: rel_norm,
             dir_modified_ms: cached.dir_modified_ms,
+            dir_added_at_ms: cached.dir_added_at_ms,
             images: cached_images,
         }
     } else {
@@ -2044,6 +2073,9 @@ where
         if prev_images_slice != Some(images.as_slice()) {
             ctx.any_content_changed.fetch_add(1, Ordering::Relaxed);
         }
+        let dir_added_at_ms = fs::metadata(dir_path).ok().map_or(dir_modified_ms, |m| {
+            extract_added_at_ms(&m, dir_modified_ms)
+        });
         let name = dir_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -2055,6 +2087,7 @@ where
             name,
             relative_path: rel_norm,
             dir_modified_ms,
+            dir_added_at_ms,
             images: Arc::new(images),
         }
     };
@@ -3314,6 +3347,33 @@ mod tests {
             service.startup_warnings().len(),
             2,
             "drive root and overlapping entry must each be reported"
+        );
+    }
+
+    #[test]
+    fn exposes_folder_added_at_timestamp_in_folder_entry() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("MangaDates");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("01.png"));
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(lib_root)])))
+                .expect("init catalog");
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let entry = added
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapitre 1")
+            .expect("chapter entry");
+        assert!(
+            entry.added_at_ms > 0,
+            "FolderEntry must expose non-zero added_at_ms"
         );
     }
 }

@@ -34,6 +34,7 @@ pub struct FolderEntry {
     pub subfolder_count: usize,
     pub total_image_count: usize,
     pub cover_image_id: Option<String>,
+    pub added_at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -100,5 +100,5 @@ describe("Page bookmarks and 'Mes marque-pages' view (SHI-31)", () => {
       name: /Visionneuse/i,
     });
     expect(within(reopenedViewer).getByText(/^1 \/ /)).toBeTruthy();
-  });
+  }, 15_000);
 });

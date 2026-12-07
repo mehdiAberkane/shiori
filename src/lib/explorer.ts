@@ -2,6 +2,7 @@ import type { FolderEntry, FolderMetadata, ReadingProgress } from "../types/cata
 
 export type FolderSortMode =
   | "natural"
+  | "added"
   | "pages"
   | "subfolders"
   | "rating"
@@ -151,7 +152,9 @@ export function sortFolders(
   const factor = direction === "asc" ? 1 : -1;
   return [...folders].sort((a, b) => {
     let diff = 0;
-    if (mode === "pages") {
+    if (mode === "added") {
+      diff = (a.addedAtMs ?? 0) - (b.addedAtMs ?? 0);
+    } else if (mode === "pages") {
       diff = a.totalImageCount - b.totalImageCount;
     } else if (mode === "subfolders") {
       diff = a.subfolderCount - b.subfolderCount;
