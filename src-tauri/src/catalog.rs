@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::archives::{inspect_zip_archive, is_supported_archive_extension, read_zip_entry_bytes};
+use crate::archives::{inspect_archive, is_supported_archive_extension, read_archive_entry_bytes};
 use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
@@ -1244,7 +1244,7 @@ impl CatalogService {
             return Ok(hit);
         }
         let rect = if let Some(entry_idx) = record.archive_entry_index {
-            let bytes = read_zip_entry_bytes(&record.absolute_path, entry_idx)?;
+            let bytes = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
             detect_margins_from_bytes(&bytes)?
         } else {
             detect_margins_from_path(&record.absolute_path)?
@@ -1815,7 +1815,8 @@ impl CatalogService {
                         }
                         let lib_cache = library_cache_dir(&thumbs_root, &rec.library_id);
                         if let Some(entry_idx) = rec.archive_entry_index {
-                            if let Ok(raw) = read_zip_entry_bytes(&rec.absolute_path, entry_idx) {
+                            if let Ok(raw) = read_archive_entry_bytes(&rec.absolute_path, entry_idx)
+                            {
                                 let _ = get_or_create_thumbnail_from_bytes(
                                     &lib_cache,
                                     &rec.image_id,
@@ -2240,7 +2241,7 @@ where
                     dir_added_at_ms: cached.dir_added_at_ms,
                     images: cached_imgs,
                 });
-            } else if let Ok(entries) = inspect_zip_archive(&path)
+            } else if let Ok(entries) = inspect_archive(&path)
                 && !entries.is_empty()
             {
                 let archive_added_at_ms = extract_added_at_ms(&meta, archive_mtime);

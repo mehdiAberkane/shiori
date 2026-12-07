@@ -37,9 +37,9 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["cbz"],
+        "ext": ["cbz", "7z"],
         "name": "Comic Book Archive",
-        "description": "Archive de manga / bande dessinée (CBZ)",
+        "description": "Archive de manga / bande dessinée (CBZ / 7Z)",
         "role": "Viewer"
       }
     ],
