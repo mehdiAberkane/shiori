@@ -7,6 +7,7 @@ fn main() {
         "rescan_library",
         "list_library_folders",
         "list_folder_images",
+        "search_global_images",
         "list_reading_progress",
         "update_reading_progress",
         "set_folder_read_status",

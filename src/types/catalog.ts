@@ -159,3 +159,13 @@ export interface ThumbnailCacheStats {
   totalBytes: number;
   fileCount: number;
 }
+
+export interface ImageSearchHit {
+  imageId: string;
+  imageName: string;
+  pageIndex: number;
+  folderId: string;
+  folderName: string;
+  libraryId: string;
+  libraryName: string;
+}
