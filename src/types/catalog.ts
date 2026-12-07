@@ -98,3 +98,14 @@ export interface FolderClipboard {
   folderName: string;
   mode: FolderOpMode;
 }
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseNotes: string;
+  releaseUrl: string;
+  installerName: string | null;
+  installerUrl: string | null;
+  checksumsUrl: string | null;
+}

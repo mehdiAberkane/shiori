@@ -9,6 +9,7 @@ pub mod protocol;
 pub mod reading_progress;
 pub mod thumb_queue;
 pub mod thumbnails;
+pub mod updater;
 pub mod view_cache;
 
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ use models::{
 use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State};
+use updater::UpdateInfo;
 
 #[must_use]
 pub fn build_app_info() -> AppInfo {
@@ -210,6 +212,34 @@ async fn export_folder_via_dialog(
     .map_err(|e| format!("folder export task failed: {e}"))?
 }
 
+#[tauri::command]
+async fn check_for_update() -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(updater::check_for_update)
+        .await
+        .map_err(|e| format!("update check task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn install_latest_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("failed to resolve local data directory: {e}"))?;
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_launch_update(&data_dir)
+    })
+    .await
+    .map_err(|e| format!("update install task failed: {e}"))??;
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        app_handle.exit(0);
+    });
+
+    Ok(info)
+}
+
 /// Starts the Tauri application runtime.
 ///
 /// # Panics
@@ -322,6 +352,8 @@ pub fn run() {
             trash_folder,
             copy_or_move_folder,
             export_folder_via_dialog,
+            check_for_update,
+            install_latest_update,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { FolderPlus, HardDrive, RefreshCw, Trash2 } from "lucide-react";
+import { Download, FolderPlus, HardDrive, RefreshCw, Trash2 } from "lucide-react";
 import type { FolderIndex } from "../lib/explorer";
 import type { AppInfo, FolderEntry, LibrarySummary } from "../types/catalog";
 import { FolderTree } from "./FolderTree";
@@ -18,6 +18,8 @@ interface LibrarySidebarProps {
   onRemoveLibrary: (libraryId: string) => void;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (folder: FolderEntry) => void;
+  checkingUpdate?: boolean;
+  onCheckUpdate?: () => void;
 }
 
 export const LibrarySidebar = memo(function LibrarySidebar({
@@ -34,6 +36,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onRemoveLibrary,
   onToggleExpand,
   onSelectFolder,
+  checkingUpdate = false,
+  onCheckUpdate,
 }: LibrarySidebarProps) {
   return (
     <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50">
@@ -160,6 +164,22 @@ export const LibrarySidebar = memo(function LibrarySidebar({
           </div>
         )}
       </div>
+
+      {onCheckUpdate && (
+        <div className="border-t border-zinc-800/80 px-3 py-2.5">
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={onCheckUpdate}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+            {checkingUpdate
+              ? "Recherche de mise à jour…"
+              : "Rechercher une mise à jour"}
+          </button>
+        </div>
+      )}
     </aside>
   );
 });

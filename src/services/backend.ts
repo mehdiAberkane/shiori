@@ -2,9 +2,11 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
+  mockCheckForUpdate,
   mockCopyOrMoveFolder,
   mockExportFolderViaDialog,
   mockGetAppInfo,
+  mockInstallLatestUpdate,
   mockListFolderImages,
   mockListLibraries,
   mockListLibraryFolders,
@@ -31,6 +33,7 @@ import type {
   ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
+  UpdateInfo,
 } from "../types/catalog";
 
 export type {
@@ -46,6 +49,7 @@ export type {
   ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
+  UpdateInfo,
 };
 
 const SHIORI_PROTOCOL_ORIGIN = "http://shiori.localhost";
@@ -260,6 +264,20 @@ export async function exportFolderViaDialog(
     mode,
     conflictPolicy,
   });
+}
+
+export async function checkForUpdate(): Promise<UpdateInfo> {
+  if (!isTauri()) {
+    return mockCheckForUpdate();
+  }
+  return invoke<UpdateInfo>("check_for_update");
+}
+
+export async function installLatestUpdate(): Promise<UpdateInfo> {
+  if (!isTauri()) {
+    return mockInstallLatestUpdate();
+  }
+  return invoke<UpdateInfo>("install_latest_update");
 }
 
 export async function subscribeScanEvents(handlers: {
