@@ -21,6 +21,7 @@ import { BookmarksModal } from "./components/BookmarksModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
 import { FolderMetadataBar } from "./components/FolderMetadataBar";
+import { HomeView } from "./components/HomeView";
 import {
   FolderContextMenu,
   type FolderContextMenuState,
@@ -42,6 +43,7 @@ import {
   sortFolders,
 } from "./lib/explorer";
 import { type TagColorKey, pickRandomFolder } from "./lib/folderTags";
+import { buildHomeDashboard } from "./lib/homeDashboard";
 import {
   type FolderHistoryState,
   canGoBackFolderHistory,
@@ -172,6 +174,7 @@ export function App() {
   );
   const [bookmarks, setBookmarks] = useState<PageBookmark[]>([]);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [homeOpen, setHomeOpen] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -887,6 +890,9 @@ export function App() {
           event.preventDefault();
           void openFolderById(parent);
         }
+      } else if (event.altKey && event.key.toLowerCase() === "h") {
+        event.preventDefault();
+        setHomeOpen((prev) => !prev);
       } else if (event.altKey && event.key === "ArrowLeft") {
         event.preventDefault();
         handleHistoryBack();
@@ -1342,6 +1348,29 @@ export function App() {
     [currentFolder, metadataByFolder],
   );
 
+  const homeDashboard = useMemo(
+    () => buildHomeDashboard(folders, progressByFolder),
+    [folders, progressByFolder],
+  );
+
+  const handleResumeFromHome = useCallback(
+    (folder: FolderEntry, pageIndex: number) => {
+      setHomeOpen(false);
+      setFavoritesOnly(false);
+      void navigateToGlobalFolder(folder.libraryId, folder.id, pageIndex);
+    },
+    [navigateToGlobalFolder],
+  );
+
+  const handleOpenFolderFromHome = useCallback(
+    (folder: FolderEntry) => {
+      setHomeOpen(false);
+      setFavoritesOnly(false);
+      void openFolderById(folder);
+    },
+    [openFolderById],
+  );
+
   const handleOpenFilteredRandomFolder = useCallback(() => {
     const candidates =
       visibleFolders.length > 0 ? visibleFolders : folderIndex.allNonRoot;
@@ -1673,12 +1702,20 @@ export function App() {
         currentFolderId={currentFolder?.id ?? null}
         expandedIds={expandedIds}
         onAddLibrary={onAddLibraryClick}
-        onSelectLibrary={onSelectLibraryClick}
+        onSelectLibrary={(id) => {
+          setHomeOpen(false);
+          onSelectLibraryClick(id);
+        }}
         onRescanLibrary={onRescanLibraryClick}
         onRemoveLibrary={onRemoveLibraryClick}
         onToggleExpand={handleToggleExpand}
-        onSelectFolder={handleOpenFolder}
+        onSelectFolder={(folder) => {
+          setHomeOpen(false);
+          handleOpenFolder(folder);
+        }}
         checkingUpdate={checkingUpdate}
+        homeOpen={homeOpen}
+        onToggleHome={() => setHomeOpen((prev) => !prev)}
         bookmarkCount={bookmarks.length}
         onOpenBookmarks={() => setBookmarksOpen(true)}
         onCheckUpdate={onCheckUpdateClick}
@@ -1795,7 +1832,7 @@ export function App() {
           </div>
         )}
 
-        {folders.length > 0 && (
+        {!homeOpen && folders.length > 0 && (
           <ExplorerToolbar
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -1829,7 +1866,7 @@ export function App() {
           />
         )}
 
-        {currentFolder && currentFolder.parentId !== null && (
+        {!homeOpen && currentFolder && currentFolder.parentId !== null && (
           <FolderMetadataBar
             folderName={currentFolder.name}
             rating={metadataByFolder[currentFolder.id]?.rating}
@@ -1842,7 +1879,14 @@ export function App() {
         )}
 
         <div className="flex flex-1 flex-col overflow-hidden">
-          {folders.length === 0 ? (
+          {homeOpen ? (
+            <HomeView
+              dashboard={homeDashboard}
+              onResumeFolder={handleResumeFromHome}
+              onOpenFolder={handleOpenFolderFromHome}
+              onClose={() => setHomeOpen(false)}
+            />
+          ) : folders.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center text-zinc-500">
               <FolderOpen
                 className="mb-3 h-10 w-10 text-zinc-700"
