@@ -88,6 +88,7 @@ import {
 import {
   DEFAULT_APP_SETTINGS,
   type FolderClipboard,
+  type FolderViewMode,
 } from "./types/catalog";
 
 export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
@@ -975,6 +976,13 @@ export function App() {
       });
   }, []);
 
+  const handleFolderViewModeChange = useCallback(
+    (mode: FolderViewMode) => {
+      handleUpdateSettings({ ...appSettings, folderViewMode: mode });
+    },
+    [appSettings, handleUpdateSettings],
+  );
+
   const handleResetSettings = useCallback(() => {
     void resetAppSettings()
       .then((defaults) => {
@@ -1311,6 +1319,8 @@ export function App() {
             favoritesOnly={favoritesOnly}
             favoritesCount={favoritesInLibraryCount}
             onToggleFavoritesOnly={handleToggleFavoritesOnly}
+            folderViewMode={appSettings.folderViewMode}
+            onFolderViewModeChange={handleFolderViewModeChange}
             onHistoryBack={handleHistoryBack}
             onHistoryForward={handleHistoryForward}
             onOpenFolder={handleOpenFolder}
@@ -1367,6 +1377,7 @@ export function App() {
                         progressByFolder={progressByFolder}
                         favoriteIds={favoriteIds}
                         gridDensity={appSettings.gridDensity}
+                        viewMode={appSettings.folderViewMode}
                         onOpenFolder={handleOpenFolder}
                         onToggleFavorite={handleToggleFavorite}
                         onFolderContextMenu={handleFolderContextMenu}

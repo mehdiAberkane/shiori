@@ -11,7 +11,8 @@ import {
   X,
 } from "lucide-react";
 import type { FolderSortMode, SortDirection } from "../lib/explorer";
-import type { FolderEntry } from "../types/catalog";
+import { FOLDER_VIEW_MODE_OPTIONS } from "../lib/folderViewModes";
+import type { FolderEntry, FolderViewMode } from "../types/catalog";
 
 interface ExplorerToolbarProps {
   canGoBack: boolean;
@@ -25,6 +26,8 @@ interface ExplorerToolbarProps {
   favoritesOnly?: boolean;
   favoritesCount?: number;
   onToggleFavoritesOnly?: () => void;
+  folderViewMode?: FolderViewMode;
+  onFolderViewModeChange?: (mode: FolderViewMode) => void;
   onHistoryBack: () => void;
   onHistoryForward: () => void;
   onOpenFolder: (folder: FolderEntry) => void;
@@ -46,6 +49,8 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
   favoritesOnly = false,
   favoritesCount = 0,
   onToggleFavoritesOnly,
+  folderViewMode = "grid-md",
+  onFolderViewModeChange,
   onHistoryBack,
   onHistoryForward,
   onOpenFolder,
@@ -181,6 +186,23 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
           <option value="pages">Nombre de pages</option>
           <option value="subfolders">Sous-dossiers</option>
         </select>
+
+        {onFolderViewModeChange && (
+          <select
+            aria-label="Mode d'affichage des dossiers"
+            value={folderViewMode}
+            onChange={(e) =>
+              onFolderViewModeChange(e.target.value as FolderViewMode)
+            }
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500/60 focus:outline-none"
+          >
+            {FOLDER_VIEW_MODE_OPTIONS.map((opt) => (
+              <option key={opt.mode} value={opt.mode}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        )}
 
         <button
           type="button"

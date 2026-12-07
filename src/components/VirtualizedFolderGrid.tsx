@@ -1,11 +1,17 @@
 import { memo, useCallback } from "react";
 import { CheckCircle2, Folder, Image as ImageIcon, Star } from "lucide-react";
+import { getFolderViewMetrics } from "../lib/folderViewModes";
 import {
   computeProgressPercent,
   getFolderReadingStatus,
 } from "../lib/readingProgress";
 import { getThumbnailUrl } from "../services/backend";
-import type { FolderEntry, GridDensity, ReadingProgress } from "../types/catalog";
+import type {
+  FolderEntry,
+  FolderViewMode,
+  GridDensity,
+  ReadingProgress,
+} from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
 interface VirtualizedFolderGridProps {
@@ -15,6 +21,7 @@ interface VirtualizedFolderGridProps {
   progressByFolder?: Record<string, ReadingProgress>;
   favoriteIds?: ReadonlySet<string>;
   gridDensity?: GridDensity;
+  viewMode?: FolderViewMode;
   onOpenFolder: (folder: FolderEntry) => void;
   onToggleFavorite?: (folder: FolderEntry) => void;
   onFolderContextMenu?: (
@@ -23,15 +30,6 @@ interface VirtualizedFolderGridProps {
   ) => void;
 }
 
-const FOLDER_GRID_METRICS: Record<
-  GridDensity,
-  { minCardWidth: number; gap: number; rowHeight: number }
-> = {
-  compact: { minCardWidth: 146, gap: 12, rowHeight: 248 },
-  normal: { minCardWidth: 178, gap: 16, rowHeight: 296 },
-  comfortable: { minCardWidth: 214, gap: 20, rowHeight: 344 },
-};
-
 interface FolderCardProps {
   folder: FolderEntry;
   active: boolean;
@@ -39,6 +37,7 @@ interface FolderCardProps {
   showRelativePath: boolean;
   progress: ReadingProgress | undefined;
   cardHeight: number;
+  viewMode: FolderViewMode;
   onOpenFolder: (folder: FolderEntry) => void;
   onToggleFavorite?: (folder: FolderEntry) => void;
   onContextMenu?: (
@@ -54,6 +53,7 @@ const FolderCard = memo(function FolderCard({
   showRelativePath,
   progress,
   cardHeight,
+  viewMode,
   onOpenFolder,
   onToggleFavorite,
   onContextMenu,
@@ -68,6 +68,158 @@ const FolderCard = memo(function FolderCard({
     status === "in_progress"
       ? computeProgressPercent(progress, folder.imageCount)
       : 0;
+
+  if (viewMode === "list") {
+    return (
+      <div
+        style={{
+          height: `${cardHeight}px`,
+          contain: "layout style paint",
+        }}
+        className={`group flex items-center gap-2 rounded-lg border px-3 transition-colors ${
+          active
+            ? "border-rose-500 bg-zinc-900 ring-1 ring-rose-500/40"
+            : "border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onOpenFolder(folder)}
+          onContextMenu={
+            onContextMenu
+              ? (e) => {
+                  e.preventDefault();
+                  onContextMenu(folder, e);
+                }
+              : undefined
+          }
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          <Folder className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-100">
+            {folder.name}
+            {showRelativePath && folder.relativePath !== folder.name && (
+              <span className="ml-2 text-xs font-normal text-zinc-500">
+                {folder.relativePath}
+              </span>
+            )}
+          </span>
+          {status === "read" && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+              Lu
+            </span>
+          )}
+          {status === "in_progress" && progress && (
+            <span className="shrink-0 rounded bg-rose-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+              {Math.min(progress.lastPageIndex + 1, folder.imageCount)}/
+              {folder.imageCount}
+            </span>
+          )}
+          <span className="w-24 shrink-0 text-right text-xs text-zinc-400 tabular-nums">
+            {folder.subfolderCount > 0
+              ? `${folder.subfolderCount} ${folder.subfolderCount > 1 ? "dossiers" : "dossier"}`
+              : "—"}
+          </span>
+          <span className="w-20 shrink-0 text-right text-xs text-zinc-400 tabular-nums">
+            {countValue} {countValue > 1 ? "pages" : "page"}
+          </span>
+        </button>
+        {onToggleFavorite && (
+          <button
+            type="button"
+            aria-pressed={favorite}
+            aria-label={
+              favorite
+                ? `Retirer ${folder.name} des favoris`
+                : `Ajouter ${folder.name} aux favoris`
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(folder);
+            }}
+            className={`rounded-md p-1 transition-colors ${
+              favorite
+                ? "text-amber-400 hover:bg-amber-500/20"
+                : "text-zinc-500 hover:text-amber-300"
+            }`}
+          >
+            <Star
+              className="h-3.5 w-3.5"
+              fill={favorite ? "currentColor" : "none"}
+              aria-hidden="true"
+            />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (viewMode === "compact-folders") {
+    return (
+      <div
+        style={{
+          height: `${cardHeight}px`,
+          contain: "layout style paint",
+        }}
+        className={`group flex items-center gap-2 rounded-xl border px-3 transition-colors ${
+          active
+            ? "border-rose-500 bg-zinc-900 ring-1 ring-rose-500/40"
+            : "border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onOpenFolder(folder)}
+          onContextMenu={
+            onContextMenu
+              ? (e) => {
+                  e.preventDefault();
+                  onContextMenu(folder, e);
+                }
+              : undefined
+          }
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        >
+          <Folder className="h-5 w-5 shrink-0 text-rose-400" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-medium text-zinc-100">
+              {folder.name}
+            </p>
+            <p className="truncate text-[11px] text-zinc-400">
+              {countValue} {countValue > 1 ? "pages" : "page"}
+              {isContainer ? ` · ${folder.subfolderCount} doss.` : ""}
+            </p>
+          </div>
+        </button>
+        {onToggleFavorite && (
+          <button
+            type="button"
+            aria-pressed={favorite}
+            aria-label={
+              favorite
+                ? `Retirer ${folder.name} des favoris`
+                : `Ajouter ${folder.name} aux favoris`
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(folder);
+            }}
+            className={`rounded-md p-1 transition-colors ${
+              favorite
+                ? "text-amber-400 hover:bg-amber-500/20"
+                : "text-zinc-500 hover:text-amber-300"
+            }`}
+          >
+            <Star
+              className="h-3.5 w-3.5"
+              fill={favorite ? "currentColor" : "none"}
+              aria-hidden="true"
+            />
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -194,11 +346,12 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   progressByFolder,
   favoriteIds,
   gridDensity = "normal",
+  viewMode = "grid-md",
   onOpenFolder,
   onToggleFavorite,
   onFolderContextMenu,
 }: VirtualizedFolderGridProps) {
-  const metrics = FOLDER_GRID_METRICS[gridDensity];
+  const metrics = getFolderViewMetrics(viewMode, gridDensity);
   const renderItem = useCallback(
     (folder: FolderEntry, _index: number, cardHeight: number) => (
       <FolderCard
@@ -209,6 +362,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         showRelativePath={showRelativePath}
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
+        viewMode={viewMode}
         onOpenFolder={onOpenFolder}
         onToggleFavorite={onToggleFavorite}
         onContextMenu={onFolderContextMenu}
@@ -222,6 +376,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
       progressByFolder,
       selectedFolderId,
       showRelativePath,
+      viewMode,
     ],
   );
 
@@ -231,7 +386,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
       minCardWidth={metrics.minCardWidth}
       rowHeight={metrics.rowHeight}
       gap={metrics.gap}
-      defaultColumns={4}
+      defaultColumns={metrics.defaultColumns}
       testId="virtualized-folder-grid"
       renderItem={renderItem}
     />

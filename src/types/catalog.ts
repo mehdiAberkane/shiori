@@ -113,6 +113,12 @@ export interface UpdateInfo {
 export type ThemeMode = "dark" | "light" | "system";
 export type AccentColor = "rose" | "indigo" | "emerald" | "amber" | "zinc";
 export type GridDensity = "compact" | "normal" | "comfortable";
+export type FolderViewMode =
+  | "grid-lg"
+  | "grid-md"
+  | "grid-sm"
+  | "compact-folders"
+  | "list";
 export type DefaultReadingMode = "single" | "double" | "webtoon";
 export type DefaultReadingDirection = "rtl" | "ltr";
 export type DefaultFitMode = "contain" | "width" | "height" | "actual";
@@ -121,6 +127,7 @@ export interface AppSettings {
   theme: ThemeMode;
   accent: AccentColor;
   gridDensity: GridDensity;
+  folderViewMode: FolderViewMode;
   defaultReadingMode: DefaultReadingMode;
   defaultReadingDirection: DefaultReadingDirection;
   defaultFitMode: DefaultFitMode;
@@ -136,6 +143,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: "dark",
   accent: "rose",
   gridDensity: "normal",
+  folderViewMode: "grid-md",
   defaultReadingMode: "single",
   defaultReadingDirection: "rtl",
   defaultFitMode: "contain",
