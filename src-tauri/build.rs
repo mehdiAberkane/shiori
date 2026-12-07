@@ -18,6 +18,7 @@ fn main() {
         "set_folder_rating",
         "list_tag_colors",
         "set_tag_color",
+        "detect_image_margins",
         "list_bookmarks",
         "upsert_bookmark",
         "remove_bookmark",
