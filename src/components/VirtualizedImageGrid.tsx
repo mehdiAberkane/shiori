@@ -1,17 +1,23 @@
 import { memo, useCallback } from "react";
 import { Film } from "lucide-react";
 import { getThumbnailUrl } from "../services/backend";
-import type { ImageEntry } from "../types/catalog";
+import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
 interface VirtualizedImageGridProps {
   images: readonly ImageEntry[];
+  gridDensity?: GridDensity;
   onOpenPage: (index: number) => void;
 }
 
-const IMAGE_CARD_MIN_WIDTH = 152;
-const IMAGE_GRID_GAP = 12;
-const IMAGE_ROW_HEIGHT = 252;
+const IMAGE_GRID_METRICS: Record<
+  GridDensity,
+  { minCardWidth: number; gap: number; rowHeight: number }
+> = {
+  compact: { minCardWidth: 124, gap: 10, rowHeight: 212 },
+  normal: { minCardWidth: 152, gap: 12, rowHeight: 252 },
+  comfortable: { minCardWidth: 186, gap: 16, rowHeight: 300 },
+};
 
 interface ImageCardProps {
   img: ImageEntry;
@@ -60,8 +66,10 @@ const ImageCard = memo(function ImageCard({
 
 export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   images,
+  gridDensity = "normal",
   onOpenPage,
 }: VirtualizedImageGridProps) {
+  const metrics = IMAGE_GRID_METRICS[gridDensity];
   const renderItem = useCallback(
     (img: ImageEntry, idx: number, cardHeight: number) => (
       <ImageCard
@@ -78,9 +86,9 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   return (
     <VirtualizedGrid
       items={images}
-      minCardWidth={IMAGE_CARD_MIN_WIDTH}
-      rowHeight={IMAGE_ROW_HEIGHT}
-      gap={IMAGE_GRID_GAP}
+      minCardWidth={metrics.minCardWidth}
+      rowHeight={metrics.rowHeight}
+      gap={metrics.gap}
       defaultColumns={6}
       overscanRows={2}
       testId="virtualized-image-grid"

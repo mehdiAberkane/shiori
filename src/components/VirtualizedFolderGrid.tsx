@@ -5,7 +5,7 @@ import {
   getFolderReadingStatus,
 } from "../lib/readingProgress";
 import { getThumbnailUrl } from "../services/backend";
-import type { FolderEntry, ReadingProgress } from "../types/catalog";
+import type { FolderEntry, GridDensity, ReadingProgress } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
 interface VirtualizedFolderGridProps {
@@ -13,6 +13,7 @@ interface VirtualizedFolderGridProps {
   selectedFolderId: string | null;
   showRelativePath: boolean;
   progressByFolder?: Record<string, ReadingProgress>;
+  gridDensity?: GridDensity;
   onOpenFolder: (folder: FolderEntry) => void;
   onFolderContextMenu?: (
     folder: FolderEntry,
@@ -20,9 +21,14 @@ interface VirtualizedFolderGridProps {
   ) => void;
 }
 
-const CARD_MIN_WIDTH = 178;
-const GRID_GAP = 16;
-const ROW_HEIGHT = 296;
+const FOLDER_GRID_METRICS: Record<
+  GridDensity,
+  { minCardWidth: number; gap: number; rowHeight: number }
+> = {
+  compact: { minCardWidth: 146, gap: 12, rowHeight: 248 },
+  normal: { minCardWidth: 178, gap: 16, rowHeight: 296 },
+  comfortable: { minCardWidth: 214, gap: 20, rowHeight: 344 },
+};
 
 interface FolderCardProps {
   folder: FolderEntry;
@@ -150,9 +156,11 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   selectedFolderId,
   showRelativePath,
   progressByFolder,
+  gridDensity = "normal",
   onOpenFolder,
   onFolderContextMenu,
 }: VirtualizedFolderGridProps) {
+  const metrics = FOLDER_GRID_METRICS[gridDensity];
   const renderItem = useCallback(
     (folder: FolderEntry, _index: number, cardHeight: number) => (
       <FolderCard
@@ -178,9 +186,9 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   return (
     <VirtualizedGrid
       items={folders}
-      minCardWidth={CARD_MIN_WIDTH}
-      rowHeight={ROW_HEIGHT}
-      gap={GRID_GAP}
+      minCardWidth={metrics.minCardWidth}
+      rowHeight={metrics.rowHeight}
+      gap={metrics.gap}
       defaultColumns={4}
       testId="virtualized-folder-grid"
       renderItem={renderItem}

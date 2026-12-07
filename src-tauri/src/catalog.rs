@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +26,7 @@ use crate::models::{
     ScanDoneEvent, ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
+use crate::settings::ThumbnailCacheStats;
 use crate::thumb_queue::ThumbnailQueue;
 use crate::thumbnails::{
     DEFAULT_MAX_THUMB_CACHE_BYTES, cleanup_legacy_thumbnails, detect_animated_gif,
@@ -219,7 +220,7 @@ struct CatalogData {
 pub struct CatalogService {
     data_dir: PathBuf,
     thumbnails_dir: Arc<PathBuf>,
-    max_thumb_cache_bytes: u64,
+    max_thumb_cache_bytes: Arc<AtomicU64>,
     thumb_queue: ThumbnailQueue,
     view_cache: ViewVariantCache,
     metadata_store: Option<Arc<MetadataStore>>,
@@ -260,7 +261,7 @@ impl CatalogService {
         Ok(Self {
             data_dir,
             thumbnails_dir: Arc::new(thumbnails_dir),
-            max_thumb_cache_bytes: DEFAULT_MAX_THUMB_CACHE_BYTES,
+            max_thumb_cache_bytes: Arc::new(AtomicU64::new(DEFAULT_MAX_THUMB_CACHE_BYTES)),
             thumb_queue: ThumbnailQueue::new(),
             view_cache: ViewVariantCache::default(),
             metadata_store: None,
@@ -287,9 +288,48 @@ impl CatalogService {
 
     /// Configures the maximum disk budget (in bytes) for the sharded thumbnail cache.
     #[must_use]
-    pub fn with_max_thumb_cache_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_thumb_cache_bytes = max_bytes;
+    pub fn with_max_thumb_cache_bytes(self, max_bytes: u64) -> Self {
+        self.max_thumb_cache_bytes
+            .store(max_bytes, Ordering::Relaxed);
         self
+    }
+
+    /// Updates the maximum disk budget for the thumbnail cache dynamically and enforces it.
+    pub fn set_max_thumb_cache_bytes(&self, max_bytes: u64) {
+        self.max_thumb_cache_bytes
+            .store(max_bytes, Ordering::Relaxed);
+        let _ = enforce_cache_size_limit(&self.thumbnails_dir, max_bytes);
+    }
+
+    /// Returns total disk bytes and file count currently occupied by the thumbnail cache.
+    #[must_use]
+    pub fn thumbnail_cache_stats(&self) -> ThumbnailCacheStats {
+        compute_dir_stats(&self.thumbnails_dir)
+    }
+
+    /// Clears all cached thumbnail files while preserving the root thumbnails directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the cache directory cannot be recreated.
+    pub fn clear_thumbnail_cache(&self) -> Result<u64, String> {
+        let stats = compute_dir_stats(&self.thumbnails_dir);
+        if self.thumbnails_dir.exists() {
+            let entries = fs::read_dir(&*self.thumbnails_dir)
+                .map_err(|e| format!("failed to read thumbnail cache directory: {e}"))?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        } else {
+            fs::create_dir_all(&*self.thumbnails_dir)
+                .map_err(|e| format!("failed to create thumbnail cache directory: {e}"))?;
+        }
+        Ok(stats.file_count)
     }
 
     #[must_use]
@@ -425,7 +465,10 @@ impl CatalogService {
         D: Fn(ScanDoneEvent) + Send + Sync,
     {
         let _ = cleanup_legacy_thumbnails(&self.thumbnails_dir);
-        let _ = enforce_cache_size_limit(&self.thumbnails_dir, self.max_thumb_cache_bytes);
+        let _ = enforce_cache_size_limit(
+            &self.thumbnails_dir,
+            self.max_thumb_cache_bytes.load(Ordering::Relaxed),
+        );
 
         let libraries = {
             let guard = self.state.read().expect("catalog state poisoned");
@@ -1227,7 +1270,7 @@ impl CatalogService {
         // and `rescan_library` return immediately without blocking on image decoding.
         if warm_thumbnails && !cover_targets.is_empty() {
             let thumbs_root = Arc::clone(&self.thumbnails_dir);
-            let max_bytes = self.max_thumb_cache_bytes;
+            let max_bytes = self.max_thumb_cache_bytes.load(Ordering::Relaxed);
             let state_ref = Arc::clone(&self.state);
             let lib_id = stored.id.clone();
             let _ = std::thread::Builder::new()
@@ -1863,6 +1906,32 @@ fn save_stored_libraries_atomic(
     fs::rename(&tmp_path, file_path).map_err(|e| format!("failed to commit libraries.json: {e}"))
 }
 
+fn compute_dir_stats(root: &Path) -> ThumbnailCacheStats {
+    let mut total_bytes: u64 = 0;
+    let mut file_count: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total_bytes = total_bytes.saturating_add(meta.len());
+                file_count = file_count.saturating_add(1);
+            }
+        }
+    }
+    ThumbnailCacheStats {
+        total_bytes,
+        file_count,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2441,5 +2510,30 @@ mod tests {
             .expect("trash");
         assert_eq!(trashed.operation, "trash");
         assert!(!series_a.join("Chapitre 01").exists());
+    }
+
+    #[test]
+    fn reports_and_clears_thumbnail_cache_stats() {
+        let data_dir = tempdir().expect("data dir");
+        let service = CatalogService::new(
+            data_dir.path().to_path_buf(),
+            Box::new(QueuePicker::new(vec![])),
+        )
+        .expect("catalog init");
+
+        let shard = service.thumbnails_dir().join("lib_demo").join("ab");
+        fs::create_dir_all(&shard).expect("create shard");
+        fs::write(shard.join("thumb1.jpg"), vec![0u8; 2048]).expect("write thumb1");
+        fs::write(shard.join("thumb2.jpg"), vec![0u8; 1024]).expect("write thumb2");
+
+        let stats = service.thumbnail_cache_stats();
+        assert_eq!(stats.file_count, 2);
+        assert_eq!(stats.total_bytes, 3072);
+
+        let cleared = service.clear_thumbnail_cache().expect("clear cache");
+        assert_eq!(cleared, 2);
+        let after = service.thumbnail_cache_stats();
+        assert_eq!(after.file_count, 0);
+        assert_eq!(after.total_bytes, 0);
     }
 }

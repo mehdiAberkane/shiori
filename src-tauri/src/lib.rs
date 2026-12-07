@@ -7,6 +7,7 @@ pub mod models;
 pub mod natural_sort;
 pub mod protocol;
 pub mod reading_progress;
+pub mod settings;
 pub mod thumb_queue;
 pub mod thumbnails;
 pub mod updater;
@@ -23,6 +24,7 @@ use models::{
     SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
 use protocol::{ProtocolRequest, handle_protocol_request_with_headers};
+use settings::{AppSettings, SettingsStore, ThumbnailCacheStats};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State};
 use updater::UpdateInfo;
@@ -220,6 +222,62 @@ async fn check_for_update() -> Result<UpdateInfo, String> {
 }
 
 #[tauri::command]
+fn get_app_settings(settings: State<'_, Arc<SettingsStore>>) -> AppSettings {
+    settings.get()
+}
+
+#[tauri::command]
+async fn update_app_settings(
+    settings_store: State<'_, Arc<SettingsStore>>,
+    catalog: State<'_, Arc<CatalogService>>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let saved = settings_store.update(settings)?;
+    let max_bytes = saved.max_thumb_cache_bytes();
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.set_max_thumb_cache_bytes(max_bytes);
+    })
+    .await
+    .map_err(|e| format!("apply cache budget task failed: {e}"))?;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn reset_app_settings(
+    settings_store: State<'_, Arc<SettingsStore>>,
+    catalog: State<'_, Arc<CatalogService>>,
+) -> Result<AppSettings, String> {
+    let saved = settings_store.reset()?;
+    let max_bytes = saved.max_thumb_cache_bytes();
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.set_max_thumb_cache_bytes(max_bytes);
+    })
+    .await
+    .map_err(|e| format!("apply cache budget task failed: {e}"))?;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn get_thumbnail_cache_stats(
+    catalog: State<'_, Arc<CatalogService>>,
+) -> Result<ThumbnailCacheStats, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.thumbnail_cache_stats())
+        .await
+        .map_err(|e| format!("thumbnail cache stats task failed: {e}"))
+}
+
+#[tauri::command]
+async fn clear_thumbnail_cache(catalog: State<'_, Arc<CatalogService>>) -> Result<u64, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.clear_thumbnail_cache())
+        .await
+        .map_err(|e| format!("clear thumbnail cache task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn install_latest_update(app: AppHandle) -> Result<UpdateInfo, String> {
     let data_dir = app
         .path()
@@ -255,14 +313,20 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .expect("failed to resolve app local data directory");
+            let settings = Arc::new(
+                SettingsStore::new(&data_dir).expect("failed to initialize settings store"),
+            );
+            let max_thumb_cache_bytes = settings.get().max_thumb_cache_bytes();
             let metadata = Arc::new(
                 MetadataStore::new(&data_dir).expect("failed to initialize metadata store"),
             );
             let catalog = Arc::new(
                 CatalogService::new(data_dir, Box::new(NativeFolderPicker))
                     .expect("failed to initialize Shiori catalog")
-                    .with_metadata_store(Arc::clone(&metadata)),
+                    .with_metadata_store(Arc::clone(&metadata))
+                    .with_max_thumb_cache_bytes(max_thumb_cache_bytes),
             );
+            app.manage(settings);
             app.manage(metadata);
             app.manage(Arc::clone(&catalog));
 
@@ -354,6 +418,11 @@ pub fn run() {
             export_folder_via_dialog,
             check_for_update,
             install_latest_update,
+            get_app_settings,
+            update_app_settings,
+            reset_app_settings,
+            get_thumbnail_cache_stats,
+            clear_thumbnail_cache,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

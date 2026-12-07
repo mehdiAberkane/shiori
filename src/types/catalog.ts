@@ -109,3 +109,45 @@ export interface UpdateInfo {
   installerUrl: string | null;
   checksumsUrl: string | null;
 }
+
+export type ThemeMode = "dark" | "light" | "system";
+export type AccentColor = "rose" | "indigo" | "emerald" | "amber" | "zinc";
+export type GridDensity = "compact" | "normal" | "comfortable";
+export type DefaultReadingMode = "single" | "double" | "webtoon";
+export type DefaultReadingDirection = "rtl" | "ltr";
+export type DefaultFitMode = "contain" | "width" | "height" | "actual";
+
+export interface AppSettings {
+  theme: ThemeMode;
+  accent: AccentColor;
+  gridDensity: GridDensity;
+  defaultReadingMode: DefaultReadingMode;
+  defaultReadingDirection: DefaultReadingDirection;
+  defaultFitMode: DefaultFitMode;
+  isolateCover: boolean;
+  openViewerFullscreen: boolean;
+  maxThumbCacheMb: number;
+  prefetchEnabled: boolean;
+  prefetchBudgetMb: number;
+  autoCheckUpdates: boolean;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  theme: "dark",
+  accent: "rose",
+  gridDensity: "normal",
+  defaultReadingMode: "single",
+  defaultReadingDirection: "rtl",
+  defaultFitMode: "contain",
+  isolateCover: true,
+  openViewerFullscreen: false,
+  maxThumbCacheMb: 512,
+  prefetchEnabled: true,
+  prefetchBudgetMb: 160,
+  autoCheckUpdates: true,
+};
+
+export interface ThumbnailCacheStats {
+  totalBytes: number;
+  fileCount: number;
+}

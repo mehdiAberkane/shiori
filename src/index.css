@@ -3,3 +3,59 @@
 :root {
   color-scheme: dark;
 }
+
+/* Light theme surface remapping over Tailwind zinc palette */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-zinc-950: #f8fafc;
+  --color-zinc-900: #ffffff;
+  --color-zinc-800: #e2e8f0;
+  --color-zinc-700: #cbd5e1;
+  --color-zinc-600: #94a3b8;
+  --color-zinc-500: #64748b;
+  --color-zinc-400: #475569;
+  --color-zinc-300: #334155;
+  --color-zinc-200: #1e293b;
+  --color-zinc-100: #0f172a;
+  --color-zinc-50: #020617;
+}
+
+:root[data-theme="light"] .text-white {
+  color: #0f172a;
+}
+
+:root[data-theme="light"] .bg-rose-600,
+:root[data-theme="light"] .bg-rose-500,
+:root[data-theme="light"] .bg-emerald-600\/95,
+:root[data-theme="light"] .bg-rose-600\/95 {
+  color: #ffffff;
+}
+
+/* Accent color palettes (remapping the primary rose tokens) */
+:root[data-accent="indigo"] {
+  --color-rose-300: #a5b4fc;
+  --color-rose-400: #818cf8;
+  --color-rose-500: #6366f1;
+  --color-rose-600: #4f46e5;
+}
+
+:root[data-accent="emerald"] {
+  --color-rose-300: #6ee7b7;
+  --color-rose-400: #34d399;
+  --color-rose-500: #10b981;
+  --color-rose-600: #059669;
+}
+
+:root[data-accent="amber"] {
+  --color-rose-300: #fcd34d;
+  --color-rose-400: #fbbf24;
+  --color-rose-500: #f59e0b;
+  --color-rose-600: #d97706;
+}
+
+:root[data-accent="zinc"] {
+  --color-rose-300: #d4d4d8;
+  --color-rose-400: #a1a1aa;
+  --color-rose-500: #71717a;
+  --color-rose-600: #52525b;
+}
