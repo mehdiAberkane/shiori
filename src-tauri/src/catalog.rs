@@ -13,6 +13,11 @@ use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
 };
+use crate::folder_ops::{
+    ConflictPolicy, FolderOpMode, FolderOpProgressEvent, FolderOpResult, NativeTrashHandler,
+    TrashHandler, copy_dir_recursive_no_symlinks, count_regular_files_no_symlinks, move_dir_safe,
+    resolve_destination_path, validate_folder_name, verify_regular_dir_under_root,
+};
 use crate::metadata_store::{
     ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
@@ -219,6 +224,7 @@ pub struct CatalogService {
     view_cache: ViewVariantCache,
     metadata_store: Option<Arc<MetadataStore>>,
     picker: Box<dyn FolderPicker>,
+    trash: Box<dyn TrashHandler>,
     state: Arc<RwLock<CatalogData>>,
 }
 
@@ -259,8 +265,16 @@ impl CatalogService {
             view_cache: ViewVariantCache::default(),
             metadata_store: None,
             picker,
+            trash: Box::new(NativeTrashHandler),
             state: Arc::new(RwLock::new(initial_state)),
         })
+    }
+
+    /// Overrides the recycle bin / trash handler (used in tests so temp folders never hit the OS bin).
+    #[must_use]
+    pub fn with_trash_handler(mut self, trash: Box<dyn TrashHandler>) -> Self {
+        self.trash = trash;
+        self
     }
 
     /// Attaches a unified [`MetadataStore`] so scanned folders automatically reconcile
@@ -665,6 +679,331 @@ impl CatalogService {
         let record = self.resolve_cached_image_meta(image_id)?;
         self.verify_image_record(&record)?;
         Ok(record)
+    }
+
+    fn resolve_folder_location(
+        &self,
+        folder_id: &str,
+    ) -> Result<(String, PathBuf, PathBuf, String), String> {
+        let guard = self.state.read().expect("catalog state poisoned");
+        let meta = guard
+            .folder_disk_meta
+            .get(folder_id)
+            .ok_or_else(|| "unknown folder identifier".to_string())?;
+        let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
+        Ok((
+            meta.library_id.to_string(),
+            (*meta.library_root).clone(),
+            abs,
+            meta.relative_path.to_string(),
+        ))
+    }
+
+    /// Renames a non-root folder inside its library, preserving metadata via `MetadataStore`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid name, library root target, confinement violation, conflict, or I/O error.
+    pub fn rename_folder(&self, folder_id: &str, new_name: &str) -> Result<FolderOpResult, String> {
+        let valid_name = validate_folder_name(new_name)?;
+        let (lib_id, lib_root, abs_dir, rel_path) = self.resolve_folder_location(folder_id)?;
+        if rel_path.is_empty() {
+            return Err("cannot rename the root folder of a library".to_string());
+        }
+        verify_regular_dir_under_root(&abs_dir, &lib_root)?;
+
+        let parent_dir = abs_dir
+            .parent()
+            .ok_or_else(|| "cannot resolve parent directory".to_string())?;
+        let target_dir = parent_dir.join(&valid_name);
+        if target_dir == abs_dir {
+            return Ok(FolderOpResult {
+                operation: "rename".to_string(),
+                source_folder_id: folder_id.to_string(),
+                affected_library_ids: vec![lib_id],
+                files_processed: 0,
+                skipped: true,
+                final_name: valid_name,
+            });
+        }
+        if target_dir.exists() {
+            return Err(format!("a folder named '{valid_name}' already exists"));
+        }
+
+        let files_count = count_regular_files_no_symlinks(&abs_dir);
+        fs::rename(&abs_dir, &target_dir).map_err(|e| format!("failed to rename folder: {e}"))?;
+
+        let new_rel = match parent_relative_path(&rel_path) {
+            Some(p) if !p.is_empty() => format!("{p}/{valid_name}"),
+            _ => valid_name.clone(),
+        };
+        let new_folder_id = hash_prefixed_id("fld", &format!("{lib_id}:{new_rel}"));
+        if let Some(ref store) = self.metadata_store {
+            store.relocate_folder_id(folder_id, &new_folder_id);
+        }
+
+        let _ = self.rescan_library(&lib_id);
+        Ok(FolderOpResult {
+            operation: "rename".to_string(),
+            source_folder_id: new_folder_id,
+            affected_library_ids: vec![lib_id],
+            files_processed: files_count,
+            skipped: false,
+            final_name: valid_name,
+        })
+    }
+
+    /// Moves a non-root folder to the OS recycle bin / trash (never permanent deletion).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the folder is a library root, fails confinement checks, or cannot be trashed.
+    pub fn trash_folder(&self, folder_id: &str) -> Result<FolderOpResult, String> {
+        let (lib_id, lib_root, abs_dir, rel_path) = self.resolve_folder_location(folder_id)?;
+        if rel_path.is_empty() {
+            return Err("cannot delete the root folder of a library".to_string());
+        }
+        verify_regular_dir_under_root(&abs_dir, &lib_root)?;
+
+        let folder_name = abs_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let files_count = count_regular_files_no_symlinks(&abs_dir);
+
+        self.trash.trash_dir(&abs_dir)?;
+        let _ = self.rescan_library(&lib_id);
+
+        Ok(FolderOpResult {
+            operation: "trash".to_string(),
+            source_folder_id: folder_id.to_string(),
+            affected_library_ids: vec![lib_id],
+            files_processed: files_count,
+            skipped: false,
+            final_name: folder_name,
+        })
+    }
+
+    /// Copies or moves an indexed folder into another indexed folder, handling name conflicts,
+    /// reporting file progress, and preserving metadata on moves.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid identifiers, self-containment, confinement failure, conflict cancellation, or I/O error.
+    pub fn copy_or_move_folder<F>(
+        &self,
+        source_folder_id: &str,
+        target_folder_id: &str,
+        mode: FolderOpMode,
+        conflict: ConflictPolicy,
+        on_progress: F,
+    ) -> Result<FolderOpResult, String>
+    where
+        F: Fn(FolderOpProgressEvent),
+    {
+        let (src_lib_id, src_root, src_abs, src_rel) =
+            self.resolve_folder_location(source_folder_id)?;
+        let (dst_lib_id, dst_root, dst_parent_abs, dst_rel) =
+            self.resolve_folder_location(target_folder_id)?;
+
+        if mode == FolderOpMode::Move && src_rel.is_empty() {
+            return Err("cannot move the root folder of a library".to_string());
+        }
+        verify_regular_dir_under_root(&src_abs, &src_root)?;
+        verify_regular_dir_under_root(&dst_parent_abs, &dst_root)?;
+
+        if dst_parent_abs == src_abs || dst_parent_abs.starts_with(&src_abs) {
+            return Err("cannot copy or move a folder into itself or a subfolder".to_string());
+        }
+
+        let desired_name = src_abs
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "invalid source folder name".to_string())?
+            .to_string();
+
+        let Some((dst_abs, final_name)) =
+            resolve_destination_path(&dst_parent_abs, &desired_name, conflict)?
+        else {
+            return Ok(FolderOpResult {
+                operation: if mode == FolderOpMode::Move {
+                    "move"
+                } else {
+                    "copy"
+                }
+                .to_string(),
+                source_folder_id: source_folder_id.to_string(),
+                affected_library_ids: Vec::new(),
+                files_processed: 0,
+                skipped: true,
+                final_name: desired_name,
+            });
+        };
+
+        let op_name = if mode == FolderOpMode::Move {
+            "move"
+        } else {
+            "copy"
+        };
+        let total_files = count_regular_files_no_symlinks(&src_abs);
+        on_progress(FolderOpProgressEvent {
+            operation: op_name.to_string(),
+            processed_files: 0,
+            total_files,
+        });
+
+        let processed = match mode {
+            FolderOpMode::Copy => {
+                let mut count = 0usize;
+                copy_dir_recursive_no_symlinks(&src_abs, &dst_abs, &mut count, &|done| {
+                    on_progress(FolderOpProgressEvent {
+                        operation: op_name.to_string(),
+                        processed_files: done,
+                        total_files,
+                    });
+                })?;
+                count
+            }
+            FolderOpMode::Move => {
+                move_dir_safe(&src_abs, &dst_abs, self.trash.as_ref(), &|done| {
+                    on_progress(FolderOpProgressEvent {
+                        operation: op_name.to_string(),
+                        processed_files: done,
+                        total_files,
+                    });
+                })?
+            }
+        };
+
+        if mode == FolderOpMode::Move {
+            let new_rel = if dst_rel.is_empty() {
+                final_name.clone()
+            } else {
+                format!("{dst_rel}/{final_name}")
+            };
+            let new_folder_id = hash_prefixed_id("fld", &format!("{dst_lib_id}:{new_rel}"));
+            if let Some(ref store) = self.metadata_store {
+                store.relocate_folder_id(source_folder_id, &new_folder_id);
+            }
+        }
+
+        let mut affected = vec![dst_lib_id.clone()];
+        let _ = self.rescan_library(&dst_lib_id);
+        if mode == FolderOpMode::Move && src_lib_id != dst_lib_id {
+            let _ = self.rescan_library(&src_lib_id);
+            affected.push(src_lib_id);
+        }
+
+        Ok(FolderOpResult {
+            operation: op_name.to_string(),
+            source_folder_id: source_folder_id.to_string(),
+            affected_library_ids: affected,
+            files_processed: processed,
+            skipped: false,
+            final_name,
+        })
+    }
+
+    /// Copies or moves an indexed folder into an external folder chosen via the native Rust
+    /// folder picker dialog (so the frontend never sends arbitrary filesystem paths).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the chosen destination is invalid, inside the source, or I/O fails.
+    pub fn export_folder_via_dialog<F>(
+        &self,
+        source_folder_id: &str,
+        mode: FolderOpMode,
+        conflict: ConflictPolicy,
+        on_progress: F,
+    ) -> Result<Option<FolderOpResult>, String>
+    where
+        F: Fn(FolderOpProgressEvent),
+    {
+        let (src_lib_id, src_root, src_abs, src_rel) =
+            self.resolve_folder_location(source_folder_id)?;
+        if mode == FolderOpMode::Move && src_rel.is_empty() {
+            return Err("cannot move the root folder of a library".to_string());
+        }
+        verify_regular_dir_under_root(&src_abs, &src_root)?;
+
+        let Some(chosen_parent) = self.picker.pick_folder() else {
+            return Ok(None);
+        };
+        let dst_meta = fs::symlink_metadata(&chosen_parent)
+            .map_err(|_| "selected destination folder does not exist".to_string())?;
+        if dst_meta.file_type().is_symlink() || !dst_meta.is_dir() {
+            return Err("selected destination must be a real directory".to_string());
+        }
+        let canonical_dst_parent = fs::canonicalize(&chosen_parent)
+            .map_err(|e| format!("failed to canonicalize destination folder: {e}"))?;
+        if canonical_dst_parent == src_abs || canonical_dst_parent.starts_with(&src_abs) {
+            return Err("cannot export a folder into itself or a subfolder".to_string());
+        }
+
+        let desired_name = src_abs
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "invalid source folder name".to_string())?
+            .to_string();
+
+        let Some((dst_abs, final_name)) =
+            resolve_destination_path(&canonical_dst_parent, &desired_name, conflict)?
+        else {
+            return Ok(Some(FolderOpResult {
+                operation: "export".to_string(),
+                source_folder_id: source_folder_id.to_string(),
+                affected_library_ids: Vec::new(),
+                files_processed: 0,
+                skipped: true,
+                final_name: desired_name,
+            }));
+        };
+
+        let op_name = if mode == FolderOpMode::Move {
+            "move"
+        } else {
+            "copy"
+        };
+        let total_files = count_regular_files_no_symlinks(&src_abs);
+        let processed = match mode {
+            FolderOpMode::Copy => {
+                let mut count = 0usize;
+                copy_dir_recursive_no_symlinks(&src_abs, &dst_abs, &mut count, &|done| {
+                    on_progress(FolderOpProgressEvent {
+                        operation: op_name.to_string(),
+                        processed_files: done,
+                        total_files,
+                    });
+                })?;
+                count
+            }
+            FolderOpMode::Move => {
+                move_dir_safe(&src_abs, &dst_abs, self.trash.as_ref(), &|done| {
+                    on_progress(FolderOpProgressEvent {
+                        operation: op_name.to_string(),
+                        processed_files: done,
+                        total_files,
+                    });
+                })?
+            }
+        };
+
+        let mut affected = Vec::new();
+        if mode == FolderOpMode::Move {
+            let _ = self.rescan_library(&src_lib_id);
+            affected.push(src_lib_id);
+        }
+
+        Ok(Some(FolderOpResult {
+            operation: op_name.to_string(),
+            source_folder_id: source_folder_id.to_string(),
+            affected_library_ids: affected,
+            files_processed: processed,
+            skipped: false,
+            final_name,
+        }))
     }
 
     fn register_and_scan_root(&self, chosen_root: &Path) -> Result<LibraryScanSummary, String> {
@@ -1977,5 +2316,130 @@ mod tests {
             recovered.progress.as_ref().map(|p| p.last_page_index),
             Some(1)
         );
+    }
+
+    #[test]
+    fn renames_copies_moves_exports_and_trashes_folders_safely() {
+        struct MockTrash(Mutex<Vec<PathBuf>>);
+        impl TrashHandler for MockTrash {
+            fn trash_dir(&self, dir: &Path) -> Result<(), String> {
+                self.0.lock().expect("lock").push(dir.to_path_buf());
+                fs::remove_dir_all(dir).map_err(|e| e.to_string())
+            }
+        }
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("MangaOps");
+        let ext_dir = workspace.path().join("ExternalExport");
+        let series_a = lib_root.join("Series A");
+        let series_b = lib_root.join("Series B");
+        let ch1 = series_a.join("Ch1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        fs::create_dir_all(&series_b).expect("series_b");
+        fs::create_dir_all(&ext_dir).expect("ext_dir");
+        write_tiny_png(&ch1.join("01.png"));
+        write_tiny_png(&series_b.join("00.png"));
+
+        let metadata = Arc::new(
+            MetadataStore::with_coalesce_interval(&data_dir, std::time::Duration::ZERO)
+                .expect("meta"),
+        );
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![
+                Some(lib_root.clone()),
+                Some(ext_dir.clone()),
+            ])),
+        )
+        .expect("init")
+        .with_metadata_store(Arc::clone(&metadata))
+        .with_trash_handler(Box::new(MockTrash(Mutex::new(Vec::new()))));
+
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let ch1_entry = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Series A/Ch1")
+            .expect("ch1");
+        let series_b_entry = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Series B")
+            .expect("series_b");
+
+        // Record favorite on Ch1
+        metadata.set_favorite(&ch1_entry.id, true).expect("fav");
+
+        // Rename Ch1 -> Chapitre 01 (metadata preserved)
+        let renamed = service
+            .rename_folder(&ch1_entry.id, "Chapitre 01")
+            .expect("rename");
+        assert_eq!(renamed.final_name, "Chapitre 01");
+        assert!(
+            metadata
+                .get_folder_metadata(&renamed.source_folder_id)
+                .is_some_and(|m| m.favorite)
+        );
+
+        // Cannot move/copy a folder into itself
+        assert!(
+            service
+                .copy_or_move_folder(
+                    &renamed.source_folder_id,
+                    &renamed.source_folder_id,
+                    FolderOpMode::Copy,
+                    ConflictPolicy::Rename,
+                    |_| {},
+                )
+                .is_err()
+        );
+
+        // Copy Chapitre 01 into Series B, then copy again with ConflictPolicy::Rename -> "Chapitre 01 (2)"
+        let copy1 = service
+            .copy_or_move_folder(
+                &renamed.source_folder_id,
+                &series_b_entry.id,
+                FolderOpMode::Copy,
+                ConflictPolicy::Cancel,
+                |_| {},
+            )
+            .expect("copy1");
+        assert_eq!(copy1.final_name, "Chapitre 01");
+        assert_eq!(copy1.files_processed, 1);
+
+        let copy2 = service
+            .copy_or_move_folder(
+                &renamed.source_folder_id,
+                &series_b_entry.id,
+                FolderOpMode::Copy,
+                ConflictPolicy::Rename,
+                |_| {},
+            )
+            .expect("copy2");
+        assert_eq!(copy2.final_name, "Chapitre 01 (2)");
+
+        // Export via native picker to external directory
+        let exported = service
+            .export_folder_via_dialog(
+                &renamed.source_folder_id,
+                FolderOpMode::Copy,
+                ConflictPolicy::Rename,
+                |_| {},
+            )
+            .expect("export")
+            .expect("picked");
+        assert_eq!(exported.final_name, "Chapitre 01");
+        assert!(ext_dir.join("Chapitre 01").join("01.png").exists());
+
+        // Trash the renamed folder
+        let trashed = service
+            .trash_folder(&renamed.source_folder_id)
+            .expect("trash");
+        assert_eq!(trashed.operation, "trash");
+        assert!(!series_a.join("Chapitre 01").exists());
     }
 }

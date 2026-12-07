@@ -1,0 +1,293 @@
+import { memo, useEffect, useRef, useState } from "react";
+import {
+  ClipboardPaste,
+  Copy,
+  FolderOutput,
+  Pencil,
+  Scissors,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { FolderEntry } from "../types/catalog";
+
+export interface FolderContextMenuState {
+  folder: FolderEntry;
+  x: number;
+  y: number;
+}
+
+interface FolderContextMenuProps {
+  menu: FolderContextMenuState;
+  hasClipboard: boolean;
+  onClose: () => void;
+  onCopy: (folder: FolderEntry) => void;
+  onCut: (folder: FolderEntry) => void;
+  onPasteInto: (folder: FolderEntry) => void;
+  onRename: (folder: FolderEntry) => void;
+  onExport: (folder: FolderEntry) => void;
+  onTrash: (folder: FolderEntry) => void;
+}
+
+export const FolderContextMenu = memo(function FolderContextMenu({
+  menu,
+  hasClipboard,
+  onClose,
+  onCopy,
+  onCut,
+  onPasteInto,
+  onRename,
+  onExport,
+  onTrash,
+}: FolderContextMenuProps) {
+  const isRoot = menu.folder.parentId === null;
+
+  useEffect(() => {
+    const closeOnClick = () => onClose();
+    const closeOnEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("click", closeOnClick);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.removeEventListener("click", closeOnClick);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      role="menu"
+      aria-label={`Actions pour ${menu.folder.name}`}
+      style={{ top: `${menu.y}px`, left: `${menu.x}px` }}
+      className="fixed z-50 w-56 rounded-xl border border-zinc-700/90 bg-zinc-900 p-1.5 text-xs text-zinc-200 shadow-2xl"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="truncate border-b border-zinc-800 px-2.5 py-1.5 font-semibold text-zinc-400">
+        {menu.folder.name}
+      </div>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onCopy(menu.folder);
+          onClose();
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+      >
+        <Copy className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+        Copier
+      </button>
+      {!isRoot && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onCut(menu.folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+        >
+          <Scissors className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+          Couper
+        </button>
+      )}
+      {hasClipboard && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onPasteInto(menu.folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+        >
+          <ClipboardPaste
+            className="h-3.5 w-3.5 text-rose-400"
+            aria-hidden="true"
+          />
+          Coller dans ce dossier
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onExport(menu.folder);
+          onClose();
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+      >
+        <FolderOutput className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+        Copier vers un dossier externe…
+      </button>
+      {!isRoot && (
+        <>
+          <div className="my-1 border-t border-zinc-800" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onRename(menu.folder);
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+          >
+            <Pencil className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+            Renommer
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onTrash(menu.folder);
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition-colors hover:bg-rose-500/15"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Mettre à la corbeille
+          </button>
+        </>
+      )}
+    </div>
+  );
+});
+
+interface RenameFolderDialogProps {
+  folder: FolderEntry;
+  onCancel: () => void;
+  onConfirm: (newName: string) => void;
+}
+
+export function RenameFolderDialog({
+  folder,
+  onCancel,
+  onConfirm,
+}: RenameFolderDialogProps) {
+  const [name, setName] = useState(folder.name);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Renommer ${folder.name}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (name.trim()) {
+            onConfirm(name.trim());
+          }
+        }}
+        className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">
+            Renommer le dossier
+          </h2>
+          <button
+            type="button"
+            aria-label="Annuler"
+            onClick={onCancel}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <input
+          ref={inputRef}
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          aria-label="Nouveau nom du dossier"
+          className="mt-4 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
+        />
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-xl border border-zinc-700 px-3.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+          >
+            Annuler
+          </button>
+          <button
+            type="submit"
+            disabled={!name.trim()}
+            className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-40"
+          >
+            Renommer
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+interface TrashConfirmDialogProps {
+  folder: FolderEntry;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function TrashConfirmDialog({
+  folder,
+  onCancel,
+  onConfirm,
+}: TrashConfirmDialogProps) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Mettre ${folder.name} à la corbeille`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+    >
+      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">
+            Envoyer à la corbeille ?
+          </h2>
+          <button
+            type="button"
+            aria-label="Annuler"
+            onClick={onCancel}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <p className="mt-3 text-xs leading-relaxed text-zinc-300">
+          Le dossier <strong className="text-white">« {folder.name} »</strong>{" "}
+          contenant{" "}
+          <strong className="text-rose-300">
+            {folder.totalImageCount}{" "}
+            {folder.totalImageCount > 1 ? "fichiers images" : "fichier image"}
+          </strong>{" "}
+          sera déplacé vers la corbeille Windows (récupérable).
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-xl border border-zinc-700 px-3.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+          >
+            Annuler
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+          >
+            Mettre à la corbeille
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

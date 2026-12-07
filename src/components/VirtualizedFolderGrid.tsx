@@ -14,6 +14,10 @@ interface VirtualizedFolderGridProps {
   showRelativePath: boolean;
   progressByFolder?: Record<string, ReadingProgress>;
   onOpenFolder: (folder: FolderEntry) => void;
+  onFolderContextMenu?: (
+    folder: FolderEntry,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => void;
 }
 
 const CARD_MIN_WIDTH = 178;
@@ -27,6 +31,10 @@ interface FolderCardProps {
   progress: ReadingProgress | undefined;
   cardHeight: number;
   onOpenFolder: (folder: FolderEntry) => void;
+  onContextMenu?: (
+    folder: FolderEntry,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => void;
 }
 
 const FolderCard = memo(function FolderCard({
@@ -36,6 +44,7 @@ const FolderCard = memo(function FolderCard({
   progress,
   cardHeight,
   onOpenFolder,
+  onContextMenu,
 }: FolderCardProps) {
   const isContainer = folder.subfolderCount > 0;
   const countValue = isContainer ? folder.totalImageCount : folder.imageCount;
@@ -52,6 +61,14 @@ const FolderCard = memo(function FolderCard({
     <button
       type="button"
       onClick={() => onOpenFolder(folder)}
+      onContextMenu={
+        onContextMenu
+          ? (e) => {
+              e.preventDefault();
+              onContextMenu(folder, e);
+            }
+          : undefined
+      }
       style={{
         height: `${cardHeight}px`,
         contain: "layout style paint",
@@ -134,6 +151,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   showRelativePath,
   progressByFolder,
   onOpenFolder,
+  onFolderContextMenu,
 }: VirtualizedFolderGridProps) {
   const renderItem = useCallback(
     (folder: FolderEntry, _index: number, cardHeight: number) => (
@@ -145,9 +163,16 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
         onOpenFolder={onOpenFolder}
+        onContextMenu={onFolderContextMenu}
       />
     ),
-    [onOpenFolder, progressByFolder, selectedFolderId, showRelativePath],
+    [
+      onFolderContextMenu,
+      onOpenFolder,
+      progressByFolder,
+      selectedFolderId,
+      showRelativePath,
+    ],
   );
 
   return (

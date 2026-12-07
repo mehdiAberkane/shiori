@@ -10,11 +10,18 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
+  ClipboardPaste,
   FolderOpen,
   RefreshCw,
   X,
 } from "lucide-react";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
+import {
+  FolderContextMenu,
+  type FolderContextMenuState,
+  RenameFolderDialog,
+  TrashConfirmDialog,
+} from "./components/FolderActionDialogs";
 import { ImageViewer } from "./components/ImageViewer";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
@@ -48,17 +55,22 @@ import {
   type ReadingProgress,
   type ScanProgressEvent,
   addLibrary,
+  copyOrMoveFolder,
+  exportFolderViaDialog,
   getAppInfo,
   listFolderImages,
   listLibraries,
   listLibraryFolders,
   listReadingProgress,
   removeLibrary,
+  renameFolder,
   rescanLibrary,
   setFolderReadStatus,
   subscribeScanEvents,
+  trashFolder,
   updateReadingProgress,
 } from "./services/backend";
+import type { FolderClipboard } from "./types/catalog";
 
 export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
 
@@ -84,6 +96,10 @@ export function App() {
   const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clipboard, setClipboard] = useState<FolderClipboard | null>(null);
+  const [contextMenu, setContextMenu] = useState<FolderContextMenuState | null>(null);
+  const [renameTarget, setRenameTarget] = useState<FolderEntry | null>(null);
+  const [trashTarget, setTrashTarget] = useState<FolderEntry | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -538,6 +554,58 @@ export function App() {
     };
   }, [commitFolderHistory]);
 
+  const handleCopyFolder = useCallback((folder: FolderEntry) => {
+    setClipboard({
+      folderId: folder.id,
+      folderName: folder.name,
+      mode: "copy",
+    });
+    setStatusBanner(`« ${folder.name} » copié dans le presse-papiers.`);
+  }, []);
+
+  const handleCutFolder = useCallback((folder: FolderEntry) => {
+    setClipboard({
+      folderId: folder.id,
+      folderName: folder.name,
+      mode: "move",
+    });
+    setStatusBanner(`« ${folder.name} » coupé (prêt à déplacer).`);
+  }, []);
+
+  const handlePasteIntoFolder = useCallback(
+    async (targetFolder: FolderEntry) => {
+      if (!clipboard) return;
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const res = await copyOrMoveFolder(
+          clipboard.folderId,
+          targetFolder.id,
+          clipboard.mode,
+          "rename",
+        );
+        if (clipboard.mode === "move") {
+          setClipboard(null);
+        }
+        const libs = await listLibraries();
+        setLibraries(libs);
+        if (selectedLibraryIdRef.current) {
+          await loadLibraryDetails(selectedLibraryIdRef.current);
+        }
+        setStatusBanner(
+          res.skipped
+            ? `Opération ignorée pour « ${res.finalName} ».`
+            : `${clipboard.mode === "move" ? "Déplacé" : "Copié"} : « ${res.finalName} » (${res.filesProcessed} fichiers).`,
+        );
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [clipboard, loadLibraryDetails],
+  );
+
   useEffect(() => {
     if (viewerPageIndex !== null) {
       return;
@@ -563,6 +631,28 @@ export function App() {
         target?.tagName === "SELECT";
       if (inInput) return;
 
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+        if (currentFolder && currentFolder.parentId !== null) {
+          event.preventDefault();
+          handleCopyFolder(currentFolder);
+        }
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
+        if (currentFolder && currentFolder.parentId !== null) {
+          event.preventDefault();
+          handleCutFolder(currentFolder);
+        }
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
+        if (clipboard && currentFolder) {
+          event.preventDefault();
+          void handlePasteIntoFolder(currentFolder);
+        }
+        return;
+      }
+
       if (event.key === "Backspace" && currentFolder?.parentId) {
         const parent = folderIndex.byId.get(currentFolder.parentId);
         if (parent) {
@@ -581,10 +671,14 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    clipboard,
     currentFolder,
     folderIndex,
+    handleCopyFolder,
+    handleCutFolder,
     handleHistoryBack,
     handleHistoryForward,
+    handlePasteIntoFolder,
     openFolderById,
     searchQuery,
     viewerPageIndex,
@@ -654,6 +748,80 @@ export function App() {
     },
     [openFolderById],
   );
+
+  const handleFolderContextMenu = useCallback(
+    (folder: FolderEntry, event: React.MouseEvent<HTMLButtonElement>) => {
+      setContextMenu({ folder, x: event.clientX, y: event.clientY });
+    },
+    [],
+  );
+
+  const handleConfirmRename = useCallback(
+    async (newName: string) => {
+      if (!renameTarget) return;
+      const target = renameTarget;
+      setRenameTarget(null);
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const res = await renameFolder(target.id, newName);
+        if (selectedLibraryIdRef.current) {
+          await loadLibraryDetails(selectedLibraryIdRef.current);
+        }
+        const savedProgress = await listReadingProgress();
+        setProgressByFolder(savedProgress);
+        setStatusBanner(`Dossier renommé en « ${res.finalName} ».`);
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadLibraryDetails, renameTarget],
+  );
+
+  const handleConfirmTrash = useCallback(async () => {
+    if (!trashTarget) return;
+    const target = trashTarget;
+    setTrashTarget(null);
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const res = await trashFolder(target.id);
+      if (clipboard?.folderId === target.id) {
+        setClipboard(null);
+      }
+      const libs = await listLibraries();
+      setLibraries(libs);
+      if (selectedLibraryIdRef.current) {
+        await loadLibraryDetails(selectedLibraryIdRef.current);
+      }
+      setStatusBanner(
+        `« ${res.finalName} » déplacé vers la corbeille (${res.filesProcessed} fichiers).`,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [clipboard, loadLibraryDetails, trashTarget]);
+
+  const handleExportFolder = useCallback(async (folder: FolderEntry) => {
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const res = await exportFolderViaDialog(folder.id, "copy", "rename");
+      if (res) {
+        setStatusBanner(
+          `« ${res.finalName} » copié vers le dossier externe (${res.filesProcessed} fichiers).`,
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
 
   const handleClearSearch = useCallback(() => setSearchQuery(""), []);
   const handleToggleSortDirection = useCallback(
@@ -842,6 +1010,35 @@ export function App() {
           </div>
         )}
 
+        {clipboard && currentFolder && (
+          <div className="flex items-center justify-between gap-3 border-b border-rose-500/30 bg-rose-500/10 px-6 py-2 text-xs text-rose-200">
+            <span>
+              Presse-papiers :{" "}
+              <strong>
+                {clipboard.mode === "move" ? "Couper" : "Copier"} « {clipboard.folderName} »
+              </strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePasteIntoFolder(currentFolder)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500 disabled:opacity-40"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                Coller dans « {currentFolder.name} »
+              </button>
+              <button
+                type="button"
+                onClick={() => setClipboard(null)}
+                className="rounded-lg border border-rose-500/40 px-2 py-1 text-rose-200 hover:bg-rose-500/20"
+              >
+                Annuler
+              </button>
+            </div>
+          </div>
+        )}
+
         {folders.length > 0 && (
           <ExplorerToolbar
             canGoBack={canGoBack}
@@ -903,6 +1100,7 @@ export function App() {
                         showRelativePath={isSearching}
                         progressByFolder={progressByFolder}
                         onOpenFolder={handleOpenFolder}
+                        onFolderContextMenu={handleFolderContextMenu}
                       />
                     </div>
                   )}
@@ -972,6 +1170,36 @@ export function App() {
           )}
         </div>
       </main>
+
+      {contextMenu && (
+        <FolderContextMenu
+          menu={contextMenu}
+          hasClipboard={clipboard !== null}
+          onClose={() => setContextMenu(null)}
+          onCopy={handleCopyFolder}
+          onCut={handleCutFolder}
+          onPasteInto={(folder) => void handlePasteIntoFolder(folder)}
+          onRename={setRenameTarget}
+          onExport={(folder) => void handleExportFolder(folder)}
+          onTrash={setTrashTarget}
+        />
+      )}
+
+      {renameTarget && (
+        <RenameFolderDialog
+          folder={renameTarget}
+          onCancel={() => setRenameTarget(null)}
+          onConfirm={(newName) => void handleConfirmRename(newName)}
+        />
+      )}
+
+      {trashTarget && (
+        <TrashConfirmDialog
+          folder={trashTarget}
+          onCancel={() => setTrashTarget(null)}
+          onConfirm={() => void handleConfirmTrash()}
+        />
+      )}
 
       {viewerPageIndex !== null && currentFolder && images.length > 0 && (
         <ImageViewer

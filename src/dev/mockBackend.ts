@@ -1,7 +1,10 @@
 import type {
   AppInfo,
+  ConflictPolicy,
   FolderEntry,
   FolderMetadata,
+  FolderOpMode,
+  FolderOpResult,
   ImageEntry,
   LibraryScanSummary,
   LibrarySummary,
@@ -633,6 +636,150 @@ export function mockListPreferences(): Record<string, unknown> {
 
 export function mockSetPreference(key: string, value: unknown): void {
   mockPreferences[key] = value;
+}
+
+export function mockRenameFolder(
+  folderId: string,
+  newName: string,
+): FolderOpResult {
+  const trimmed = newName.trim();
+  if (!trimmed) {
+    throw new Error("folder name cannot be empty");
+  }
+  for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+    const target = folders.find((f) => f.id === folderId);
+    if (target) {
+      if (target.parentId === null) {
+        throw new Error("cannot rename the root folder of a library");
+      }
+      target.name = trimmed;
+      return {
+        operation: "rename",
+        sourceFolderId: folderId,
+        affectedLibraryIds: [libId],
+        filesProcessed: target.totalImageCount,
+        skipped: false,
+        finalName: trimmed,
+      };
+    }
+  }
+  throw new Error("unknown folder identifier");
+}
+
+export function mockTrashFolder(folderId: string): FolderOpResult {
+  for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+    const idx = folders.findIndex((f) => f.id === folderId);
+    if (idx !== -1) {
+      const target = folders[idx];
+      if (target.parentId === null) {
+        throw new Error("cannot delete the root folder of a library");
+      }
+      folders.splice(idx, 1);
+      return {
+        operation: "trash",
+        sourceFolderId: folderId,
+        affectedLibraryIds: [libId],
+        filesProcessed: target.totalImageCount,
+        skipped: false,
+        finalName: target.name,
+      };
+    }
+  }
+  throw new Error("unknown folder identifier");
+}
+
+export function mockCopyOrMoveFolder(
+  sourceFolderId: string,
+  targetFolderId: string,
+  mode: FolderOpMode,
+  conflictPolicy: ConflictPolicy,
+): FolderOpResult {
+  if (sourceFolderId === targetFolderId) {
+    throw new Error("cannot copy or move a folder into itself or a subfolder");
+  }
+  let srcLibId: string | null = null;
+  let srcFolder: FolderEntry | null = null;
+  let dstLibId: string | null = null;
+  let dstFolder: FolderEntry | null = null;
+
+  for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+    const s = folders.find((f) => f.id === sourceFolderId);
+    if (s) {
+      srcLibId = libId;
+      srcFolder = s;
+    }
+    const d = folders.find((f) => f.id === targetFolderId);
+    if (d) {
+      dstLibId = libId;
+      dstFolder = d;
+    }
+  }
+  if (!srcFolder || !dstFolder || !srcLibId || !dstLibId) {
+    throw new Error("unknown folder identifier");
+  }
+  const dstFolders = state.foldersByLibrary[dstLibId];
+  const exists = dstFolders.some(
+    (f) => f.parentId === dstFolder.id && f.name === srcFolder.name,
+  );
+  if (exists && conflictPolicy === "cancel") {
+    throw new Error(`a folder named '${srcFolder.name}' already exists`);
+  }
+  if (exists && conflictPolicy === "skip") {
+    return {
+      operation: mode,
+      sourceFolderId,
+      affectedLibraryIds: [],
+      filesProcessed: 0,
+      skipped: true,
+      finalName: srcFolder.name,
+    };
+  }
+  const finalName = exists ? `${srcFolder.name} (2)` : srcFolder.name;
+  if (mode === "move") {
+    srcFolder.parentId = dstFolder.id;
+    srcFolder.name = finalName;
+  } else {
+    const newId = `${srcFolder.id}_copy_${Date.now()}`;
+    dstFolders.push({
+      ...srcFolder,
+      id: newId,
+      parentId: dstFolder.id,
+      name: finalName,
+      libraryId: dstLibId,
+    });
+    const imgs = state.imagesByFolder[srcFolder.id];
+    if (imgs) {
+      state.imagesByFolder[newId] = imgs.map((i) => ({ ...i }));
+    }
+  }
+  return {
+    operation: mode,
+    sourceFolderId,
+    affectedLibraryIds: Array.from(new Set([srcLibId, dstLibId])),
+    filesProcessed: srcFolder.totalImageCount,
+    skipped: false,
+    finalName,
+  };
+}
+
+export function mockExportFolderViaDialog(
+  sourceFolderId: string,
+  mode: FolderOpMode,
+): FolderOpResult | null {
+  for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+    const target = folders.find((f) => f.id === sourceFolderId);
+    if (target) {
+      return {
+        operation: mode,
+        sourceFolderId,
+        affectedLibraryIds: mode === "move" ? [libId] : [],
+        filesProcessed: target.totalImageCount,
+        skipped: false,
+        finalName: target.name,
+      };
+    }
+  }
+  return null;
 }
 
 export function mockSvgCoverDataUri(imageId: string): string {
