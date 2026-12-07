@@ -44,6 +44,13 @@ interface ImageViewerProps {
   onPreviousChapter?: () => void;
   onNextChapter?: () => void;
   prefetchCache?: ImagePrefetchCache;
+  defaultReadingMode?: ReadingMode;
+  defaultReadingDirection?: ReadingDirection;
+  defaultFitMode?: FitMode;
+  defaultIsolateCover?: boolean;
+  defaultOpenFullscreen?: boolean;
+  prefetchEnabled?: boolean;
+  prefetchBudgetMb?: number;
 }
 
 const FIT_OPTIONS: ReadonlyArray<{ mode: FitMode; label: string; keyHint: string }> = [
@@ -96,14 +103,23 @@ export function ImageViewer({
   onPreviousChapter,
   onNextChapter,
   prefetchCache,
+  defaultReadingMode = "single",
+  defaultReadingDirection = "rtl",
+  defaultFitMode = "contain",
+  defaultIsolateCover = true,
+  defaultOpenFullscreen = false,
+  prefetchEnabled = true,
+  prefetchBudgetMb,
 }: ImageViewerProps) {
   const safeInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
   const [pageIndex, setPageIndex] = useState(safeInitial);
   const [renderedPageIndex, setRenderedPageIndex] = useState(safeInitial);
-  const [readingMode, setReadingMode] = useState<ReadingMode>("single");
-  const [readingDirection, setReadingDirection] = useState<ReadingDirection>("rtl");
-  const [isolateCover, setIsolateCover] = useState(true);
-  const [fitMode, setFitMode] = useState<FitMode>("contain");
+  const [readingMode, setReadingMode] = useState<ReadingMode>(defaultReadingMode);
+  const [readingDirection, setReadingDirection] = useState<ReadingDirection>(
+    defaultReadingDirection,
+  );
+  const [isolateCover, setIsolateCover] = useState(defaultIsolateCover);
+  const [fitMode, setFitMode] = useState<FitMode>(defaultFitMode);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [webtoonJump, setWebtoonJump] = useState<{ index: number; token: number } | null>(null);
@@ -112,10 +128,25 @@ export function ImageViewer({
   const jumpSeqRef = useRef(1);
   const decodeSeqRef = useRef(0);
   const ownedCacheRef = useRef<ImagePrefetchCache | null>(null);
+  const budgetBytes =
+    prefetchBudgetMb !== undefined
+      ? prefetchBudgetMb * 1024 * 1024
+      : DEFAULT_PREFETCH_MEMORY_BUDGET_BYTES;
   if (!prefetchCache && !ownedCacheRef.current) {
-    ownedCacheRef.current = new ImagePrefetchCache(DEFAULT_PREFETCH_MEMORY_BUDGET_BYTES);
+    ownedCacheRef.current = new ImagePrefetchCache(budgetBytes);
   }
   const cache = prefetchCache ?? ownedCacheRef.current!;
+
+  useEffect(() => {
+    if (!defaultOpenFullscreen) return;
+    let active = true;
+    void setWindowFullscreen(true).then(() => {
+      if (active) setIsFullscreen(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [defaultOpenFullscreen]);
 
   const totalPages = images.length;
 
@@ -273,7 +304,7 @@ export function ImageViewer({
 
   // Sync memory-bounded prefetch window (+1, +2, -1, +3, +4, -2), cancelling stale pages and skipping animated GIFs
   useEffect(() => {
-    if (totalPages === 0) return;
+    if (totalPages === 0 || !prefetchEnabled) return;
     const neighborIndices = computePrefetchOrder(pageIndex, totalPages, 4, 2);
     const activeIndices =
       readingMode === "double" && currentSpread ? currentSpread.indices : [pageIndex];
@@ -298,7 +329,16 @@ export function ImageViewer({
     }
 
     cache.syncWindow(candidates);
-  }, [cache, currentSpread, images, pageIndex, readingMode, resolveDisplayUrl, totalPages]);
+  }, [
+    cache,
+    currentSpread,
+    images,
+    pageIndex,
+    prefetchEnabled,
+    readingMode,
+    resolveDisplayUrl,
+    totalPages,
+  ]);
 
   useEffect(() => {
     const owned = ownedCacheRef.current;

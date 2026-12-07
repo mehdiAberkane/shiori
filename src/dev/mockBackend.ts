@@ -1,17 +1,20 @@
-import type {
-  AppInfo,
-  ConflictPolicy,
-  FolderEntry,
-  FolderMetadata,
-  FolderOpMode,
-  FolderOpResult,
-  ImageEntry,
-  LibraryScanSummary,
-  LibrarySummary,
-  ReadingProgress,
-  ScanDoneEvent,
-  ScanProgressEvent,
-  UpdateInfo,
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppInfo,
+  type AppSettings,
+  type ConflictPolicy,
+  type FolderEntry,
+  type FolderMetadata,
+  type FolderOpMode,
+  type FolderOpResult,
+  type ImageEntry,
+  type LibraryScanSummary,
+  type LibrarySummary,
+  type ReadingProgress,
+  type ScanDoneEvent,
+  type ScanProgressEvent,
+  type ThumbnailCacheStats,
+  type UpdateInfo,
 } from "../types/catalog";
 
 interface ScanEventHandlers {
@@ -283,11 +286,21 @@ function buildInitialMockData(): MockDataset {
 let state: MockDataset = buildInitialMockData();
 let dynamicCounter = 1;
 let mockProgressByFolder: Record<string, ReadingProgress> = {};
+let mockAppSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
+let mockThumbCacheStats: ThumbnailCacheStats = {
+  totalBytes: 24 * 1024 * 1024,
+  fileCount: 142,
+};
 
 export function resetMockBackend(empty = false): void {
   state = buildInitialMockData();
   dynamicCounter = 1;
   mockProgressByFolder = {};
+  mockAppSettings = { ...DEFAULT_APP_SETTINGS };
+  mockThumbCacheStats = {
+    totalBytes: 24 * 1024 * 1024,
+    fileCount: 142,
+  };
   if (empty) {
     state.libraries = [];
     state.foldersByLibrary = {};
@@ -798,6 +811,36 @@ export function mockCheckForUpdate(): UpdateInfo {
 
 export function mockInstallLatestUpdate(): UpdateInfo {
   return mockCheckForUpdate();
+}
+
+export function mockGetAppSettings(): AppSettings {
+  return { ...mockAppSettings };
+}
+
+export function mockUpdateAppSettings(settings: AppSettings): AppSettings {
+  if (settings.maxThumbCacheMb < 256 || settings.maxThumbCacheMb > 2048) {
+    throw new Error("maxThumbCacheMb must be between 256 and 2048");
+  }
+  if (settings.prefetchBudgetMb < 80 || settings.prefetchBudgetMb > 320) {
+    throw new Error("prefetchBudgetMb must be between 80 and 320");
+  }
+  mockAppSettings = { ...settings };
+  return { ...mockAppSettings };
+}
+
+export function mockResetAppSettings(): AppSettings {
+  mockAppSettings = { ...DEFAULT_APP_SETTINGS };
+  return { ...mockAppSettings };
+}
+
+export function mockGetThumbnailCacheStats(): ThumbnailCacheStats {
+  return { ...mockThumbCacheStats };
+}
+
+export function mockClearThumbnailCache(): number {
+  const cleared = mockThumbCacheStats.fileCount;
+  mockThumbCacheStats = { totalBytes: 0, fileCount: 0 };
+  return cleared;
 }
 
 export function mockSvgCoverDataUri(imageId: string): string {

@@ -16,6 +16,11 @@ fn main() {
         "export_folder_via_dialog",
         "check_for_update",
         "install_latest_update",
+        "get_app_settings",
+        "update_app_settings",
+        "reset_app_settings",
+        "get_thumbnail_cache_stats",
+        "clear_thumbnail_cache",
     ]);
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))

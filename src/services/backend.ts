@@ -3,9 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
   mockCheckForUpdate,
+  mockClearThumbnailCache,
   mockCopyOrMoveFolder,
   mockExportFolderViaDialog,
   mockGetAppInfo,
+  mockGetAppSettings,
+  mockGetThumbnailCacheStats,
   mockInstallLatestUpdate,
   mockListFolderImages,
   mockListLibraries,
@@ -14,14 +17,17 @@ import {
   mockRemoveLibrary,
   mockRenameFolder,
   mockRescanLibrary,
+  mockResetAppSettings,
   mockSetFolderReadStatus,
   mockSvgCoverDataUri,
   mockTrashFolder,
+  mockUpdateAppSettings,
   mockUpdateReadingProgress,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type {
   AppInfo,
+  AppSettings,
   ConflictPolicy,
   FolderEntry,
   FolderOpMode,
@@ -33,11 +39,13 @@ import type {
   ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
+  ThumbnailCacheStats,
   UpdateInfo,
 } from "../types/catalog";
 
 export type {
   AppInfo,
+  AppSettings,
   ConflictPolicy,
   FolderEntry,
   FolderOpMode,
@@ -49,6 +57,7 @@ export type {
   ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
+  ThumbnailCacheStats,
   UpdateInfo,
 };
 
@@ -278,6 +287,43 @@ export async function installLatestUpdate(): Promise<UpdateInfo> {
     return mockInstallLatestUpdate();
   }
   return invoke<UpdateInfo>("install_latest_update");
+}
+
+export async function getAppSettings(): Promise<AppSettings> {
+  if (!isTauri()) {
+    return mockGetAppSettings();
+  }
+  return invoke<AppSettings>("get_app_settings");
+}
+
+export async function updateAppSettings(
+  settings: AppSettings,
+): Promise<AppSettings> {
+  if (!isTauri()) {
+    return mockUpdateAppSettings(settings);
+  }
+  return invoke<AppSettings>("update_app_settings", { settings });
+}
+
+export async function resetAppSettings(): Promise<AppSettings> {
+  if (!isTauri()) {
+    return mockResetAppSettings();
+  }
+  return invoke<AppSettings>("reset_app_settings");
+}
+
+export async function getThumbnailCacheStats(): Promise<ThumbnailCacheStats> {
+  if (!isTauri()) {
+    return mockGetThumbnailCacheStats();
+  }
+  return invoke<ThumbnailCacheStats>("get_thumbnail_cache_stats");
+}
+
+export async function clearThumbnailCache(): Promise<number> {
+  if (!isTauri()) {
+    return mockClearThumbnailCache();
+  }
+  return invoke<number>("clear_thumbnail_cache");
 }
 
 export async function subscribeScanEvents(handlers: {

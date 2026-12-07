@@ -25,6 +25,7 @@ import {
 } from "./components/FolderActionDialogs";
 import { ImageViewer } from "./components/ImageViewer";
 import { LibrarySidebar } from "./components/LibrarySidebar";
+import { SettingsModal } from "./components/SettingsModal";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
 import { VirtualizedImageGrid } from "./components/VirtualizedImageGrid";
 import {
@@ -50,17 +51,22 @@ import {
 } from "./lib/readingProgress";
 import {
   type AppInfo,
+  type AppSettings,
   type FolderEntry,
   type ImageEntry,
   type LibrarySummary,
   type ReadingProgress,
   type ScanProgressEvent,
+  type ThumbnailCacheStats,
   type UpdateInfo,
   addLibrary,
   checkForUpdate,
+  clearThumbnailCache,
   copyOrMoveFolder,
   exportFolderViaDialog,
   getAppInfo,
+  getAppSettings,
+  getThumbnailCacheStats,
   installLatestUpdate,
   listFolderImages,
   listLibraries,
@@ -69,12 +75,17 @@ import {
   removeLibrary,
   renameFolder,
   rescanLibrary,
+  resetAppSettings,
   setFolderReadStatus,
   subscribeScanEvents,
   trashFolder,
+  updateAppSettings,
   updateReadingProgress,
 } from "./services/backend";
-import type { FolderClipboard } from "./types/catalog";
+import {
+  DEFAULT_APP_SETTINGS,
+  type FolderClipboard,
+} from "./types/catalog";
 
 export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
 
@@ -107,6 +118,11 @@ export function App() {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cacheStats, setCacheStats] = useState<ThumbnailCacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -463,13 +479,36 @@ export function App() {
   );
 
   useEffect(() => {
+    const root = document.documentElement;
+    const resolveTheme = (): "dark" | "light" => {
+      if (appSettings.theme === "system") {
+        const prefersLight =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-color-scheme: light)").matches;
+        return prefersLight ? "light" : "dark";
+      }
+      return appSettings.theme;
+    };
+    root.dataset.theme = resolveTheme();
+    root.dataset.accent = appSettings.accent;
+  }, [appSettings.accent, appSettings.theme]);
+
+  useEffect(() => {
     let active = true;
-    void Promise.all([getAppInfo(), listLibraries(), listReadingProgress()])
-      .then(async ([appData, libs, savedProgress]) => {
+    void Promise.all([
+      getAppInfo(),
+      listLibraries(),
+      listReadingProgress(),
+      getAppSettings(),
+    ])
+      .then(async ([appData, libs, savedProgress, savedSettings]) => {
         if (!active) return;
         setInfo(appData);
         setLibraries(libs);
         setProgressByFolder(savedProgress);
+        setAppSettings(savedSettings);
+        setSettingsLoaded(true);
         if (libs.length > 0) {
           setSelectedLibraryId(libs[0].id);
           await loadLibraryDetails(libs[0].id);
@@ -477,6 +516,7 @@ export function App() {
       })
       .catch((err: unknown) => {
         if (active) {
+          setSettingsLoaded(true);
           setErrorMessage(String(err));
         }
       });
@@ -830,8 +870,11 @@ export function App() {
     }
   }, []);
 
-  // Silent non-blocking update check on startup
+  // Silent non-blocking update check on startup when enabled in settings
   useEffect(() => {
+    if (!settingsLoaded || !appSettings.autoCheckUpdates) {
+      return;
+    }
     let active = true;
     void checkForUpdate()
       .then((res) => {
@@ -845,6 +888,55 @@ export function App() {
     return () => {
       active = false;
     };
+  }, [appSettings.autoCheckUpdates, settingsLoaded]);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+    void getThumbnailCacheStats()
+      .then((stats) => setCacheStats(stats))
+      .catch(() => {
+        // Ignore stats error
+      });
+  }, []);
+
+  const handleUpdateSettings = useCallback((next: AppSettings) => {
+    setAppSettings(next);
+    void updateAppSettings(next)
+      .then((saved) => {
+        setAppSettings(saved);
+      })
+      .catch((err: unknown) => {
+        setErrorMessage(`Impossible d'enregistrer les paramètres : ${String(err)}`);
+      });
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    void resetAppSettings()
+      .then((defaults) => {
+        setAppSettings(defaults);
+        setStatusBanner("Paramètres réinitialisés par défaut.");
+      })
+      .catch((err: unknown) => {
+        setErrorMessage(`Impossible de réinitialiser les paramètres : ${String(err)}`);
+      });
+  }, []);
+
+  const handleClearThumbnailCache = useCallback(() => {
+    setClearingCache(true);
+    void clearThumbnailCache()
+      .then(async (removed) => {
+        const stats = await getThumbnailCacheStats();
+        setCacheStats(stats);
+        setStatusBanner(
+          `Cache des miniatures vidé (${removed} ${removed > 1 ? "fichiers supprimés" : "fichier supprimé"}).`,
+        );
+      })
+      .catch((err: unknown) => {
+        setErrorMessage(`Impossible de vider le cache : ${String(err)}`);
+      })
+      .finally(() => {
+        setClearingCache(false);
+      });
   }, []);
 
   const handleCheckUpdateManual = useCallback(async () => {
@@ -1028,6 +1120,7 @@ export function App() {
         onSelectFolder={handleOpenFolder}
         checkingUpdate={checkingUpdate}
         onCheckUpdate={onCheckUpdateClick}
+        onOpenSettings={handleOpenSettings}
       />
 
       <main className="flex flex-1 flex-col overflow-hidden">
@@ -1200,6 +1293,7 @@ export function App() {
                         selectedFolderId={currentFolder?.id ?? null}
                         showRelativePath={isSearching}
                         progressByFolder={progressByFolder}
+                        gridDensity={appSettings.gridDensity}
                         onOpenFolder={handleOpenFolder}
                         onFolderContextMenu={handleFolderContextMenu}
                       />
@@ -1262,6 +1356,7 @@ export function App() {
                   <div className="min-h-0 flex-1">
                     <VirtualizedImageGrid
                       images={images}
+                      gridDensity={appSettings.gridDensity}
                       onOpenPage={setViewerPageIndex}
                     />
                   </div>
@@ -1302,12 +1397,33 @@ export function App() {
         />
       )}
 
+      <SettingsModal
+        open={settingsOpen}
+        info={info}
+        settings={appSettings}
+        cacheStats={cacheStats}
+        clearingCache={clearingCache}
+        checkingUpdate={checkingUpdate}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={handleUpdateSettings}
+        onResetSettings={handleResetSettings}
+        onClearCache={handleClearThumbnailCache}
+        onCheckUpdate={onCheckUpdateClick}
+      />
+
       {viewerPageIndex !== null && currentFolder && images.length > 0 && (
         <ImageViewer
           key={currentFolder.id}
           folderName={currentFolder.name}
           images={images}
           initialIndex={viewerPageIndex}
+          defaultReadingMode={appSettings.defaultReadingMode}
+          defaultReadingDirection={appSettings.defaultReadingDirection}
+          defaultFitMode={appSettings.defaultFitMode}
+          defaultIsolateCover={appSettings.isolateCover}
+          defaultOpenFullscreen={appSettings.openViewerFullscreen}
+          prefetchEnabled={appSettings.prefetchEnabled}
+          prefetchBudgetMb={appSettings.prefetchBudgetMb}
           onClose={handleCloseViewer}
           onPageChange={(pageIndex, totalPages) =>
             handleViewerPageChange(currentFolder.id, pageIndex, totalPages)

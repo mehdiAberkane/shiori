@@ -22,6 +22,11 @@
     "allow-copy-or-move-folder",
     "allow-export-folder-via-dialog",
     "allow-check-for-update",
-    "allow-install-latest-update"
+    "allow-install-latest-update",
+    "allow-get-app-settings",
+    "allow-update-app-settings",
+    "allow-reset-app-settings",
+    "allow-get-thumbnail-cache-stats",
+    "allow-clear-thumbnail-cache"
   ]
 }
