@@ -46,6 +46,17 @@ pub enum GridDensity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderViewMode {
+    GridLg,
+    #[default]
+    GridMd,
+    GridSm,
+    CompactFolders,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DefaultReadingMode {
     #[default]
@@ -95,6 +106,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub grid_density: GridDensity,
     #[serde(default)]
+    pub folder_view_mode: FolderViewMode,
+    #[serde(default)]
     pub default_reading_mode: DefaultReadingMode,
     #[serde(default)]
     pub default_reading_direction: DefaultReadingDirection,
@@ -120,6 +133,7 @@ impl Default for AppSettings {
             theme: ThemeMode::Dark,
             accent: AccentColor::Rose,
             grid_density: GridDensity::Normal,
+            folder_view_mode: FolderViewMode::GridMd,
             default_reading_mode: DefaultReadingMode::Single,
             default_reading_direction: DefaultReadingDirection::Rtl,
             default_fit_mode: DefaultFitMode::Contain,
@@ -291,6 +305,7 @@ mod tests {
             theme: ThemeMode::Light,
             accent: AccentColor::Indigo,
             grid_density: GridDensity::Compact,
+            folder_view_mode: FolderViewMode::List,
             default_reading_mode: DefaultReadingMode::Webtoon,
             default_reading_direction: DefaultReadingDirection::Ltr,
             default_fit_mode: DefaultFitMode::Width,
