@@ -95,10 +95,13 @@ impl TrashHandler for NativeTrashHandler {
     fn trash_dir(&self, dir: &Path) -> Result<(), String> {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             use std::process::Command;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let raw = dir.to_string_lossy();
             let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
             let output = Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
                 .args([
                     "-NoProfile",
                     "-NonInteractive",

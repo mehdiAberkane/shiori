@@ -94,8 +94,9 @@ pub fn verify_sha256_against_manifest(
             let hash = parts.next()?;
             let file_ref = parts
                 .next()?
+                .trim_start_matches('*')
                 .trim_start_matches("./")
-                .trim_start_matches('*');
+                .trim_start_matches(".\\");
             if file_ref == installer_name && hash.len() == 64 {
                 Some(hash.to_ascii_lowercase())
             } else {
@@ -229,10 +230,15 @@ pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String>
     Ok(info)
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn fetch_official_latest_release_json(current_version: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let output = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -267,8 +273,10 @@ fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let dest_str = dest.to_string_lossy();
         let output = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -347,6 +355,17 @@ mod tests {
 
         // Missing filename must be rejected
         assert!(verify_sha256_against_manifest(payload, "other.exe", &manifest).is_err());
+
+        // Git Bash binary-mode prefix "*./filename" must also be accepted
+        let git_bash_manifest = format!("{hex} *./Shiori_0.4.0_x64-setup.exe\n");
+        assert!(
+            verify_sha256_against_manifest(
+                payload,
+                "Shiori_0.4.0_x64-setup.exe",
+                &git_bash_manifest
+            )
+            .is_ok()
+        );
     }
 
     #[test]
