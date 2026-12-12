@@ -158,7 +158,7 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
               fill={favoritesOnly ? "currentColor" : "none"}
               aria-hidden="true"
             />
-            Favoris
+            Favoris{" "}
             {favoritesCount > 0 && (
               <span className="rounded bg-zinc-800/80 px-1.5 py-0.2 text-[10px] text-zinc-200">
                 {favoritesCount}
