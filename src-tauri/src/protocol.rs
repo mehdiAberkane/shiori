@@ -115,7 +115,7 @@ pub fn handle_protocol_request_with_headers(
 
     match kind {
         "image" => {
-            let record = match catalog.resolve_verified_image(image_id) {
+            let record = match catalog.resolve_cached_image_meta(image_id) {
                 Ok(rec) => rec,
                 Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
                 Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
@@ -136,7 +136,11 @@ pub fn handle_protocol_request_with_headers(
                 .if_none_match
                 .is_some_and(|inm| if_none_match_matches(inm, &etag))
             {
-                return not_modified(cache_control, etag);
+                match catalog.verify_image_record(&record) {
+                    Ok(()) => return not_modified(cache_control, etag),
+                    Err(AccessError::NotFound) => return plain_error(404, b"image not found"),
+                    Err(AccessError::Forbidden) => return plain_error(403, b"access denied"),
+                }
             }
 
             let content_type = mime_for_extension(record.extension);
