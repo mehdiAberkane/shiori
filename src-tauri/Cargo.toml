@@ -3,6 +3,7 @@ name = "shiori"
 version = "0.7.0"
 description = "Fast Windows manga, comic, image folder and animated GIF reader"
 authors = ["mehdiAberkane"]
+license = "MIT"
 edition = "2024"
 publish = false
 
