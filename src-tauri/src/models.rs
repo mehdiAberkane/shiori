@@ -68,6 +68,14 @@ pub struct ScanProgressEvent {
     pub total_dirs: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderLoadProgressEvent {
+    pub folder_id: String,
+    pub loaded: usize,
+    pub total: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanDoneEvent {

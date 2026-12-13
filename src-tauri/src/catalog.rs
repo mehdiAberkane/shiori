@@ -30,8 +30,9 @@ use crate::metadata_store::{
     ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
 use crate::models::{
-    DuplicateGroup, DuplicateItem, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary,
-    LibrarySummary, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent, ScanProgressEvent,
+    DuplicateGroup, DuplicateItem, FolderEntry, FolderLoadProgressEvent, ImageEntry,
+    ImageSearchHit, LibraryScanSummary, LibrarySummary, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
+    ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
@@ -1385,15 +1386,34 @@ impl CatalogService {
     ///
     /// Returns an error if `folder_id` is unknown.
     pub fn list_folder_images(&self, folder_id: &str) -> Result<Vec<ImageEntry>, String> {
-        let work_items: Vec<LazyImageWork> = {
+        self.list_folder_images_with_progress(folder_id, |_| {})
+    }
+
+    /// Lists all images in `folder_id`, lazily inspecting dimensions/GIF flags and invoking
+    /// `on_progress` in throttled batches so the frontend can display `loaded / total` progress
+    /// on large folders without flooding IPC (SHI-76).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is unknown.
+    pub fn list_folder_images_with_progress<F>(
+        &self,
+        folder_id: &str,
+        on_progress: F,
+    ) -> Result<Vec<ImageEntry>, String>
+    where
+        F: Fn(FolderLoadProgressEvent) + Sync,
+    {
+        let (total_images, work_items): (usize, Vec<LazyImageWork>) = {
             let guard = self.state.read().expect("catalog state poisoned");
             let images = guard
                 .images_by_folder
                 .get(folder_id)
                 .ok_or_else(|| "unknown folder identifier".to_string())?;
             let disk_meta = guard.folder_disk_meta.get(folder_id);
+            let total = images.len();
 
-            match disk_meta {
+            let work = match disk_meta {
                 Some(meta) => images
                     .iter()
                     .filter(|img| {
@@ -1419,34 +1439,60 @@ impl CatalogService {
                     })
                     .collect(),
                 None => Vec::new(),
-            }
+            };
+            (total, work)
         };
 
         if !work_items.is_empty() {
+            let already_ready = total_images.saturating_sub(work_items.len());
+            let total_work = work_items.len();
+            let emit_step = (total_work / 25).max(8);
+            let completed = AtomicUsize::new(0);
+
+            if total_images > 0 {
+                on_progress(FolderLoadProgressEvent {
+                    folder_id: folder_id.to_string(),
+                    loaded: already_ready,
+                    total: total_images,
+                });
+            }
+
             let updates: HashMap<CompactImageId, LazyImageUpdate> = work_items
                 .par_iter()
                 .filter_map(|item| {
-                    verify_regular_file_under_root(&item.path, &item.library_root).ok()?;
-                    let dims = if item.needs_dims {
-                        safe_image_dimensions(&item.path)
-                    } else {
-                        None
-                    };
-                    let is_animated_gif = if item.needs_gif {
-                        Some(detect_animated_gif(&item.path))
-                    } else {
-                        None
-                    };
-                    if dims.is_none() && is_animated_gif.is_none() {
-                        return None;
+                    let result = (|| {
+                        verify_regular_file_under_root(&item.path, &item.library_root).ok()?;
+                        let dims = if item.needs_dims {
+                            safe_image_dimensions(&item.path)
+                        } else {
+                            None
+                        };
+                        let is_animated_gif = if item.needs_gif {
+                            Some(detect_animated_gif(&item.path))
+                        } else {
+                            None
+                        };
+                        if dims.is_none() && is_animated_gif.is_none() {
+                            return None;
+                        }
+                        Some((
+                            item.id.clone(),
+                            LazyImageUpdate {
+                                dims,
+                                is_animated_gif,
+                            },
+                        ))
+                    })();
+
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if done.is_multiple_of(emit_step) || done == total_work {
+                        on_progress(FolderLoadProgressEvent {
+                            folder_id: folder_id.to_string(),
+                            loaded: (already_ready + done).min(total_images),
+                            total: total_images,
+                        });
                     }
-                    Some((
-                        item.id.clone(),
-                        LazyImageUpdate {
-                            dims,
-                            is_animated_gif,
-                        },
-                    ))
+                    result
                 })
                 .collect();
 
@@ -5611,5 +5657,46 @@ mod tests {
             ch_after_restart.cover_image_id.as_deref(),
             Some(third_page_id.as_str())
         );
+    }
+
+    #[test]
+    fn list_folder_images_with_progress_emits_batched_counts_up_to_total() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("ProgLib");
+        let ch_dir = lib_root.join("BigChapter");
+        fs::create_dir_all(&ch_dir).expect("ch_dir");
+        for i in 1..=20 {
+            write_tiny_png(&ch_dir.join(format!("{i:03}.png")));
+        }
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(lib_root)])))
+                .expect("init");
+        let summary = service
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+        let ch_folder = summary
+            .folders
+            .iter()
+            .find(|f| f.name == "BigChapter")
+            .expect("BigChapter");
+
+        let events = Mutex::new(Vec::<FolderLoadProgressEvent>::new());
+        let imgs = service
+            .list_folder_images_with_progress(&ch_folder.id, |ev| {
+                events.lock().expect("lock").push(ev);
+            })
+            .expect("list images");
+        assert_eq!(imgs.len(), 20);
+        let recorded = events.lock().expect("lock");
+        assert!(!recorded.is_empty());
+        assert!(
+            recorded
+                .iter()
+                .all(|e| e.folder_id == ch_folder.id && e.total == 20)
+        );
+        assert!(recorded.iter().any(|e| e.loaded == 20));
     }
 }
