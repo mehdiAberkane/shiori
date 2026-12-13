@@ -44,4 +44,40 @@ describe("Real-time library watcher badges and notifications (SHI-29)", () => {
     );
     expect(screen.queryByTestId("library-new-count-lib_demo_mangas")).toBeNull();
   });
+
+  it("keeps the image viewer and current folder open on library-changed events (SHI-46)", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Navigate into Berserk -> Tome 01 and open the viewer
+    const grid = await screen.findByTestId("virtualized-folder-grid");
+    await user.click(
+      within(grid).getByRole("button", { name: /^Couverture de Berserk/i }),
+    );
+    const berserkGrid = await screen.findByTestId("virtualized-folder-grid");
+    await user.click(
+      within(berserkGrid).getByRole("button", { name: /^Couverture de Arc Âge d'Or/i }),
+    );
+    const readBtn = await screen.findByRole("button", { name: /Lire/i });
+    await user.click(readBtn);
+
+    // Viewer dialog is open
+    expect(await screen.findByRole("dialog", { name: /Visionneuse/i })).toBeTruthy();
+
+    // Emit a real-time library-changed event for the active library while reading
+    act(() => {
+      emitMockLibraryChanged({
+        libraryId: "lib_demo_mangas",
+        libraryName: "Collection Manga (Démo)",
+        addedFolderIds: ["fld_demo_onepiece"],
+        folderCount: 6,
+        imageCount: 8,
+      });
+    });
+
+    // Viewer must remain open and breadcrumb must stay on Arc Âge d'Or
+    expect(screen.getByRole("dialog", { name: /Visionneuse/i })).toBeTruthy();
+    const breadcrumb = screen.getByRole("navigation", { name: "Fil d'Ariane" });
+    expect(within(breadcrumb).getByText("Arc Âge d'Or")).toBeTruthy();
+  });
 });
