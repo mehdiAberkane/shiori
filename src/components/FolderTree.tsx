@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import type { FolderIndex } from "../lib/explorer";
 import type { FolderEntry } from "../types/catalog";
@@ -9,6 +9,10 @@ interface FolderTreeProps {
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (folder: FolderEntry) => void;
+  onFolderContextMenu?: (
+    folder: FolderEntry,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
 }
 
 const MAX_CHILDREN_PER_BATCH = 80;
@@ -21,6 +25,10 @@ interface TreeBranchProps {
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (folder: FolderEntry) => void;
+  onFolderContextMenu?: (
+    folder: FolderEntry,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
 }
 
 const TreeBranch = memo(function TreeBranch({
@@ -31,6 +39,7 @@ const TreeBranch = memo(function TreeBranch({
   expandedIds,
   onToggleExpand,
   onSelectFolder,
+  onFolderContextMenu,
 }: TreeBranchProps) {
   const [visibleLimit, setVisibleLimit] = useState(MAX_CHILDREN_PER_BATCH);
   const children = index.childrenByParent.get(folder.id) ?? [];
@@ -72,6 +81,14 @@ const TreeBranch = memo(function TreeBranch({
         <button
           type="button"
           onClick={() => onSelectFolder(folder)}
+          onContextMenu={
+            onFolderContextMenu
+              ? (e) => {
+                  e.preventDefault();
+                  onFolderContextMenu(folder, e);
+                }
+              : undefined
+          }
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
         >
           {isCurrent ? (
@@ -104,6 +121,7 @@ const TreeBranch = memo(function TreeBranch({
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}
+              onFolderContextMenu={onFolderContextMenu}
             />
           ))}
           {remaining > 0 && (
@@ -129,6 +147,7 @@ export const FolderTree = memo(function FolderTree({
   expandedIds,
   onToggleExpand,
   onSelectFolder,
+  onFolderContextMenu,
 }: FolderTreeProps) {
   if (!index.rootFolder) {
     return null;
@@ -148,6 +167,7 @@ export const FolderTree = memo(function FolderTree({
           expandedIds={expandedIds}
           onToggleExpand={onToggleExpand}
           onSelectFolder={onSelectFolder}
+          onFolderContextMenu={onFolderContextMenu}
         />
       </ul>
     </nav>

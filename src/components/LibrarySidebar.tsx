@@ -77,6 +77,10 @@ interface LibrarySidebarProps {
   onRemoveLibrary: (libraryId: string) => void;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (folder: FolderEntry) => void;
+  onFolderContextMenu?: (
+    folder: FolderEntry,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
   checkingUpdate?: boolean;
   onCheckUpdate?: () => void;
   onOpenSettings?: () => void;
@@ -111,6 +115,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onRemoveLibrary,
   onToggleExpand,
   onSelectFolder,
+  onFolderContextMenu,
   checkingUpdate = false,
   onCheckUpdate,
   onOpenSettings,
@@ -339,6 +344,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}
+              onFolderContextMenu={onFolderContextMenu}
             />
           </div>
         )}

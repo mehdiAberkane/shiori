@@ -2620,6 +2620,7 @@ export function App() {
         onRemoveLibrary={onRemoveLibraryClick}
         onToggleExpand={handleToggleExpand}
         onSelectFolder={onSidebarSelectFolder}
+        onFolderContextMenu={handleFolderContextMenu}
         checkingUpdate={checkingUpdate}
         homeOpen={homeOpen}
         onToggleHome={onToggleHomeClick}
