@@ -1,5 +1,11 @@
-import { memo, useCallback } from "react";
-import { Bookmark, Film, Zap } from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import { Bookmark, Film, Image as ImageIcon, Layers, Zap } from "lucide-react";
 import { getThumbnailUrl } from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
@@ -10,6 +16,8 @@ interface VirtualizedImageGridProps {
   bookmarkedPageIndices?: ReadonlySet<number>;
   onOpenPage: (index: number) => void;
   onQuickCopyImage?: (image: ImageEntry) => void;
+  onSetFolderCover?: (image: ImageEntry) => void;
+  onSetSeriesCover?: (image: ImageEntry) => void;
 }
 
 const IMAGE_GRID_METRICS: Record<
@@ -28,6 +36,10 @@ interface ImageCardProps {
   bookmarked: boolean;
   onOpenPage: (index: number) => void;
   onQuickCopyImage?: (image: ImageEntry) => void;
+  onContextMenu?: (
+    event: ReactMouseEvent<HTMLDivElement>,
+    img: ImageEntry,
+  ) => void;
 }
 
 const ImageCard = memo(function ImageCard({
@@ -37,6 +49,7 @@ const ImageCard = memo(function ImageCard({
   bookmarked,
   onOpenPage,
   onQuickCopyImage,
+  onContextMenu,
 }: ImageCardProps) {
   return (
     <div
@@ -44,6 +57,7 @@ const ImageCard = memo(function ImageCard({
         height: `${cardHeight}px`,
         contain: "layout style paint",
       }}
+      onContextMenu={onContextMenu ? (e) => onContextMenu(e, img) : undefined}
       className="group relative flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60 transition-colors hover:border-rose-500/60"
     >
       <button
@@ -103,7 +117,38 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   bookmarkedPageIndices,
   onOpenPage,
   onQuickCopyImage,
+  onSetFolderCover,
+  onSetSeriesCover,
 }: VirtualizedImageGridProps) {
+  const [pageMenu, setPageMenu] = useState<{
+    image: ImageEntry;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pageMenu) return;
+    const close = () => setPageMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPageMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [pageMenu]);
+
+  const handleCardContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>, img: ImageEntry) => {
+      if (!onSetFolderCover && !onSetSeriesCover) return;
+      event.preventDefault();
+      setPageMenu({ image: img, x: event.clientX, y: event.clientY });
+    },
+    [onSetFolderCover, onSetSeriesCover],
+  );
+
   const metrics = IMAGE_GRID_METRICS[gridDensity];
   const renderItem = useCallback(
     (img: ImageEntry, idx: number, cardHeight: number) => (
@@ -115,22 +160,75 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         bookmarked={bookmarkedPageIndices?.has(idx) ?? false}
         onOpenPage={onOpenPage}
         onQuickCopyImage={onQuickCopyImage}
+        onContextMenu={
+          onSetFolderCover || onSetSeriesCover ? handleCardContextMenu : undefined
+        }
       />
     ),
-    [bookmarkedPageIndices, onOpenPage, onQuickCopyImage],
+    [
+      bookmarkedPageIndices,
+      handleCardContextMenu,
+      onOpenPage,
+      onQuickCopyImage,
+      onSetFolderCover,
+      onSetSeriesCover,
+    ],
   );
 
   return (
-    <VirtualizedGrid
-      items={images}
-      minCardWidth={metrics.minCardWidth}
-      rowHeight={metrics.rowHeight}
-      gap={metrics.gap}
-      defaultColumns={6}
-      overscanRows={2}
-      testId="virtualized-image-grid"
-      className="h-full overflow-y-auto px-6 pb-4"
-      renderItem={renderItem}
-    />
+    <>
+      <VirtualizedGrid
+        items={images}
+        minCardWidth={metrics.minCardWidth}
+        rowHeight={metrics.rowHeight}
+        gap={metrics.gap}
+        defaultColumns={6}
+        overscanRows={2}
+        testId="virtualized-image-grid"
+        className="h-full overflow-y-auto px-6 pb-4"
+        renderItem={renderItem}
+      />
+      {pageMenu && (
+        <div
+          role="menu"
+          aria-label={`Actions pour ${pageMenu.image.name}`}
+          style={{ top: `${pageMenu.y}px`, left: `${pageMenu.x}px` }}
+          className="fixed z-50 w-60 rounded-xl border border-zinc-700/90 bg-zinc-900 p-1.5 text-xs text-zinc-200 shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="truncate border-b border-zinc-800 px-2.5 py-1.5 font-semibold text-zinc-400">
+            {pageMenu.image.name}
+          </div>
+          {onSetFolderCover && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onSetFolderCover(pageMenu.image);
+                setPageMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+            >
+              <ImageIcon className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              Utiliser comme couverture
+            </button>
+          )}
+          {onSetSeriesCover && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onSetSeriesCover(pageMenu.image);
+                setPageMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+            >
+              <Layers className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+              Utiliser comme couverture de la série
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 });

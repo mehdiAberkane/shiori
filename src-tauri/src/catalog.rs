@@ -1078,7 +1078,7 @@ impl CatalogService {
     ///
     /// Returns an error if `library_id` is unknown.
     pub fn list_library_folders(&self, library_id: &str) -> Result<Vec<FolderEntry>, String> {
-        let folders_arc = {
+        let mut folders = {
             let guard = self.state.read().expect("catalog state poisoned");
             let is_known_library = guard.libraries.iter().any(|l| l.id == library_id)
                 || (library_id == TEMP_SESSION_LIBRARY_ID
@@ -1086,9 +1086,28 @@ impl CatalogService {
             if !is_known_library {
                 return Err("unknown library identifier".to_string());
             }
-            guard.folders_by_library.get(library_id).cloned()
+            guard
+                .folders_by_library
+                .get(library_id)
+                .map_or_else(Vec::new, |arc| arc.as_ref().clone())
         };
-        Ok(folders_arc.map_or_else(Vec::new, |arc| arc.as_ref().clone()))
+        if let Some(store) = &self.metadata_store {
+            let all_meta = store.list_all_metadata();
+            if !all_meta.is_empty() {
+                let guard = self.state.read().expect("catalog state poisoned");
+                for folder in &mut folders {
+                    if let Some(meta) = all_meta.get(&folder.id)
+                        && let Some(ref custom_id) = meta.custom_cover_image_id
+                        && guard
+                            .images_by_id
+                            .contains_key(&CompactImageId::from_str_id(custom_id))
+                    {
+                        folder.cover_image_id = Some(custom_id.clone());
+                    }
+                }
+            }
+        }
+        Ok(folders)
     }
 
     /// Opens a validated external folder, image, or archive target (from OS Explorer,
@@ -5518,6 +5537,79 @@ mod tests {
         assert_eq!(
             ext_meta.tags,
             vec!["action".to_string(), "favori".to_string()]
+        );
+    }
+
+    #[test]
+    fn custom_cover_persists_across_rescan_and_full_restart() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("CoverLib");
+        let ch_dir = lib_root.join("Series A").join("Chapter 1");
+        fs::create_dir_all(&ch_dir).expect("ch_dir");
+        write_tiny_png(&ch_dir.join("001.png"));
+        write_tiny_png(&ch_dir.join("002.png"));
+        write_tiny_png(&ch_dir.join("003.png"));
+
+        let metadata = Arc::new(MetadataStore::new(&data_dir).expect("metadata"));
+        let service = CatalogService::new(
+            data_dir.clone(),
+            Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+        )
+        .expect("init")
+        .with_metadata_store(Arc::clone(&metadata));
+
+        let summary = service
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+        let ch_folder = summary
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapter 1")
+            .expect("chapter");
+        let images = service
+            .list_folder_images(&ch_folder.id)
+            .expect("list images");
+        assert_eq!(images.len(), 3);
+        let third_page_id = images[2].id.clone();
+
+        // Set 3rd page as custom cover
+        metadata
+            .set_custom_cover(&ch_folder.id, Some(third_page_id.clone()))
+            .expect("set custom cover");
+
+        // Survives rescan
+        let _ = service.rescan_library(&summary.library.id).expect("rescan");
+        let after_rescan = service
+            .list_library_folders(&summary.library.id)
+            .expect("list after rescan");
+        let ch_after_rescan = after_rescan
+            .iter()
+            .find(|f| f.id == ch_folder.id)
+            .expect("chapter after rescan");
+        assert_eq!(
+            ch_after_rescan.cover_image_id.as_deref(),
+            Some(third_page_id.as_str())
+        );
+
+        // Survives full restart (brand-new MetadataStore + CatalogService instances)
+        drop(service);
+        drop(metadata);
+        let reloaded_metadata = Arc::new(MetadataStore::new(&data_dir).expect("reload metadata"));
+        let reloaded_service = CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![])))
+            .expect("reload catalog")
+            .with_metadata_store(Arc::clone(&reloaded_metadata));
+        let after_restart = reloaded_service
+            .list_library_folders(&summary.library.id)
+            .expect("list after restart");
+        let ch_after_restart = after_restart
+            .iter()
+            .find(|f| f.id == ch_folder.id)
+            .expect("chapter after restart");
+        assert_eq!(
+            ch_after_restart.cover_image_id.as_deref(),
+            Some(third_page_id.as_str())
         );
     }
 }

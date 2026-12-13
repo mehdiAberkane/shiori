@@ -143,6 +143,7 @@ import {
   rescanLibrary,
   resetAppSettings,
   searchGlobalImages,
+  setFolderCustomCover,
   setFolderFavorite,
   setFolderRating,
   setFolderReadStatus,
@@ -2334,6 +2335,27 @@ export function App() {
     saveCustomShortcuts(next);
   }, []);
 
+  const handleSetCustomCover = useCallback(
+    async (targetFolderId: string, image: ImageEntry, targetLabel: string) => {
+      setErrorMessage(null);
+      try {
+        const updated = await setFolderCustomCover(targetFolderId, image.id);
+        setMetadataByFolder((prev) => ({ ...prev, [targetFolderId]: updated }));
+        setFolders((prev) =>
+          prev.map((f) =>
+            f.id === targetFolderId ? { ...f, coverImageId: image.id } : f,
+          ),
+        );
+        setStatusBanner(
+          `Couverture de ${targetLabel} mise à jour (« ${image.name} »).`,
+        );
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [],
+  );
+
   const onToggleStatsClick = useCallback(() => {
     flushReadingLog(true);
     setHomeOpen(false);
@@ -2911,6 +2933,23 @@ export function App() {
                       bookmarkedPageIndices={currentBookmarkedPageIndices}
                       onOpenPage={setViewerPageIndex}
                       onQuickCopyImage={onQuickCopyImageClick}
+                      onSetFolderCover={(img) =>
+                        void handleSetCustomCover(
+                          currentFolder.id,
+                          img,
+                          `« ${currentFolder.name} »`,
+                        )
+                      }
+                      onSetSeriesCover={
+                        parentFolder && parentFolder.parentId !== null
+                          ? (img) =>
+                              void handleSetCustomCover(
+                                parentFolder.id,
+                                img,
+                                `la série « ${parentFolder.name} »`,
+                              )
+                          : undefined
+                      }
                     />
                   </div>
                 </section>
