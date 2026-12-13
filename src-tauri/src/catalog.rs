@@ -1327,7 +1327,7 @@ impl CatalogService {
                 .cache_purge_lock
                 .write()
                 .expect("cache purge lock poisoned");
-            fs::rename(&abs_dir, &target_dir)
+            rename_dir_with_retry(&abs_dir, &target_dir)
                 .map_err(|e| format!("failed to rename folder: {e}"))?;
         }
 
@@ -2764,6 +2764,31 @@ fn save_stored_libraries_atomic(
     fs::rename(&tmp_path, file_path).map_err(|e| format!("failed to commit libraries.json: {e}"))
 }
 
+fn rename_dir_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const MAX_ATTEMPTS: usize = 10;
+    const RETRY_DELAY_MS: u64 = 25;
+    let mut last_err = None;
+    for attempt in 0..MAX_ATTEMPTS {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt + 1 < MAX_ATTEMPTS =>
+            {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAY_MS));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "directory rename failed after retries",
+        )
+    }))
+}
+
 fn resolve_unique_file_path(dest_dir: &Path, file_name: &str) -> PathBuf {
     let direct = dest_dir.join(file_name);
     if !direct.exists() {
@@ -3247,9 +3272,17 @@ mod tests {
             .rescan_library(&added.library.id)
             .expect("bind fingerprint");
 
-        // Rename folder on disk (simulating Windows Explorer rename) and rescan
+        // Rename folder on disk (simulating Windows Explorer rename) and rescan.
+        // Wait for any in-flight background cover warmup and retry transient Windows
+        // PermissionDenied locks (e.g. short-lived AV or file handles).
         let ch_new = manga_root.join("Tome 1 - Edition Collector");
-        fs::rename(&ch_old, &ch_new).expect("rename dir");
+        {
+            let _warmup_guard = service
+                .cache_purge_lock
+                .write()
+                .expect("cache purge lock poisoned");
+            rename_dir_with_retry(&ch_old, &ch_new).expect("rename dir");
+        }
         let rescanned = service
             .rescan_library(&added.library.id)
             .expect("rescan after rename");

@@ -85,7 +85,7 @@ const TreeBranch = memo(function TreeBranch({
               aria-hidden="true"
             />
           )}
-          <span className="truncate">{folder.name}</span>
+          <span className="truncate">{folder.name}</span>{" "}
           <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
             {folder.totalImageCount}
           </span>
