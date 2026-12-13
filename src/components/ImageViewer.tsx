@@ -70,7 +70,12 @@ import { computeTargetDisplayWidth } from "../lib/viewerScale";
 import { setWindowFullscreen } from "../services/window";
 import type { ImageEntry, PageBookmark } from "../types/catalog";
 import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
-import { WebtoonStrip } from "./WebtoonStrip";
+import {
+  AUTOSCROLL_SPEED_STEP,
+  DEFAULT_AUTOSCROLL_SPEED,
+  WebtoonStrip,
+  clampAutoScrollSpeed,
+} from "./WebtoonStrip";
 
 interface ImageViewerProps {
   folderName: string;
@@ -183,6 +188,11 @@ export function ImageViewer({
   const [slideshowActive, setSlideshowActive] = useState(false);
   const [slideshowIntervalMs, setSlideshowIntervalMs] =
     useState<SlideshowIntervalMs>(3000);
+  const [webtoonAutoScrollActive, setWebtoonAutoScrollActive] = useState(false);
+  const [webtoonAutoScrollSpeed, setWebtoonAutoScrollSpeed] = useState(
+    DEFAULT_AUTOSCROLL_SPEED,
+  );
+  const [webtoonAutoAdvance, setWebtoonAutoAdvance] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [comfort, setComfort] = useState<ReadingComfortSettings>(() =>
     loadReadingComfort(folderName),
@@ -499,8 +509,48 @@ export function ImageViewer({
   }, []);
 
   useEffect(() => {
+    if (readingMode !== "webtoon" && webtoonAutoScrollActive) {
+      setWebtoonAutoScrollActive(false);
+    }
+  }, [readingMode, webtoonAutoScrollActive]);
+
+  const adjustWebtoonSpeed = useCallback((delta: number) => {
+    setWebtoonAutoScrollSpeed((prev) => clampAutoScrollSpeed(prev + delta));
+  }, []);
+
+  const handleWebtoonReachEnd = useCallback(() => {
+    if (webtoonAutoAdvance && onNextChapter) {
+      onNextChapter();
+    } else {
+      setWebtoonAutoScrollActive(false);
+    }
+  }, [onNextChapter, webtoonAutoAdvance]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      const isEditable =
+        tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (readingMode === "webtoon" && !isEditable && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (event.key === "a" || event.key === "A" || event.key === " ") {
+          event.preventDefault();
+          setWebtoonAutoScrollActive((prev) => !prev);
+          return;
+        }
+        if (webtoonAutoScrollActive) {
+          if (event.key === "ArrowDown" || event.key === "+" || event.key === "=") {
+            event.preventDefault();
+            adjustWebtoonSpeed(AUTOSCROLL_SPEED_STEP);
+            return;
+          }
+          if (event.key === "ArrowUp" || event.key === "-") {
+            event.preventDefault();
+            adjustWebtoonSpeed(-AUTOSCROLL_SPEED_STEP);
+            return;
+          }
+        }
+      }
       const action = resolveViewerKeyAction({
         key: event.key,
         ctrlKey: event.ctrlKey,
@@ -591,6 +641,8 @@ export function ImageViewer({
     toggleFullscreen,
     totalPages,
     updateComfort,
+    webtoonAutoScrollActive,
+    adjustWebtoonSpeed,
   ]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -914,48 +966,117 @@ export function ImageViewer({
             </div>
           )}
 
-          <div
-            role="group"
-            aria-label="Diaporama"
-            className="flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900/90 p-0.5"
-          >
-            <button
-              type="button"
-              aria-pressed={slideshowActive}
-              aria-label={
-                slideshowActive ? "Arrêter le diaporama" : "Démarrer le diaporama"
-              }
-              onClick={() => setSlideshowActive((prev) => !prev)}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
-                slideshowActive
-                  ? "bg-rose-600 text-white"
-                  : "text-zinc-300 hover:text-white"
-              }`}
+          {readingMode === "webtoon" ? (
+            <div
+              role="group"
+              aria-label="Défilement automatique Webtoon"
+              className="flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900/90 p-0.5"
             >
-              {slideshowActive ? (
-                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              <button
+                type="button"
+                aria-pressed={webtoonAutoScrollActive}
+                aria-label={
+                  webtoonAutoScrollActive
+                    ? "Mettre en pause le défilement automatique"
+                    : "Démarrer le défilement automatique"
+                }
+                title="Défilement automatique (A ou Espace)"
+                onClick={() => setWebtoonAutoScrollActive((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                  webtoonAutoScrollActive
+                    ? "bg-emerald-600 text-white"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                {webtoonAutoScrollActive ? (
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden md:inline">Auto-scroll</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Ralentir le défilement"
+                onClick={() => adjustWebtoonSpeed(-AUTOSCROLL_SPEED_STEP)}
+                className="rounded px-1.5 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+              >
+                −
+              </button>
+              <span
+                aria-label="Vitesse de défilement"
+                className="min-w-[54px] text-center text-[11px] text-zinc-200 tabular-nums"
+              >
+                {webtoonAutoScrollSpeed} px/s
+              </span>
+              <button
+                type="button"
+                aria-label="Accélérer le défilement"
+                onClick={() => adjustWebtoonSpeed(AUTOSCROLL_SPEED_STEP)}
+                className="rounded px-1.5 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+              >
+                +
+              </button>
+              {onNextChapter && (
+                <button
+                  type="button"
+                  aria-pressed={webtoonAutoAdvance}
+                  title="Enchaîner automatiquement sur le chapitre suivant en fin de bande"
+                  onClick={() => setWebtoonAutoAdvance((prev) => !prev)}
+                  className={`rounded px-1.5 py-1 text-[11px] transition ${
+                    webtoonAutoAdvance
+                      ? "bg-indigo-600 text-white"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                  }`}
+                >
+                  Suite auto
+                </button>
               )}
-              <span className="hidden md:inline">Diaporama</span>
-            </button>
-            <select
-              aria-label="Intervalle du diaporama"
-              value={slideshowIntervalMs}
-              onChange={(e) =>
-                setSlideshowIntervalMs(
-                  Number(e.target.value) as SlideshowIntervalMs,
-                )
-              }
-              className="rounded bg-zinc-950 px-1.5 py-1 text-[11px] text-zinc-200 focus:outline-none"
+            </div>
+          ) : (
+            <div
+              role="group"
+              aria-label="Diaporama"
+              className="flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900/90 p-0.5"
             >
-              {SLIDESHOW_INTERVALS_MS.map((ms) => (
-                <option key={ms} value={ms}>
-                  {ms / 1000}s
-                </option>
-              ))}
-            </select>
-          </div>
+              <button
+                type="button"
+                aria-pressed={slideshowActive}
+                aria-label={
+                  slideshowActive ? "Arrêter le diaporama" : "Démarrer le diaporama"
+                }
+                onClick={() => setSlideshowActive((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                  slideshowActive
+                    ? "bg-rose-600 text-white"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                {slideshowActive ? (
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden md:inline">Diaporama</span>
+              </button>
+              <select
+                aria-label="Intervalle du diaporama"
+                value={slideshowIntervalMs}
+                onChange={(e) =>
+                  setSlideshowIntervalMs(
+                    Number(e.target.value) as SlideshowIntervalMs,
+                  )
+                }
+                className="rounded bg-zinc-950 px-1.5 py-1 text-[11px] text-zinc-200 focus:outline-none"
+              >
+                {SLIDESHOW_INTERVALS_MS.map((ms) => (
+                  <option key={ms} value={ms}>
+                    {ms / 1000}s
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {onToggleBookmark && currentImage && (
             <div className="flex items-center gap-1.5">
@@ -1183,6 +1304,11 @@ export function ImageViewer({
             fullWidth={fitMode === "width"}
             onActivePageChange={setPageIndex}
             onDoubleClick={() => void toggleFullscreen()}
+            autoScrollActive={webtoonAutoScrollActive}
+            autoScrollSpeedPxPerSec={webtoonAutoScrollSpeed}
+            onAutoScrollPause={() => setWebtoonAutoScrollActive(false)}
+            onAutoScrollSpeedDelta={adjustWebtoonSpeed}
+            onAutoScrollReachEnd={handleWebtoonReachEnd}
           />
         </div>
       ) : (

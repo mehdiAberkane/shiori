@@ -13,6 +13,23 @@ interface WebtoonStripProps {
   fullWidth: boolean;
   onActivePageChange: (index: number) => void;
   onDoubleClick: () => void;
+  autoScrollActive?: boolean;
+  autoScrollSpeedPxPerSec?: number;
+  onAutoScrollPause?: () => void;
+  onAutoScrollSpeedDelta?: (deltaPxPerSec: number) => void;
+  onAutoScrollReachEnd?: () => void;
+}
+
+export const MIN_AUTOSCROLL_SPEED = 20;
+export const MAX_AUTOSCROLL_SPEED = 600;
+export const DEFAULT_AUTOSCROLL_SPEED = 120;
+export const AUTOSCROLL_SPEED_STEP = 20;
+
+export function clampAutoScrollSpeed(speed: number): number {
+  if (!Number.isFinite(speed)) return DEFAULT_AUTOSCROLL_SPEED;
+  return Math.round(
+    Math.max(MIN_AUTOSCROLL_SPEED, Math.min(MAX_AUTOSCROLL_SPEED, speed)),
+  );
 }
 
 const DEFAULT_VIEWPORT_HEIGHT = 800;
@@ -26,9 +43,20 @@ export function WebtoonStrip({
   fullWidth,
   onActivePageChange,
   onDoubleClick,
+  autoScrollActive = false,
+  autoScrollSpeedPxPerSec = DEFAULT_AUTOSCROLL_SPEED,
+  onAutoScrollPause,
+  onAutoScrollSpeedDelta,
+  onAutoScrollReachEnd,
 }: WebtoonStripProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastReportedRef = useRef<number>(-1);
+  const speedRef = useRef<number>(autoScrollSpeedPxPerSec);
+  speedRef.current = autoScrollSpeedPxPerSec;
+  const onPauseRef = useRef(onAutoScrollPause);
+  onPauseRef.current = onAutoScrollPause;
+  const onReachEndRef = useRef(onAutoScrollReachEnd);
+  onReachEndRef.current = onAutoScrollReachEnd;
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState({
     width: DEFAULT_COLUMN_WIDTH,
@@ -86,6 +114,52 @@ export function WebtoonStrip({
     }
   }, [onActivePageChange, range.activeIndex]);
 
+  // Smooth rAF continuous auto-scroll with sub-pixel accumulator (SHI-71)
+  useEffect(() => {
+    if (!autoScrollActive) return;
+    const el = scrollRef.current;
+    if (!el) return;
+
+    let rafId = 0;
+    let lastTs: number | null = null;
+    let remainder = 0;
+
+    const tick = (ts: number) => {
+      if (lastTs === null) {
+        lastTs = ts;
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      const dtSec = Math.min(Math.max(0, (ts - lastTs) / 1000), 0.1);
+      lastTs = ts;
+
+      const rawDelta = speedRef.current * dtSec + remainder;
+      const step = Math.floor(rawDelta);
+      remainder = rawDelta - step;
+
+      const maxScrollTop = Math.max(0, layout.totalHeight - viewport.height);
+      if (step > 0) {
+        const nextTop = Math.min(maxScrollTop, el.scrollTop + step);
+        el.scrollTop = nextTop;
+        setScrollTop(nextTop);
+      }
+
+      if (maxScrollTop > 0 && el.scrollTop >= maxScrollTop - 1) {
+        if (onReachEndRef.current) {
+          onReachEndRef.current();
+        } else {
+          onPauseRef.current?.();
+        }
+        return;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [autoScrollActive, layout.totalHeight, viewport.height]);
+
   const visibleSlice = useMemo(() => {
     const items: Array<{ index: number; image: ImageEntry; top: number; height: number }> = [];
     for (let i = range.startIndex; i < range.endIndex; i++) {
@@ -104,6 +178,19 @@ export function WebtoonStrip({
       ref={scrollRef}
       data-testid="webtoon-strip"
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      onClick={() => {
+        if (autoScrollActive) {
+          onAutoScrollPause?.();
+        }
+      }}
+      onWheel={(event) => {
+        if (autoScrollActive && onAutoScrollSpeedDelta) {
+          event.preventDefault();
+          onAutoScrollSpeedDelta(
+            event.deltaY > 0 ? AUTOSCROLL_SPEED_STEP : -AUTOSCROLL_SPEED_STEP,
+          );
+        }
+      }}
       onDoubleClick={onDoubleClick}
       className="h-full w-full overflow-y-auto overflow-x-hidden bg-black"
     >
