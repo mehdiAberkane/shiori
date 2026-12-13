@@ -659,6 +659,16 @@ fn dismiss_temporary_session(catalog: State<'_, Arc<CatalogService>>) {
     catalog.dismiss_temporary_session();
 }
 
+#[tauri::command]
+fn cancel_pending_views(
+    catalog: State<'_, Arc<CatalogService>>,
+    keep_image_ids: Vec<String>,
+) -> usize {
+    catalog
+        .thumb_queue()
+        .cancel_pending_views_except(&keep_image_ids)
+}
+
 fn dispatch_external_open_arg(app: &AppHandle, raw_arg: String) {
     let Ok(target) = validate_external_open_arg(&raw_arg) else {
         return;
@@ -928,6 +938,7 @@ pub fn run() {
             take_pending_external_open,
             promote_temporary_session,
             dismiss_temporary_session,
+            cancel_pending_views,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

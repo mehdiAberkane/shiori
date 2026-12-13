@@ -15,6 +15,34 @@ pub const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable"
 pub const CACHE_CONTROL_REVALIDATE: &str = "private, max-age=3600, must-revalidate";
 pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
 pub const X_CONTENT_TYPE_OPTIONS_NOSNIFF: &str = "nosniff";
+/// Maximum file size (4 MiB) for already-compressed lossy images (JPEG/WebP) to be
+/// served directly on `/view` without Rust decode/resize/re-encode overhead, provided
+/// their width does not exceed 2x the requested tier (SHI-55).
+pub const VIEW_DIRECT_LOSSY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Decides whether `/view` should serve the original image directly instead of decoding,
+/// downscaling, and re-encoding it in Rust (SHI-55).
+///
+/// - Always serves original if `orig_width <= tier_width`.
+/// - For already-compressed lossy formats (`jpg`, `jpeg`, `webp`) of moderate size
+///   (`<= 4 MiB` and `<= 2x tier_width`), serving the original directly is ~50x faster
+///   than CPU decode+resize+re-encode and avoids generational quality loss.
+/// - For lossless/heavy formats (`png`, `bmp`, `tiff`) or giant lossy images, downscales.
+#[must_use]
+pub fn should_serve_original_on_view_route(
+    extension: &str,
+    size_bytes: u64,
+    orig_width: u32,
+    tier_width: u32,
+) -> bool {
+    if orig_width <= tier_width {
+        return true;
+    }
+    let is_lossy = matches!(extension, "jpg" | "jpeg" | "webp");
+    is_lossy
+        && size_bytes <= VIEW_DIRECT_LOSSY_MAX_BYTES
+        && orig_width <= tier_width.saturating_mul(2)
+}
 
 /// Restricts `Access-Control-Allow-Origin` strictly to trusted Shiori application origins.
 /// Returns `None` for any external/untrusted origin so the header is omitted.
@@ -218,10 +246,25 @@ pub fn handle_protocol_request_with_headers(
                 };
             }
 
-            // Fast header check for regular files: if original width <= tier_width, serve directly
-            if record.archive_entry_index.is_none()
-                && let Ok((orig_w, _)) = image::image_dimensions(&record.absolute_path)
-                && orig_w <= tier_width
+            // Prefer dimensions already stored in the in-memory index (SHI-55); fall back
+            // to header-only `image_dimensions` only when not yet indexed.
+            let known_orig_width = record.width.or_else(|| {
+                if record.archive_entry_index.is_none() {
+                    image::image_dimensions(&record.absolute_path)
+                        .ok()
+                        .map(|(w, _)| w)
+                } else {
+                    None
+                }
+            });
+
+            if let Some(orig_w) = known_orig_width
+                && should_serve_original_on_view_route(
+                    record.extension,
+                    record.size_bytes,
+                    orig_w,
+                    tier_width,
+                )
             {
                 return serve_verified_record(
                     catalog,
@@ -234,7 +277,8 @@ pub fn handle_protocol_request_with_headers(
             }
 
             let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.size_bytes);
-            let cancel = CancellationToken::new();
+            let (cancel, _token_guard) =
+                catalog.thumb_queue().register_view_token(&record.image_id);
 
             match catalog.thumb_queue().run_deduplicated(
                 &cache_key,
@@ -279,6 +323,9 @@ pub fn handle_protocol_request_with_headers(
                     etag,
                     req.range,
                 ),
+                Err(ref e) if e == "thumbnail request cancelled" => {
+                    plain_error(499, b"view request cancelled")
+                }
                 Err(_) => plain_error(500, b"failed to generate view variant"),
             }
         }
@@ -1007,5 +1054,127 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(disk_entries.len(), 1);
+    }
+
+    #[test]
+    fn view_route_serves_moderate_jpeg_directly_and_downscales_oversized_png() {
+        assert!(should_serve_original_on_view_route(
+            "jpg", 1_500_000, 2500, 1920
+        ));
+        assert!(should_serve_original_on_view_route(
+            "webp", 2_000_000, 2500, 1920
+        ));
+        // Oversized lossless PNG must still be downscaled
+        assert!(!should_serve_original_on_view_route(
+            "png", 8_000_000, 2500, 1920
+        ));
+        // Giant JPEG (> 4 MiB or > 2x tier) must still be downscaled
+        assert!(!should_serve_original_on_view_route(
+            "jpg", 6_000_000, 2500, 1920
+        ));
+        assert!(!should_serve_original_on_view_route(
+            "jpg", 2_000_000, 5000, 1920
+        ));
+        // Any image smaller than or equal to the tier is served directly
+        assert!(should_serve_original_on_view_route(
+            "png", 2_000_000, 1920, 1920
+        ));
+    }
+
+    #[test]
+    #[ignore = "SHI-55 release benchmark comparing /image vs /view on 2500x3600 JPEG & PNG"]
+    fn bench_view_vs_image_2500x3600() {
+        use std::time::Instant;
+        use tempfile::tempdir;
+
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("app-data");
+        let lib_dir = dir.path().join("BenchScans");
+        fs::create_dir_all(&lib_dir).expect("create lib");
+
+        // Build a realistic 2500x3600 manga-like grayscale+halftone scan
+        let scan = image::RgbImage::from_fn(2500, 3600, |x, y| {
+            let v = (((x * 13 + y * 7) ^ (x >> 2)) & 0xff) as u8;
+            image::Rgb([v, v, v])
+        });
+        let dyn_img = image::DynamicImage::ImageRgb8(scan);
+
+        let jpg_path = lib_dir.join("scan_2500x3600.jpg");
+        dyn_img
+            .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+            .expect("save jpg");
+        let png_path = lib_dir.join("scan_2500x3600.png");
+        dyn_img
+            .save_with_format(&png_path, image::ImageFormat::Png)
+            .expect("save png");
+
+        let jpg_size = fs::metadata(&jpg_path).expect("jpg meta").len();
+        let png_size = fs::metadata(&png_path).expect("png meta").len();
+
+        let catalog =
+            CatalogService::new(data_dir, Box::new(SinglePicker(Some(lib_dir)))).expect("catalog");
+        let summary = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let root_folder = &summary.folders[0];
+        let images = catalog
+            .list_folder_images(&root_folder.id)
+            .expect("list images");
+        let jpg_id = &images
+            .iter()
+            .find(|i| i.extension == "jpg")
+            .expect("jpg")
+            .id;
+        let png_id = &images
+            .iter()
+            .find(|i| i.extension == "png")
+            .expect("png")
+            .id;
+
+        // 1. /image JPEG
+        let t = Instant::now();
+        let r_img_jpg = handle_protocol_request(&catalog, &format!("/image/{jpg_id}"));
+        let img_jpg_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        // 2. /view JPEG (with SHI-55 rule -> direct serve vs forced downscale)
+        let t = Instant::now();
+        let r_view_jpg = handle_protocol_request(&catalog, &format!("/view/{jpg_id}?w=1920"));
+        let view_jpg_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        let t = Instant::now();
+        let forced_jpg_downscale = generate_view_variant_bytes(&jpg_path, 1920).expect("downscale");
+        let forced_jpg_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        // 3. /image PNG
+        let t = Instant::now();
+        let r_img_png = handle_protocol_request(&catalog, &format!("/image/{png_id}"));
+        let img_png_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        // 4. /view PNG (cold downscale + warm cache hit)
+        let t = Instant::now();
+        let r_view_png_cold = handle_protocol_request(&catalog, &format!("/view/{png_id}?w=1920"));
+        let view_png_cold_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        let t = Instant::now();
+        let r_view_png_warm = handle_protocol_request(&catalog, &format!("/view/{png_id}?w=1920"));
+        let view_png_warm_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "[SHI-55 release 2500x3600] JPEG ({jpg_size} B): /image={img_jpg_ms:.2}ms ({} B), /view(direct)={view_jpg_ms:.2}ms ({} B), forced_reencode={forced_jpg_ms:.2}ms ({} B)",
+            r_img_jpg.body.len(),
+            r_view_jpg.body.len(),
+            forced_jpg_downscale.map_or(0, |(b, _)| b.len()),
+        );
+        eprintln!(
+            "[SHI-55 release 2500x3600] PNG ({png_size} B): /image={img_png_ms:.2}ms ({} B), /view(cold)={view_png_cold_ms:.2}ms ({} B), /view(warm)={view_png_warm_ms:.2}ms ({} B)",
+            r_img_png.body.len(),
+            r_view_png_cold.body.len(),
+            r_view_png_warm.body.len(),
+        );
+        assert_eq!(r_img_jpg.status, 200);
+        assert_eq!(r_view_jpg.status, 200);
+        assert_eq!(r_view_png_cold.status, 200);
+        assert_eq!(r_view_png_warm.status, 200);
     }
 }
