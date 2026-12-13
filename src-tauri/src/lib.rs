@@ -25,7 +25,7 @@ use catalog::{CatalogService, NativeFolderPicker};
 use external_open::{ExternalOpenEvent, extract_first_cli_arg, validate_external_open_arg};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use margin_crop::MarginCropRect;
-use metadata_store::{FolderMetadata, MetadataStore, PageBookmark};
+use metadata_store::{BackupSummary, FolderMetadata, MetadataStore, PageBookmark};
 use models::{
     AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
     ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
@@ -669,6 +669,45 @@ fn cancel_pending_views(
         .cancel_pending_views_except(&keep_image_ids)
 }
 
+#[tauri::command]
+async fn export_reading_data_via_dialog(
+    metadata: State<'_, Arc<MetadataStore>>,
+) -> Result<Option<BackupSummary>, String> {
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(destination) = rfd::FileDialog::new()
+            .set_file_name("shiori-backup.json")
+            .add_filter("Sauvegarde Shiori", &["json"])
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        store.export_backup_to_path(&destination).map(Some)
+    })
+    .await
+    .map_err(|e| sanitize_ipc_error("export reading data task failed", &e.to_string()))?
+    .map_err(|e| sanitize_ipc_error("export reading data", &e))
+}
+
+#[tauri::command]
+async fn import_reading_data_via_dialog(
+    metadata: State<'_, Arc<MetadataStore>>,
+) -> Result<Option<BackupSummary>, String> {
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(source) = rfd::FileDialog::new()
+            .add_filter("Sauvegarde Shiori", &["json"])
+            .pick_file()
+        else {
+            return Ok(None);
+        };
+        store.import_backup_from_path(&source).map(Some)
+    })
+    .await
+    .map_err(|e| sanitize_ipc_error("import reading data task failed", &e.to_string()))?
+    .map_err(|e| sanitize_ipc_error("import reading data", &e))
+}
+
 fn dispatch_external_open_arg(app: &AppHandle, raw_arg: String) {
     let Ok(target) = validate_external_open_arg(&raw_arg) else {
         return;
@@ -939,6 +978,8 @@ pub fn run() {
             promote_temporary_session,
             dismiss_temporary_session,
             cancel_pending_views,
+            export_reading_data_via_dialog,
+            import_reading_data_via_dialog,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

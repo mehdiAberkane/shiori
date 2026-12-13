@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,8 +13,33 @@ use crate::models::ReadingProgress;
 pub const METADATA_FILE_NAME: &str = "metadata.json";
 const LEGACY_PROGRESS_FILE_NAME: &str = "reading-progress.json";
 pub const METADATA_SCHEMA_VERSION: u32 = 2;
+pub const BACKUP_FORMAT_TAG: &str = "shiori-metadata-backup";
+pub const BACKUP_SCHEMA_VERSION: u32 = 1;
+pub const MAX_BACKUP_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_ROLLING_BACKUPS: usize = 5;
+const BACKUPS_DIR_NAME: &str = "backups";
 const FINGERPRINT_SAMPLE_COUNT: usize = 8;
 const DEFAULT_FLUSH_COALESCE_INTERVAL: Duration = Duration::from_millis(800);
+static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSummary {
+    pub folder_count: usize,
+    pub bookmark_count: usize,
+    pub exported_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataBackupV1 {
+    format: String,
+    version: u32,
+    exported_at_ms: u64,
+    folders: HashMap<String, FolderMetadata>,
+    #[serde(default)]
+    preferences: HashMap<String, serde_json::Value>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -787,6 +812,124 @@ impl MetadataStore {
             let _ = self.flush();
         }
     }
+
+    /// Exports all reading progress, favorites, tags, ratings, bookmarks, and portable
+    /// preferences into a single validated JSON backup file (excluding machine-local paths).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the destination is a symlink or if serialization/I/O fails.
+    pub fn export_backup_to_path(&self, destination: &Path) -> Result<BackupSummary, String> {
+        let _ = self.flush();
+        if let Ok(meta) = fs::symlink_metadata(destination)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to overwrite a symbolic link".to_string());
+        }
+        let exported_at_ms = now_epoch_ms();
+        let (folders, preferences) = {
+            let guard = self.state.read().expect("metadata lock poisoned");
+            (
+                guard.folders.clone(),
+                sanitize_portable_preferences(&guard.preferences),
+            )
+        };
+        let folder_count = folders.len();
+        let bookmark_count: usize = folders.values().map(|f| f.bookmarks.len()).sum();
+
+        let backup = MetadataBackupV1 {
+            format: BACKUP_FORMAT_TAG.to_string(),
+            version: BACKUP_SCHEMA_VERSION,
+            exported_at_ms,
+            folders,
+            preferences,
+        };
+        let serialized = serde_json::to_string_pretty(&backup)
+            .map_err(|e| format!("failed to serialize backup: {e}"))?;
+        let tmp = destination.with_extension("shiori-backup.tmp");
+        fs::write(&tmp, serialized)
+            .map_err(|e| format!("failed to write temporary backup file: {e}"))?;
+        if let Err(err) = fs::rename(&tmp, destination) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("failed to save backup file: {err}"));
+        }
+
+        Ok(BackupSummary {
+            folder_count,
+            bookmark_count,
+            exported_at_ms,
+        })
+    }
+
+    /// Validates and imports a Shiori metadata backup file, atomically replacing in-memory
+    /// and on-disk metadata while preserving a rolling backup of the previous state.
+    ///
+    /// Invalid or tampered files are rejected before touching any existing data.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source is missing, a symlink, oversized, malformed, or
+    /// fails schema validation.
+    pub fn import_backup_from_path(&self, source: &Path) -> Result<BackupSummary, String> {
+        let meta = fs::symlink_metadata(source)
+            .map_err(|_| "selected backup file does not exist".to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err("selected backup must be a regular file".to_string());
+        }
+        if meta.len() > MAX_BACKUP_FILE_BYTES {
+            return Err("backup file exceeds maximum allowed size (32 MiB)".to_string());
+        }
+        let raw =
+            fs::read_to_string(source).map_err(|e| format!("failed to read backup file: {e}"))?;
+        let parsed: MetadataBackupV1 =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid backup JSON payload: {e}"))?;
+        let validated = validate_backup_payload(parsed)?;
+
+        let folder_count = validated.folders.len();
+        let bookmark_count: usize = validated.folders.values().map(|f| f.bookmarks.len()).sum();
+        let exported_at_ms = validated.exported_at_ms;
+
+        {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            // Preserve machine-local preferences (such as quickCopyDestination)
+            let local_quick_copy = guard.preferences.get("quickCopyDestination").cloned();
+            guard.folders = validated.folders;
+            guard.preferences = validated.preferences;
+            if let Some(qc) = local_quick_copy {
+                guard
+                    .preferences
+                    .insert("quickCopyDestination".to_string(), qc);
+            }
+            guard.dirty = true;
+        }
+        self.flush()?;
+
+        Ok(BackupSummary {
+            folder_count,
+            bookmark_count,
+            exported_at_ms,
+        })
+    }
+
+    /// Returns the number of rolling backup files currently retained in `<data_dir>/backups`.
+    #[must_use]
+    pub fn rolling_backups_count(&self) -> usize {
+        let Some(data_dir) = self.file_path.parent() else {
+            return 0;
+        };
+        let backups_dir = data_dir.join(BACKUPS_DIR_NAME);
+        fs::read_dir(backups_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("metadata-") && n.ends_with(".json"))
+            })
+            .count()
+    }
 }
 
 fn load_or_migrate(
@@ -879,11 +1022,110 @@ fn backup_corrupt_file(path: &Path) {
     let _ = fs::rename(path, backup);
 }
 
+fn rotate_rolling_backup(metadata_path: &Path) {
+    if !metadata_path.exists() {
+        return;
+    }
+    let Some(data_dir) = metadata_path.parent() else {
+        return;
+    };
+    let backups_dir = data_dir.join(BACKUPS_DIR_NAME);
+    if fs::create_dir_all(&backups_dir).is_err() {
+        return;
+    }
+    let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stamp = now_epoch_ms();
+    let backup_path = backups_dir.join(format!("metadata-{stamp:016}-{seq:06}.json"));
+    if fs::copy(metadata_path, &backup_path).is_err() {
+        return;
+    }
+
+    let mut entries: Vec<PathBuf> = fs::read_dir(&backups_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("metadata-") && n.ends_with(".json"))
+        })
+        .collect();
+    entries.sort();
+    while entries.len() > MAX_ROLLING_BACKUPS {
+        if let Some(oldest) = entries.first().cloned() {
+            let _ = fs::remove_file(oldest);
+            entries.remove(0);
+        }
+    }
+}
+
+fn is_safe_identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn sanitize_portable_preferences(
+    prefs: &HashMap<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    prefs
+        .iter()
+        .filter(|(k, _)| k.as_str() != "quickCopyDestination")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn validate_backup_payload(mut backup: MetadataBackupV1) -> Result<MetadataBackupV1, String> {
+    if backup.format != BACKUP_FORMAT_TAG {
+        return Err("invalid backup file format".to_string());
+    }
+    if backup.version != BACKUP_SCHEMA_VERSION {
+        return Err(format!("unsupported backup version {}", backup.version));
+    }
+    for (folder_id, meta) in &mut backup.folders {
+        if !is_safe_identifier(folder_id) || !is_safe_identifier(&meta.folder_id) {
+            return Err("backup contains an invalid folder identifier".to_string());
+        }
+        if meta.folder_id != *folder_id {
+            return Err("backup folder identifier mismatch".to_string());
+        }
+        if let Some(rating) = meta.rating
+            && !(1..=5).contains(&rating)
+        {
+            return Err("backup contains an out-of-range rating".to_string());
+        }
+        meta.tags = meta
+            .tags
+            .iter()
+            .map(|t| t.trim().chars().take(48).collect::<String>())
+            .filter(|t| !t.is_empty())
+            .collect();
+        meta.tags.sort();
+        meta.tags.dedup();
+
+        for bm in &mut meta.bookmarks {
+            if !is_safe_identifier(&bm.folder_id) || !is_safe_identifier(&bm.image_id) {
+                return Err("backup contains an invalid bookmark identifier".to_string());
+            }
+            if let Some(ref mut note) = bm.note {
+                *note = note.trim().chars().take(500).collect();
+            }
+        }
+    }
+    backup.preferences = sanitize_portable_preferences(&backup.preferences);
+    Ok(backup)
+}
+
 fn save_metadata_atomic(path: &Path, payload: &PersistedMetadataV2) -> Result<(), String> {
     let serialized =
         serde_json::to_string(payload).map_err(|e| format!("failed to serialize metadata: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serialized).map_err(|e| format!("failed to write temporary metadata: {e}"))?;
+    rotate_rolling_backup(path);
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("failed to commit metadata: {err}"));
@@ -1214,5 +1456,133 @@ mod tests {
                 .map(|p| p.last_page_index),
             Some(19)
         );
+    }
+
+    #[test]
+    fn exports_clears_and_restores_progress_tags_ratings_and_bookmarks() {
+        let dir = tempdir().expect("tempdir");
+        let backup_file = dir.path().join("export-test.json");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+
+        store
+            .update_progress("fld_berserk_01", 14, 30)
+            .expect("progress");
+        store.set_favorite("fld_berserk_01", true).expect("fav");
+        store
+            .set_tags(
+                "fld_berserk_01",
+                vec!["Seinen".to_string(), "Dark".to_string()],
+            )
+            .expect("tags");
+        store.set_rating("fld_berserk_01", Some(5)).expect("rating");
+        store
+            .upsert_bookmark(PageBookmark {
+                folder_id: "fld_berserk_01".to_string(),
+                page_index: 12,
+                image_id: "img_0012".to_string(),
+                folder_name: "Tome 01".to_string(),
+                library_id: "lib_1".to_string(),
+                note: Some("Double page incroyable".to_string()),
+                created_at_ms: 1_700_000_000_000,
+            })
+            .expect("bookmark");
+        store
+            .set_preference("tagColors", serde_json::json!({ "Seinen": "rose" }))
+            .expect("tagColors");
+        // Machine-local path preference must NOT be exported
+        store
+            .set_preference(
+                "quickCopyDestination",
+                serde_json::json!("C:\\Secret\\Dest"),
+            )
+            .expect("quickCopy");
+
+        let exported = store
+            .export_backup_to_path(&backup_file)
+            .expect("export backup");
+        assert_eq!(exported.folder_count, 1);
+        assert_eq!(exported.bookmark_count, 1);
+        let raw_export = fs::read_to_string(&backup_file).expect("read export");
+        assert!(!raw_export.contains("quickCopyDestination"));
+        assert!(!raw_export.contains("Secret"));
+
+        // Fresh empty installation
+        let fresh_dir = tempdir().expect("fresh dir");
+        let fresh_store = MetadataStore::new(fresh_dir.path()).expect("fresh store");
+        assert!(fresh_store.get_folder_metadata("fld_berserk_01").is_none());
+
+        let imported = fresh_store
+            .import_backup_from_path(&backup_file)
+            .expect("import backup");
+        assert_eq!(imported.folder_count, 1);
+        assert_eq!(imported.bookmark_count, 1);
+
+        let restored = fresh_store
+            .get_folder_metadata("fld_berserk_01")
+            .expect("restored meta");
+        assert_eq!(
+            restored.progress.as_ref().map(|p| p.last_page_index),
+            Some(14)
+        );
+        assert!(restored.favorite);
+        assert_eq!(restored.tags, vec!["Dark", "Seinen"]);
+        assert_eq!(restored.rating, Some(5));
+        assert_eq!(restored.bookmarks.len(), 1);
+        assert_eq!(
+            restored.bookmarks[0].note.as_deref(),
+            Some("Double page incroyable")
+        );
+        assert_eq!(
+            fresh_store.get_preference("tagColors"),
+            Some(serde_json::json!({ "Seinen": "rose" }))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_backup_without_touching_existing_data() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+        store.set_favorite("fld_keep", true).expect("set fav");
+
+        let bad_json = dir.path().join("bad.json");
+        fs::write(&bad_json, "{not valid json").expect("write bad");
+        assert!(store.import_backup_from_path(&bad_json).is_err());
+
+        let wrong_format = dir.path().join("wrong_fmt.json");
+        fs::write(
+            &wrong_format,
+            r#"{"format":"other","version":1,"exportedAtMs":0,"folders":{}}"#,
+        )
+        .expect("write wrong fmt");
+        assert!(store.import_backup_from_path(&wrong_format).is_err());
+
+        let traversal_id = dir.path().join("traversal.json");
+        fs::write(
+            &traversal_id,
+            r#"{"format":"shiori-metadata-backup","version":1,"exportedAtMs":0,"folders":{"../escape":{"folderId":"../escape","favorite":true}}}"#,
+        )
+        .expect("write traversal");
+        assert!(store.import_backup_from_path(&traversal_id).is_err());
+
+        // Existing data must remain untouched
+        assert!(
+            store
+                .get_folder_metadata("fld_keep")
+                .is_some_and(|m| m.favorite)
+        );
+    }
+
+    #[test]
+    fn maintains_at_most_five_rolling_backups() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+
+        for i in 0..8usize {
+            store
+                .set_rating(&format!("fld_{i}"), Some(((i % 5) + 1) as u8))
+                .expect("set rating");
+        }
+
+        assert_eq!(store.rolling_backups_count(), MAX_ROLLING_BACKUPS);
     }
 }

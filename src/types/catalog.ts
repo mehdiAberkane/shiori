@@ -199,3 +199,9 @@ export interface ExternalOpenEvent {
   isTemporary: boolean;
   displayName: string;
 }
+
+export interface BackupSummary {
+  folderCount: number;
+  bookmarkCount: number;
+  exportedAtMs: number;
+}

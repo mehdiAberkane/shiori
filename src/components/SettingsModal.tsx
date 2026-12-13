@@ -36,6 +36,9 @@ interface SettingsModalProps {
   onCheckUpdate: () => void;
   onPickQuickCopyDestination?: () => void;
   onClearQuickCopyDestination?: () => void;
+  onExportReadingData?: () => void;
+  onImportReadingData?: () => void;
+  backupFeedback?: string | null;
 }
 
 type SettingsTab = "appearance" | "reading" | "performance" | "application";
@@ -123,6 +126,9 @@ export function SettingsModal({
   onCheckUpdate,
   onPickQuickCopyDestination,
   onClearQuickCopyDestination,
+  onExportReadingData,
+  onImportReadingData,
+  backupFeedback,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
 
@@ -554,6 +560,42 @@ export function SettingsModal({
                       : "Rechercher une mise à jour"}
                   </button>
                 </section>
+
+                {(onExportReadingData || onImportReadingData) && (
+                  <section className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                    <div>
+                      <p className="text-xs font-medium text-zinc-100">
+                        Sauvegarde et restauration des données de lecture
+                      </p>
+                      <p className="mt-0.5 text-xs text-zinc-400">
+                        Exporte ou restaure votre progression, favoris, tags, notes et marque-pages (5 sauvegardes automatiques tournantes conservées).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onExportReadingData && (
+                        <button
+                          type="button"
+                          onClick={onExportReadingData}
+                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500"
+                        >
+                          Exporter une sauvegarde
+                        </button>
+                      )}
+                      {onImportReadingData && (
+                        <button
+                          type="button"
+                          onClick={onImportReadingData}
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-indigo-500/60 hover:text-white"
+                        >
+                          Importer une sauvegarde
+                        </button>
+                      )}
+                    </div>
+                    {backupFeedback && (
+                      <p className="text-xs text-emerald-300">{backupFeedback}</p>
+                    )}
+                  </section>
+                )}
 
                 <section className="border-t border-zinc-800 pt-4">
                   <button
