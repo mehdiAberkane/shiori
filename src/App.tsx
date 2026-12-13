@@ -96,6 +96,7 @@ import {
   getFolderReadingStatus,
   getResumePageIndex,
 } from "./lib/readingProgress";
+import { readScrollPosition, recordScrollPosition } from "./lib/scrollMemory";
 import {
   type AppInfo,
   type AppSettings,
@@ -264,6 +265,8 @@ export function App() {
   const selectedLibraryIdRef = useRef<string | null>(selectedLibraryId);
   const currentFolderIdRef = useRef<string | null>(currentFolderId);
   const foldersCountRef = useRef<number>(folders.length);
+  const folderScrollMemoryRef = useRef<Map<string, number>>(new Map());
+  const folderScrollKeyRef = useRef<string>("");
   const pendingProgressRef = useRef<{
     folderId: string;
     pageIndex: number;
@@ -491,6 +494,26 @@ export function App() {
     sortDirection,
     sortContext,
   ]);
+
+  const folderScrollKey = `${selectedLibraryId ?? "none"}:${currentFolder?.id ?? "__root__"}:${sortMode}:${sortDirection}:${favoritesOnly ? 1 : 0}:${unreadOnly ? 1 : 0}:${selectedTag ?? ""}:${deferredSearchQuery.trim()}:${hasActiveFolderFilter(combinedFilter) ? 1 : 0}`;
+  folderScrollKeyRef.current = folderScrollKey;
+
+  useEffect(() => {
+    folderScrollMemoryRef.current.clear();
+  }, [selectedLibraryId]);
+
+  const handleFolderGridScroll = useCallback((top: number) => {
+    recordScrollPosition(
+      folderScrollMemoryRef.current,
+      folderScrollKeyRef.current,
+      top,
+    );
+  }, []);
+
+  const initialFolderScrollTop = readScrollPosition(
+    folderScrollMemoryRef.current,
+    folderScrollKey,
+  );
 
   const favoritesInLibraryCount = useMemo(
     () => folders.reduce((acc, f) => acc + (favoriteIds.has(f.id) ? 1 : 0), 0),
@@ -2849,6 +2872,9 @@ export function App() {
                         newFolderIds={currentLibraryNewFolderIds}
                         gridDensity={appSettings.gridDensity}
                         viewMode={appSettings.folderViewMode}
+                        scrollKey={folderScrollKey}
+                        initialScrollTop={initialFolderScrollTop}
+                        onScrollTopChange={handleFolderGridScroll}
                         onOpenFolder={handleOpenFolder}
                         onToggleFavorite={handleToggleFavorite}
                         onFolderContextMenu={handleFolderContextMenu}
