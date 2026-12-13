@@ -800,6 +800,11 @@ impl CatalogService {
     }
 
     #[must_use]
+    pub fn max_thumb_cache_bytes(&self) -> u64 {
+        self.max_thumb_cache_bytes.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
     pub fn thumb_queue(&self) -> &ThumbnailQueue {
         &self.thumb_queue
     }

@@ -7,8 +7,8 @@ use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
     generate_view_variant_from_bytes, get_or_create_thumbnail_from_bytes,
-    get_or_create_thumbnail_sized, library_cache_dir, safe_image_dimensions,
-    try_read_cached_thumbnail,
+    get_or_create_thumbnail_sized, library_cache_dir, notify_thumbnail_written,
+    safe_image_dimensions, try_read_cached_thumbnail,
 };
 use crate::view_cache::select_view_width_tier;
 
@@ -303,6 +303,11 @@ pub fn handle_protocol_request_with_headers(
             ) {
                 Ok((bytes, mime)) => {
                     let len = bytes.len();
+                    notify_thumbnail_written(
+                        catalog.thumbnails_dir(),
+                        len as u64,
+                        catalog.max_thumb_cache_bytes(),
+                    );
                     ProtocolResponse {
                         status: 200,
                         content_type: mime,
@@ -421,6 +426,11 @@ pub fn handle_protocol_request_with_headers(
             ) {
                 Ok((bytes, mime)) => {
                     let len = bytes.len();
+                    notify_thumbnail_written(
+                        catalog.thumbnails_dir(),
+                        len as u64,
+                        catalog.max_thumb_cache_bytes(),
+                    );
                     ProtocolResponse {
                         status: 200,
                         content_type: mime,

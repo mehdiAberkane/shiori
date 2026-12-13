@@ -23,6 +23,8 @@ const RATIO_CHECK_MIN_UNCOMPRESSED_BYTES: u64 = 1024 * 1024;
 pub const SOLID_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum number of `.7z` archives retained concurrently in the solid cache.
 pub const SOLID_CACHE_MAX_ARCHIVES: usize = 2;
+/// Maximum number of open `.cbz`/`.zip` archive handles kept in the LRU cache (SHI-60).
+pub const MAX_OPEN_ZIP_ARCHIVES: usize = 4;
 const EARLY_STOP_SENTINEL: &str = "__shiori_7z_early_stop__";
 #[cfg(test)]
 thread_local! {
@@ -223,10 +225,82 @@ pub fn read_zip_entry_bytes(archive_path: &Path, entry_index: usize) -> Result<V
     .map_err(|_| "archive entry decompression panicked on malformed data".to_string())?
 }
 
+#[derive(Default)]
+struct ZipHandleCache {
+    order: VecDeque<SolidCacheKey>,
+    handles: HashMap<SolidCacheKey, Arc<Mutex<zip::ZipArchive<File>>>>,
+}
+
+impl ZipHandleCache {
+    fn get_or_open(
+        &mut self,
+        archive_path: &Path,
+        key: SolidCacheKey,
+    ) -> Result<Arc<Mutex<zip::ZipArchive<File>>>, String> {
+        if let Some(existing) = self.handles.get(&key).cloned() {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+                self.order.push_back(key);
+            }
+            return Ok(existing);
+        }
+
+        let file = File::open(archive_path).map_err(|e| format!("failed to open archive: {e}"))?;
+        let archive =
+            zip::ZipArchive::new(file).map_err(|e| format!("invalid zip/cbz archive: {e}"))?;
+        let handle = Arc::new(Mutex::new(archive));
+
+        while self.order.len() >= MAX_OPEN_ZIP_ARCHIVES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.handles.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.handles.insert(key, Arc::clone(&handle));
+        Ok(handle)
+    }
+
+    fn evict_path(&mut self, archive_path: &Path) {
+        self.order.retain(|k| k.path != archive_path);
+        self.handles.retain(|k, _| k.path != archive_path);
+    }
+}
+
+fn zip_handle_cache() -> &'static Mutex<ZipHandleCache> {
+    static CACHE: OnceLock<Mutex<ZipHandleCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ZipHandleCache::default()))
+}
+
+/// Drops any cached open file handle for `archive_path` (e.g. before trashing or moving).
+pub fn evict_zip_handle(archive_path: &Path) {
+    if let Ok(mut cache) = zip_handle_cache().lock() {
+        cache.evict_path(archive_path);
+    }
+}
+
 fn read_zip_entry_bytes_inner(archive_path: &Path, entry_index: usize) -> Result<Vec<u8>, String> {
-    let file = File::open(archive_path).map_err(|e| format!("failed to open archive: {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("invalid zip/cbz archive: {e}"))?;
+    let meta = fs::metadata(archive_path).map_err(|e| format!("failed to inspect archive: {e}"))?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    let key = SolidCacheKey {
+        path: archive_path.to_path_buf(),
+        modified_ms,
+        file_size: meta.len(),
+    };
+
+    let archive_handle = {
+        let mut cache = zip_handle_cache()
+            .lock()
+            .map_err(|_| "zip handle cache poisoned".to_string())?;
+        cache.get_or_open(archive_path, key)?
+    };
+    let mut archive = archive_handle
+        .lock()
+        .map_err(|_| "zip archive handle poisoned".to_string())?;
 
     if entry_index >= archive.len() {
         return Err("archive entry index out of bounds".to_string());
