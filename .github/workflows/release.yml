@@ -17,26 +17,40 @@ jobs:
   build-windows:
     needs: checks
     runs-on: windows-latest
+    timeout-minutes: 45
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Verify tag commit is an ancestor of main
+        shell: bash
+        env:
+          TAG_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/main; then
+            echo "::error::Tag commit $TAG_SHA is not an ancestor of main; refusing to build release."
+            exit 1
+          fi
+
       - name: Generate release notes from previous tag
         shell: bash
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$OUT_DIR"
           previous=$(git describe --tags --abbrev=0 --match 'v*' "$TAG_NAME^" 2>/dev/null || true)
           git log --no-merges --format='- %s' "${previous:+$previous..}$TAG_NAME" \
-            | grep -v '^- Release v' > "$RUNNER_TEMP/notes.md" || true
-          [ -s "$RUNNER_TEMP/notes.md" ] || echo "- Première version Windows de Shiori." > "$RUNNER_TEMP/notes.md"
-          cat "$RUNNER_TEMP/notes.md"
+            | grep -v '^- Release v' > "$OUT_DIR/notes.md" || true
+          [ -s "$OUT_DIR/notes.md" ] || echo "- Première version Windows de Shiori." > "$OUT_DIR/notes.md"
+          cat "$OUT_DIR/notes.md"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -76,31 +90,19 @@ jobs:
             cat SHA256SUMS.txt
           )
 
-      - name: Attest build provenance (installers)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: |
-            ${{ runner.temp }}/release-assets/*.exe
-            ${{ runner.temp }}/release-assets/*.msi
+          name: windows-release-assets
+          path: ${{ runner.temp }}/release-assets
+          retention-days: 5
+          if-no-files-found: error
 
-      - name: Publish GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          OUT_DIR="$RUNNER_TEMP/release-assets"
-          gh release create "$TAG_NAME" \
-            "$OUT_DIR"/*.exe \
-            "$OUT_DIR"/*.msi \
-            "$OUT_DIR/SHA256SUMS.txt" \
-            --title "Shiori $TAG_NAME" \
-            --notes-file "$RUNNER_TEMP/notes.md"
-
-  sbom:
+  publish-release:
     needs: [checks, build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
     permissions:
       contents: write
       id-token: write
@@ -108,31 +110,47 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: windows-release-assets
+          path: release-assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: shiori-sbom.cdx.json
           path: sbom
 
-      - name: Prepare CycloneDX SBOM
+      - name: Stage CycloneDX SBOM alongside installers
         shell: bash
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          file="Shiori_${TAG_NAME#v}_sbom.cdx.json"
+          file="release-assets/Shiori_${TAG_NAME#v}_sbom.cdx.json"
           set -- sbom/*.json
           [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "::error::SBOM missing in CI artifact"; exit 1; }
           cp "$1" "$file"
+          ls -la release-assets
 
-      - name: Attest build provenance (SBOM)
+      - name: Attest build provenance (installers + SBOM)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: "Shiori_*_sbom.cdx.json"
+          subject-path: |
+            release-assets/*.exe
+            release-assets/*.msi
+            release-assets/Shiori_*_sbom.cdx.json
 
-      - name: Attach CycloneDX SBOM to GitHub Release
+      - name: Create draft release with all assets and publish atomically
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          file="Shiori_${TAG_NAME#v}_sbom.cdx.json"
-          gh release upload "$TAG_NAME" "$file" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create "$TAG_NAME" \
+            release-assets/*.exe \
+            release-assets/*.msi \
+            release-assets/SHA256SUMS.txt \
+            release-assets/Shiori_*_sbom.cdx.json \
+            --draft \
+            --title "Shiori $TAG_NAME" \
+            --notes-file release-assets/notes.md
+          gh release edit "$TAG_NAME" --draft=false
