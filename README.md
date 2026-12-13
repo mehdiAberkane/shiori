@@ -4,7 +4,7 @@ Fast Windows desktop reader for manga, comics, image folders, and animated GIFs,
 
 ## Requirements
 
-- **Node.js** 22+
+- **Node.js** 24+
 - **Rust** stable (`rustfmt`, `clippy`)
 
 ## Getting Started
