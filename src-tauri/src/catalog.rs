@@ -14,6 +14,7 @@ use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
 };
+use crate::comic_info::{ComicInfo, read_comic_info_from_archive};
 use crate::external_open::{ExternalOpenEvent, ValidatedExternalTarget};
 use crate::folder_ops::{
     ConflictPolicy, FolderOpMode, FolderOpProgressEvent, FolderOpResult, NativeTrashHandler,
@@ -1465,6 +1466,23 @@ impl CatalogService {
                 .ok_or_else(|| "unknown folder identifier".to_string())?
         };
         Ok(images_arc.iter().map(StoredImage::to_image_entry).collect())
+    }
+
+    /// Reads optional `ComicInfo.xml` metadata if `folder_id` is a verified archive folder.
+    #[must_use]
+    pub fn get_folder_comic_info(&self, folder_id: &str) -> Option<ComicInfo> {
+        let (archive_path, library_root) = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let meta = guard.folder_disk_meta.get(folder_id)?;
+            let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
+            let ext = abs.extension().and_then(|e| e.to_str())?;
+            if !is_supported_archive_extension(ext) {
+                return None;
+            }
+            (abs, Arc::clone(&meta.library_root))
+        };
+        verify_regular_file_under_root(&archive_path, &library_root).ok()?;
+        read_comic_info_from_archive(&archive_path)
     }
 
     /// Lazily inspects a single GIF image (e.g. during thumbnail generation) and memoizes

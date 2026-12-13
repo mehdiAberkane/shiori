@@ -1,6 +1,7 @@
 pub mod archives;
 pub mod catalog;
 pub mod catalog_index;
+pub mod comic_info;
 mod command_rules;
 pub mod external_open;
 pub mod folder_ops;
@@ -22,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use catalog::{CatalogService, NativeFolderPicker};
+use comic_info::ComicInfo;
 use external_open::{ExternalOpenEvent, extract_first_cli_arg, validate_external_open_arg};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use margin_crop::MarginCropRect;
@@ -670,6 +672,17 @@ fn cancel_pending_views(
 }
 
 #[tauri::command]
+async fn get_folder_comic_info(
+    catalog: State<'_, Arc<CatalogService>>,
+    folder_id: String,
+) -> Result<Option<ComicInfo>, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.get_folder_comic_info(&folder_id))
+        .await
+        .map_err(|e| sanitize_ipc_error("get folder comic info task failed", &e.to_string()))
+}
+
+#[tauri::command]
 async fn export_reading_data_via_dialog(
     metadata: State<'_, Arc<MetadataStore>>,
 ) -> Result<Option<BackupSummary>, String> {
@@ -978,6 +991,7 @@ pub fn run() {
             promote_temporary_session,
             dismiss_temporary_session,
             cancel_pending_views,
+            get_folder_comic_info,
             export_reading_data_via_dialog,
             import_reading_data_via_dialog,
         ])

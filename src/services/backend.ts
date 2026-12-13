@@ -52,6 +52,7 @@ import type {
   AppInfo,
   AppSettings,
   BackupSummary,
+  ComicInfo,
   ConflictPolicy,
   ExternalOpenEvent,
   FolderEntry,
@@ -597,6 +598,15 @@ export async function importReadingDataViaDialog(): Promise<BackupSummary | null
     return null;
   }
   return invoke<BackupSummary | null>("import_reading_data_via_dialog");
+}
+
+export async function getFolderComicInfo(
+  folderId: string,
+): Promise<ComicInfo | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<ComicInfo | null>("get_folder_comic_info", { folderId });
 }
 
 export async function subscribeExternalOpenEvents(
