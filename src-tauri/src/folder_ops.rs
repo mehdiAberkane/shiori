@@ -4,6 +4,28 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 const MAX_FOLDER_NAME_LEN: usize = 200;
+/// Maximum directory recursion depth for folder copy/count operations (SHI-59).
+pub const MAX_COPY_DEPTH: usize = 64;
+
+/// Resolves the absolute path to Windows PowerShell under `%SystemRoot%` so Shiori never
+/// relies on `PATH` lookup when spawning `powershell.exe` (SHI-59).
+#[must_use]
+pub fn resolve_windows_powershell_path() -> PathBuf {
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let candidate = system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if candidate.is_file() {
+        candidate
+    } else {
+        PathBuf::from("powershell.exe")
+    }
+}
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON",
     "CONIN$",
@@ -145,7 +167,7 @@ impl TrashHandler for NativeTrashHandler {
             // On removable/network volumes without a Windows Recycle Bin, `'OnlyErrorDialogs'`
             // silently deletes permanently. Use `'AllDialogs'` when DriveType is not `Fixed`
             // so Windows prompts for explicit confirmation before permanent deletion (SHI-58).
-            let output = Command::new("powershell")
+            let output = Command::new(resolve_windows_powershell_path())
                 .creation_flags(CREATE_NO_WINDOW)
                 .args([
                     "-NoProfile",
@@ -323,6 +345,13 @@ pub fn resolve_destination_path(
 /// Counts regular files recursively under `dir` without ever following symbolic links.
 #[must_use]
 pub fn count_regular_files_no_symlinks(dir: &Path) -> usize {
+    count_regular_files_inner(dir, 0)
+}
+
+fn count_regular_files_inner(dir: &Path, depth: usize) -> usize {
+    if depth >= MAX_COPY_DEPTH {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -335,7 +364,7 @@ pub fn count_regular_files_no_symlinks(dir: &Path) -> usize {
             continue;
         }
         if ft.is_dir() {
-            count += count_regular_files_no_symlinks(&entry.path());
+            count += count_regular_files_inner(&entry.path(), depth + 1);
         } else if ft.is_file() {
             count += 1;
         }
@@ -344,11 +373,12 @@ pub fn count_regular_files_no_symlinks(dir: &Path) -> usize {
 }
 
 /// Copies a directory tree recursively to `dst`, strictly skipping symbolic links,
-/// reporting file progress via `on_file`, and returning the number of copied files.
+/// enforcing [`MAX_COPY_DEPTH`], reporting file progress via `on_file`, and returning the number
+/// of copied files.
 ///
 /// # Errors
 ///
-/// Returns an error if any directory creation or file copy fails.
+/// Returns an error if maximum depth is exceeded or any directory creation / file copy fails.
 pub fn copy_dir_recursive_no_symlinks<F>(
     src: &Path,
     dst: &Path,
@@ -358,6 +388,24 @@ pub fn copy_dir_recursive_no_symlinks<F>(
 where
     F: Fn(usize),
 {
+    copy_dir_recursive_inner(src, dst, processed, on_file, 0)
+}
+
+fn copy_dir_recursive_inner<F>(
+    src: &Path,
+    dst: &Path,
+    processed: &mut usize,
+    on_file: &F,
+    depth: usize,
+) -> Result<(), String>
+where
+    F: Fn(usize),
+{
+    if depth >= MAX_COPY_DEPTH {
+        return Err(format!(
+            "directory nesting exceeds maximum supported depth ({MAX_COPY_DEPTH})"
+        ));
+    }
     fs::create_dir_all(dst).map_err(|e| format!("failed to create destination directory: {e}"))?;
     let entries = fs::read_dir(src).map_err(|e| format!("failed to read source directory: {e}"))?;
     for entry in entries {
@@ -371,7 +419,7 @@ where
         let child_src = entry.path();
         let child_dst = dst.join(entry.file_name());
         if ft.is_dir() {
-            copy_dir_recursive_no_symlinks(&child_src, &child_dst, processed, on_file)?;
+            copy_dir_recursive_inner(&child_src, &child_dst, processed, on_file, depth + 1)?;
         } else if ft.is_file() {
             fs::copy(&child_src, &child_dst)
                 .map_err(|e| format!("failed to copy file '{}': {e}", child_src.display()))?;

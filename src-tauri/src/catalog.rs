@@ -32,11 +32,11 @@ use crate::models::{
 };
 use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
-use crate::thumb_queue::ThumbnailQueue;
+use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
     DEFAULT_MAX_THUMB_CACHE_BYTES, ThumbnailSize, cleanup_legacy_thumbnails, detect_animated_gif,
     enforce_cache_size_limit, get_or_create_thumbnail, get_or_create_thumbnail_from_bytes,
-    library_cache_dir, purge_library_thumbnails,
+    library_cache_dir, purge_library_thumbnails, safe_image_dimensions,
 };
 use crate::view_cache::ViewVariantCache;
 
@@ -50,6 +50,8 @@ const INDEX_FLUSH_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Maximum number of folders indexed synchronously on the very first load of a newly added
 /// library before handing the remainder off to background indexing (SHI-43).
 pub const INITIAL_FAST_LOAD_FOLDER_LIMIT: usize = 30;
+/// Maximum directory nesting depth traversed during library scanning (SHI-59).
+pub const MAX_SCAN_DEPTH: usize = 64;
 
 /// Abstraction over the native folder selection dialog so commands never receive
 /// arbitrary filesystem paths from the frontend and tests can simulate picks cleanly.
@@ -1399,7 +1401,7 @@ impl CatalogService {
                 .filter_map(|item| {
                     verify_regular_file_under_root(&item.path, &item.library_root).ok()?;
                     let dims = if item.needs_dims {
-                        image::image_dimensions(&item.path).ok()
+                        safe_image_dimensions(&item.path)
                     } else {
                         None
                     };
@@ -1629,12 +1631,24 @@ impl CatalogService {
         {
             return Ok(hit);
         }
-        let rect = if let Some(entry_idx) = record.archive_entry_index {
-            let bytes = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
-            detect_margins_from_bytes(&bytes)?
-        } else {
-            detect_margins_from_path(&record.absolute_path)?
-        };
+        let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.size_bytes);
+        let cancel = CancellationToken::new();
+        let queue_key = format!("margin:{cache_key}");
+        let encoded_rect =
+            self.thumb_queue
+                .run_deduplicated(&queue_key, estimated_bytes, &cancel, || {
+                    let rect = if let Some(entry_idx) = record.archive_entry_index {
+                        let bytes = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
+                        detect_margins_from_bytes(&bytes)?
+                    } else {
+                        detect_margins_from_path(&record.absolute_path)?
+                    };
+                    let payload = serde_json::to_vec(&rect)
+                        .map_err(|e| format!("failed to serialize margin rect: {e}"))?;
+                    Ok((payload, "application/json"))
+                })?;
+        let rect: MarginCropRect = serde_json::from_slice(&encoded_rect.0)
+            .map_err(|e| format!("failed to deserialize margin rect: {e}"))?;
         let mut guard = self.margin_cache.write().expect("margin cache poisoned");
         if guard.len() > 2_000 {
             guard.clear();
@@ -2108,6 +2122,7 @@ impl CatalogService {
             &stored.canonical_root,
             String::new(),
             root_modified_ms,
+            0,
         );
 
         let final_total = discovered_counter.load(Ordering::Relaxed);
@@ -2667,10 +2682,14 @@ fn scan_dir_recursive_par<F>(
     dir_path: &Path,
     rel_norm: String,
     dir_modified_ms: u64,
+    depth: usize,
 ) -> Vec<ScannedDir>
 where
     F: Fn(ScanProgressEvent) + Send + Sync,
 {
+    if depth >= MAX_SCAN_DEPTH {
+        return Vec::new();
+    }
     let Ok(read_dir) = fs::read_dir(dir_path) else {
         return Vec::new();
     };
@@ -2933,12 +2952,16 @@ where
         return out;
     }
 
-    let mut children: Vec<ScannedDir> = subdirs
-        .into_par_iter()
-        .flat_map(|(sub_path, sub_rel, sub_mtime)| {
-            scan_dir_recursive_par(ctx, &sub_path, sub_rel, sub_mtime)
-        })
-        .collect();
+    let mut children: Vec<ScannedDir> = if depth + 1 >= MAX_SCAN_DEPTH {
+        Vec::new()
+    } else {
+        subdirs
+            .into_par_iter()
+            .flat_map(|(sub_path, sub_rel, sub_mtime)| {
+                scan_dir_recursive_par(ctx, &sub_path, sub_rel, sub_mtime, depth + 1)
+            })
+            .collect()
+    };
 
     let mut out = Vec::with_capacity(children.len() + archive_dirs.len() + 1);
     out.push(current_dir);
@@ -4899,5 +4922,34 @@ mod tests {
         eprintln!(
             "[SHI-54 100k benchmark] new_deferred={deferred_ms}ms, hydrate_100k={hydrate_ms}ms, lookup={lookup_us}us"
         );
+    }
+
+    #[test]
+    fn scan_caps_deep_directory_tree_without_stack_overflow() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("DeepLib");
+        fs::create_dir_all(&lib_root).expect("lib_root");
+
+        // Build a 100-level deep directory chain (> MAX_SCAN_DEPTH = 64) using \\?\ verbatim path on Windows
+        let mut cursor = fs::canonicalize(&lib_root).expect("canonical");
+        for level in 0..100usize {
+            cursor.push(format!("d{level}"));
+            fs::create_dir(&cursor).expect("create nested dir");
+            if level == 0 || level == 80 {
+                write_tiny_png(&cursor.join("page.png"));
+            }
+        }
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(lib_root)])))
+                .expect("init");
+        let summary = service
+            .add_library_via_dialog()
+            .expect("scan deep tree cleanly")
+            .expect("picked");
+        // Level 0 is indexed, level 80 (> MAX_SCAN_DEPTH) is safely skipped without stack overflow
+        assert!(summary.folders.len() <= MAX_SCAN_DEPTH);
+        assert_eq!(summary.library.image_count, 1);
     }
 }

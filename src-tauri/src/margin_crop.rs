@@ -121,18 +121,28 @@ pub fn detect_margins_from_image(image: &DynamicImage) -> MarginCropRect {
     if white_sum >= black_sum { white } else { black }
 }
 
-/// Detects margins from an image file on disk under `catch_unwind`.
+use crate::thumbnails::{MAX_SOURCE_IMAGE_BYTES, build_decoder_limits};
+
+/// Detects margins from an image file on disk under `catch_unwind` with the same
+/// file-size and decoder memory/dimension limits as the thumbnail pipeline (SHI-59).
 ///
 /// # Errors
 ///
-/// Returns an error string if decoding fails or panics.
+/// Returns an error string if the file exceeds limits, decoding fails, or panics.
 pub fn detect_margins_from_path(path: &Path) -> Result<MarginCropRect, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("failed to inspect image for margin detection: {e}"))?;
+    if meta.len() > MAX_SOURCE_IMAGE_BYTES {
+        return Err("image exceeds maximum allowed size for margin detection".to_string());
+    }
     let path_buf = path.to_path_buf();
     catch_unwind(AssertUnwindSafe(move || {
-        let decoded = ImageReader::open(&path_buf)
+        let mut reader = ImageReader::open(&path_buf)
             .map_err(|e| format!("failed to open image for margin detection: {e}"))?
             .with_guessed_format()
-            .map_err(|e| format!("failed to detect image format: {e}"))?
+            .map_err(|e| format!("failed to detect image format: {e}"))?;
+        reader.limits(build_decoder_limits());
+        let decoded = reader
             .decode()
             .map_err(|e| format!("failed to decode image for margin detection: {e}"))?;
         Ok(detect_margins_from_image(&decoded))
@@ -140,17 +150,23 @@ pub fn detect_margins_from_path(path: &Path) -> Result<MarginCropRect, String> {
     .map_err(|_| "margin detector panicked on malformed image".to_string())?
 }
 
-/// Detects margins from raw image bytes in memory under `catch_unwind`.
+/// Detects margins from raw image bytes in memory under `catch_unwind` with the same
+/// size and decoder memory/dimension limits as the thumbnail pipeline (SHI-59).
 ///
 /// # Errors
 ///
-/// Returns an error string if decoding fails or panics.
+/// Returns an error string if the buffer exceeds limits, decoding fails, or panics.
 pub fn detect_margins_from_bytes(bytes: &[u8]) -> Result<MarginCropRect, String> {
+    if (bytes.len() as u64) > MAX_SOURCE_IMAGE_BYTES {
+        return Err("archive image exceeds maximum allowed size for margin detection".to_string());
+    }
     let owned = bytes.to_vec();
     catch_unwind(AssertUnwindSafe(move || {
-        let decoded = ImageReader::new(Cursor::new(owned))
+        let mut reader = ImageReader::new(Cursor::new(owned))
             .with_guessed_format()
-            .map_err(|e| format!("failed to detect image format: {e}"))?
+            .map_err(|e| format!("failed to detect image format: {e}"))?;
+        reader.limits(build_decoder_limits());
+        let decoded = reader
             .decode()
             .map_err(|e| format!("failed to decode archive image for margin detection: {e}"))?;
         Ok(detect_margins_from_image(&decoded))
@@ -204,5 +220,23 @@ mod tests {
             Rgb([((x + y) % 180 + 40) as u8, 90, 120])
         }));
         assert_eq!(detect_margins_from_image(&full_bleed), MarginCropRect::ZERO);
+    }
+
+    #[test]
+    fn rejects_hostile_out_of_limits_png_in_margin_detection() {
+        let mut crafted_png = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R',
+        ];
+        crafted_png.extend_from_slice(&40_000u32.to_be_bytes());
+        crafted_png.extend_from_slice(&40_000u32.to_be_bytes());
+        crafted_png.extend_from_slice(&[8, 2, 0, 0, 0]);
+        crafted_png.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+
+        let res = detect_margins_from_bytes(&crafted_png);
+        assert!(
+            res.is_err(),
+            "margin detector must reject images exceeding decoder dimension/memory limits"
+        );
     }
 }

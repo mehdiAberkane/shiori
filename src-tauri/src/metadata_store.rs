@@ -17,6 +17,9 @@ pub const BACKUP_FORMAT_TAG: &str = "shiori-metadata-backup";
 pub const BACKUP_SCHEMA_VERSION: u32 = 1;
 pub const MAX_BACKUP_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_ROLLING_BACKUPS: usize = 5;
+pub const MAX_TAGS_PER_FOLDER: usize = 32;
+pub const MAX_TAG_LEN_CHARS: usize = 48;
+pub const MAX_BOOKMARK_NOTE_CHARS: usize = 500;
 const BACKUPS_DIR_NAME: &str = "backups";
 const FINGERPRINT_SAMPLE_COUNT: usize = 8;
 const DEFAULT_FLUSH_COALESCE_INTERVAL: Duration = Duration::from_millis(800);
@@ -512,11 +515,12 @@ impl MetadataStore {
         }
         let mut normalized: Vec<String> = tags
             .into_iter()
-            .map(|t| t.trim().to_string())
+            .map(|t| t.trim().chars().take(MAX_TAG_LEN_CHARS).collect::<String>())
             .filter(|t| !t.is_empty())
             .collect();
         normalized.sort();
         normalized.dedup();
+        normalized.truncate(MAX_TAGS_PER_FOLDER);
 
         let now = now_epoch_ms();
         let updated = {
@@ -600,7 +604,12 @@ impl MetadataStore {
         }
         bookmark.note = bookmark
             .note
-            .map(|n| n.trim().to_string())
+            .map(|n| {
+                n.trim()
+                    .chars()
+                    .take(MAX_BOOKMARK_NOTE_CHARS)
+                    .collect::<String>()
+            })
             .filter(|n| !n.is_empty());
 
         let now = now_epoch_ms();
