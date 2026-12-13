@@ -166,7 +166,22 @@ pub fn validate_folder_name(raw: &str) -> Result<String, String> {
 ///
 /// Returns an error string if confinement or symlink checks fail.
 pub fn verify_regular_dir_under_root(dir_path: &Path, root: &Path) -> Result<(), String> {
-    if !dir_path.starts_with(root) {
+    let is_dir = verify_regular_entry_under_root(dir_path, root)?;
+    if !is_dir {
+        return Err("target path is not a regular directory".to_string());
+    }
+    Ok(())
+}
+
+/// Strictly verifies that `entry_path` is a real directory or regular file (never a symlink
+/// or junction) confined under `root`, with zero symbolic links in any intermediate component.
+/// Returns `Ok(true)` for a directory and `Ok(false)` for a regular file (e.g. `.cbz`/`.7z`).
+///
+/// # Errors
+///
+/// Returns an error string if confinement or symlink checks fail.
+pub fn verify_regular_entry_under_root(entry_path: &Path, root: &Path) -> Result<bool, String> {
+    if !entry_path.starts_with(root) {
         return Err("directory escapes authorized library root".to_string());
     }
     let root_meta = fs::symlink_metadata(root)
@@ -175,22 +190,39 @@ pub fn verify_regular_dir_under_root(dir_path: &Path, root: &Path) -> Result<(),
         return Err("library root is not a regular directory".to_string());
     }
 
-    let rel = dir_path
+    let rel = entry_path
         .strip_prefix(root)
         .map_err(|_| "directory escapes authorized library root".to_string())?;
+    let components: Vec<Component<'_>> = rel.components().collect();
+    if components.is_empty() {
+        return Ok(true);
+    }
+
     let mut cursor = root.to_path_buf();
-    for comp in rel.components() {
+    let last_idx = components.len() - 1;
+    for (idx, comp) in components.into_iter().enumerate() {
         match comp {
             Component::Normal(part) => cursor.push(part),
             _ => return Err("directory path contains forbidden traversal component".to_string()),
         }
         let meta = fs::symlink_metadata(&cursor)
             .map_err(|_| "directory no longer exists on disk".to_string())?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if meta.file_type().is_symlink() {
+            return Err("symbolic links and junctions are forbidden".to_string());
+        }
+        if idx < last_idx {
+            if !meta.is_dir() {
+                return Err("intermediate path component is not a directory".to_string());
+            }
+        } else if meta.is_dir() {
+            return Ok(true);
+        } else if meta.is_file() {
+            return Ok(false);
+        } else {
             return Err("symbolic links and junctions are forbidden".to_string());
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Resolves a destination folder name inside `target_parent` according to `policy`.

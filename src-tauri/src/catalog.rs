@@ -19,6 +19,7 @@ use crate::folder_ops::{
     ConflictPolicy, FolderOpMode, FolderOpProgressEvent, FolderOpResult, NativeTrashHandler,
     TrashHandler, copy_dir_recursive_no_symlinks, count_regular_files_no_symlinks, move_dir_safe,
     resolve_destination_path, validate_folder_name, verify_regular_dir_under_root,
+    verify_regular_entry_under_root,
 };
 use crate::margin_crop::{MarginCropRect, detect_margins_from_bytes, detect_margins_from_path};
 use crate::metadata_store::{
@@ -433,7 +434,7 @@ impl CatalogService {
             if meta.relative_path.is_empty() {
                 return Err("cannot quick-copy a library root folder".to_string());
             }
-            let abs = meta.library_root.join(meta.relative_path.as_ref());
+            let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
             let name = abs
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -441,21 +442,33 @@ impl CatalogService {
             (abs, name, Arc::clone(&meta.library_root))
         };
 
-        verify_regular_dir_under_root(&src_abs, &src_lib_root)?;
+        let is_dir = verify_regular_entry_under_root(&src_abs, &src_lib_root)?;
         let verified_src = fs::canonicalize(&src_abs)
             .map_err(|e| format!("failed to canonicalize source folder: {e}"))?;
-        if canonical_dest.starts_with(&verified_src) {
-            return Err("cannot copy a folder into itself or a subfolder".to_string());
-        }
 
-        let Some((final_dest, final_name)) =
-            resolve_destination_path(&canonical_dest, &src_name, ConflictPolicy::Rename)?
-        else {
-            return Err("quick-copy destination conflict".to_string());
+        let (final_name, files_processed) = if is_dir {
+            if canonical_dest.starts_with(&verified_src) {
+                return Err("cannot copy a folder into itself or a subfolder".to_string());
+            }
+            let Some((final_dest, resolved_name)) =
+                resolve_destination_path(&canonical_dest, &src_name, ConflictPolicy::Rename)?
+            else {
+                return Err("quick-copy destination conflict".to_string());
+            };
+            let mut count = 0usize;
+            copy_dir_recursive_no_symlinks(&verified_src, &final_dest, &mut count, &|_| {})?;
+            (resolved_name, count)
+        } else {
+            // Virtual folder backed by a regular archive file (.cbz/.zip/.7z/.cb7)
+            let final_dest = resolve_unique_file_path(&canonical_dest, &src_name);
+            let resolved_name = final_dest
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(src_name);
+            fs::copy(&verified_src, &final_dest)
+                .map_err(|e| format!("failed to copy archive: {e}"))?;
+            (resolved_name, 1usize)
         };
-
-        let mut files_processed = 0usize;
-        copy_dir_recursive_no_symlinks(&verified_src, &final_dest, &mut files_processed, &|_| {})?;
 
         // If the quick-copy destination belongs to a registered library, rescan it so UI updates
         let affected_lib_id = {
@@ -502,19 +515,40 @@ impl CatalogService {
         let rec = self
             .resolve_verified_image(image_id)
             .map_err(|_| "unknown or inaccessible image identifier".to_string())?;
-        let file_name = rec
-            .absolute_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .ok_or_else(|| "invalid image filename".to_string())?;
+        let file_name = if rec.archive_entry_index.is_some() {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let compact = CompactImageId::from_str_id(image_id);
+            guard
+                .images_by_id
+                .get(&compact)
+                .and_then(|loc| {
+                    guard
+                        .images_by_folder
+                        .get(loc.folder_id.as_ref())?
+                        .get(loc.index)
+                })
+                .map(|img| img.name.to_string())
+                .unwrap_or_else(|| format!("page.{}", rec.extension))
+        } else {
+            rec.absolute_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| "invalid image filename".to_string())?
+        };
         let final_dest = resolve_unique_file_path(&canonical_dest, &file_name);
         let final_name = final_dest
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or(file_name);
 
-        fs::copy(&rec.absolute_path, &final_dest)
-            .map_err(|e| format!("failed to copy image: {e}"))?;
+        if let Some(entry_idx) = rec.archive_entry_index {
+            let bytes = read_archive_entry_bytes(&rec.absolute_path, entry_idx)
+                .map_err(|e| format!("failed to extract image from archive: {e}"))?;
+            fs::write(&final_dest, bytes).map_err(|e| format!("failed to write image: {e}"))?;
+        } else {
+            fs::copy(&rec.absolute_path, &final_dest)
+                .map_err(|e| format!("failed to copy image: {e}"))?;
+        }
 
         let affected_lib_id = {
             let guard = self.state.read().expect("catalog state poisoned");
@@ -3504,6 +3538,76 @@ mod tests {
             .expect("quick copy image 2");
         assert_eq!(img2.final_name, "01 (2).png");
         assert!(quick_dest.join("01 (2).png").exists());
+    }
+
+    #[test]
+    fn quick_copies_archive_virtual_folder_and_archive_image_without_symlink_error() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let manga_root = workspace.path().join("ArchiveQuickCopyLib");
+        let quick_dest = workspace.path().join("QuickDest");
+        fs::create_dir_all(&manga_root).expect("manga_root");
+        fs::create_dir_all(&quick_dest).expect("quick_dest");
+
+        let cbz_path = manga_root.join("Tome 1.cbz");
+        let png_bytes = {
+            let tmp_png = workspace.path().join("tmp.png");
+            write_tiny_png(&tmp_png);
+            fs::read(&tmp_png).expect("read png")
+        };
+        {
+            let f = fs::File::create(&cbz_path).expect("create cbz");
+            let mut writer = zip::ZipWriter::new(f);
+            writer
+                .start_file("page01.png", SimpleFileOptions::default())
+                .expect("start_file");
+            writer.write_all(&png_bytes).expect("write_all");
+            writer.finish().expect("finish");
+        }
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(manga_root)])))
+                .expect("init");
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let cbz_folder = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Tome 1.cbz")
+            .expect("cbz virtual folder");
+
+        // Quick-copy the .cbz virtual folder -> copies the .cbz archive file cleanly
+        let r1 = service
+            .quick_copy_folder(&cbz_folder.id, &quick_dest)
+            .expect("quick copy archive folder");
+        assert_eq!(r1.final_name, "Tome 1.cbz");
+        assert_eq!(r1.files_processed, 1);
+        assert!(quick_dest.join("Tome 1.cbz").is_file());
+
+        // Second quick-copy renames to "Tome 1 (2).cbz"
+        let r2 = service
+            .quick_copy_folder(&cbz_folder.id, &quick_dest)
+            .expect("quick copy archive folder 2");
+        assert_eq!(r2.final_name, "Tome 1 (2).cbz");
+        assert!(quick_dest.join("Tome 1 (2).cbz").is_file());
+
+        // Quick-copy image inside the .cbz -> extracts the image bytes, not the archive
+        let imgs = service
+            .list_folder_images(&cbz_folder.id)
+            .expect("cbz images");
+        let img_res = service
+            .quick_copy_image(&imgs[0].id, &quick_dest)
+            .expect("quick copy archive image");
+        assert_eq!(img_res.final_name, "page01.png");
+        assert_eq!(
+            fs::read(quick_dest.join("page01.png")).expect("read copied img"),
+            png_bytes
+        );
     }
 
     #[cfg(windows)]
