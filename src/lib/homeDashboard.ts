@@ -16,17 +16,27 @@ export interface HomeDashboardData {
   recentlyRead: Array<{ folder: FolderEntry; progress: ReadingProgress }>;
 }
 
+export const EMPTY_HOME_DASHBOARD: HomeDashboardData = {
+  continueReading: [],
+  recentlyAdded: [],
+  recentlyRead: [],
+};
+
 export function findNextUnreadChapter(
   folders: readonly FolderEntry[],
   currentFolder: FolderEntry,
   progressByFolder: Readonly<Record<string, ReadingProgress>>,
+  childrenByParent?: ReadonlyMap<string | null, readonly FolderEntry[]>,
 ): FolderEntry | null {
   if (!currentFolder.parentId) return null;
-  const siblings = folders
-    .filter(
-      (f) => f.parentId === currentFolder.parentId && f.imageCount > 0,
-    )
-    .sort((a, b) => compareNatural(a.name, b.name));
+  const rawSiblings = childrenByParent?.get(currentFolder.parentId);
+  const siblings = rawSiblings
+    ? rawSiblings.filter((f) => f.imageCount > 0)
+    : folders
+        .filter(
+          (f) => f.parentId === currentFolder.parentId && f.imageCount > 0,
+        )
+        .sort((a, b) => compareNatural(a.name, b.name));
   const idx = siblings.findIndex((f) => f.id === currentFolder.id);
   if (idx < 0) return null;
   for (let i = idx + 1; i < siblings.length; i += 1) {
@@ -46,10 +56,16 @@ export function buildHomeDashboard(
   folders: readonly FolderEntry[],
   progressByFolder: Readonly<Record<string, ReadingProgress>>,
   limit = 12,
+  childrenByParent?: ReadonlyMap<string | null, readonly FolderEntry[]>,
 ): HomeDashboardData {
   const readable = folders.filter((f) => f.imageCount > 0);
 
-  const continueReading: ContinueReadingItem[] = [];
+  const inProgressRaw: Array<{
+    folder: FolderEntry;
+    progress: ReadingProgress;
+    resumePageIndex: number;
+    percent: number;
+  }> = [];
   const recentlyRead: Array<{ folder: FolderEntry; progress: ReadingProgress }> = [];
 
   for (const folder of readable) {
@@ -65,24 +81,33 @@ export function buildHomeDashboard(
         100,
         Math.round(((progress.lastPageIndex + 1) / total) * 100),
       );
-      continueReading.push({
+      inProgressRaw.push({
         folder,
         progress,
         resumePageIndex,
         percent,
-        nextUnreadChapter: findNextUnreadChapter(
-          folders,
-          folder,
-          progressByFolder,
-        ),
       });
     }
   }
 
-  continueReading.sort(
+  inProgressRaw.sort(
     (a, b) => b.progress.updatedAtMs - a.progress.updatedAtMs,
   );
   recentlyRead.sort((a, b) => b.progress.updatedAtMs - a.progress.updatedAtMs);
+
+  // Only resolve nextUnreadChapter for the top `limit` displayed items (using the pre-sorted
+  // childrenByParent index when provided, avoiding O(N * K log N) work on large libraries).
+  const continueReading: ContinueReadingItem[] = inProgressRaw
+    .slice(0, limit)
+    .map((item) => ({
+      ...item,
+      nextUnreadChapter: findNextUnreadChapter(
+        folders,
+        item.folder,
+        progressByFolder,
+        childrenByParent,
+      ),
+    }));
 
   const recentlyAdded = [...readable]
     .sort(
@@ -93,7 +118,7 @@ export function buildHomeDashboard(
     .slice(0, limit);
 
   return {
-    continueReading: continueReading.slice(0, limit),
+    continueReading,
     recentlyAdded,
     recentlyRead: recentlyRead.slice(0, limit),
   };
