@@ -181,13 +181,18 @@ async fn list_library_folders(
 
 #[tauri::command]
 async fn list_folder_images(
+    app: AppHandle,
     catalog: State<'_, Arc<CatalogService>>,
     folder_id: String,
 ) -> Result<Vec<ImageEntry>, String> {
     let service = Arc::clone(&catalog);
-    tauri::async_runtime::spawn_blocking(move || service.list_folder_images(&folder_id))
-        .await
-        .map_err(|e| format!("folder images task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        service.list_folder_images_with_progress(&folder_id, |event| {
+            let _ = app.emit("folder-load-progress", event);
+        })
+    })
+    .await
+    .map_err(|e| format!("folder images task failed: {e}"))?
 }
 
 #[tauri::command]

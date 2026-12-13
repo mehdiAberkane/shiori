@@ -52,6 +52,12 @@ export interface ScanProgressEvent {
   totalDirs: number;
 }
 
+export interface FolderLoadProgressEvent {
+  folderId: string;
+  loaded: number;
+  total: number;
+}
+
 export interface ScanDoneEvent {
   libraryId: string;
   libraryName: string;

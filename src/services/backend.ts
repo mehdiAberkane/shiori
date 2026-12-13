@@ -57,6 +57,7 @@ import type {
   DuplicateGroup,
   ExternalOpenEvent,
   FolderEntry,
+  FolderLoadProgressEvent,
   FolderMetadata,
   FolderOpMode,
   FolderOpResult,
@@ -79,6 +80,7 @@ export type {
   AppSettings,
   ConflictPolicy,
   FolderEntry,
+  FolderLoadProgressEvent,
   FolderMetadata,
   FolderOpMode,
   FolderOpResult,
@@ -660,6 +662,23 @@ export async function extractArchiveFolderViaDialog(
   return invoke<FolderOpResult | null>("extract_archive_folder_via_dialog", {
     folderId,
   });
+}
+
+export async function subscribeFolderLoadProgressEvents(
+  handler: (event: FolderLoadProgressEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  const unlisten = await listen<FolderLoadProgressEvent>(
+    "folder-load-progress",
+    (event) => {
+      handler(event.payload);
+    },
+  );
+  return () => {
+    unlisten();
+  };
 }
 
 export async function subscribeExternalOpenEvents(

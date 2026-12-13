@@ -13,6 +13,7 @@ import {
   ClipboardPaste,
   Download,
   FolderOpen,
+  Loader2,
   RefreshCw,
   Star,
   X,
@@ -151,6 +152,7 @@ import {
   setFolderTags,
   setTagColor,
   subscribeExternalOpenEvents,
+  subscribeFolderLoadProgressEvents,
   subscribeLibraryChangedEvents,
   subscribeScanEvents,
   takePendingExternalOpen,
@@ -204,6 +206,12 @@ export function App() {
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
+  const [folderLoadState, setFolderLoadState] = useState<{
+    folderId: string;
+    folderName: string;
+    loaded: number;
+    total: number;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [clipboard, setClipboard] = useState<FolderClipboard | null>(null);
@@ -499,6 +507,34 @@ export function App() {
   folderScrollKeyRef.current = folderScrollKey;
 
   useEffect(() => {
+    let active = true;
+    let cleanup: (() => void) | null = null;
+    void subscribeFolderLoadProgressEvents((event) => {
+      if (!active) return;
+      setFolderLoadState((prev) => {
+        if (!prev || prev.folderId !== event.folderId) {
+          return prev;
+        }
+        return {
+          ...prev,
+          loaded: Math.min(event.loaded, event.total),
+          total: event.total,
+        };
+      });
+    }).then((unlisten) => {
+      if (active) {
+        cleanup = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
+
+  useEffect(() => {
     folderScrollMemoryRef.current.clear();
   }, [selectedLibraryId]);
 
@@ -753,18 +789,28 @@ export function App() {
       });
 
       if (folder.imageCount > 0) {
+        setFolderLoadState({
+          folderId: folder.id,
+          folderName: folder.name,
+          loaded: 0,
+          total: folder.imageCount,
+        });
         try {
           const nextImages = await listFolderImages(folder.id);
           if (requestSeq !== folderRequestSeqRef.current) {
             return;
           }
           setImages(nextImages);
+          setFolderLoadState(null);
         } catch (err: unknown) {
           if (requestSeq !== folderRequestSeqRef.current) {
             return;
           }
+          setFolderLoadState(null);
           setErrorMessage(String(err));
         }
+      } else {
+        setFolderLoadState(null);
       }
     },
     [commitFolderHistory, folderIndex],
@@ -2883,6 +2929,53 @@ export function App() {
                   )}
                 </section>
               )}
+
+              {!isSearching &&
+                !favoritesOnly &&
+                currentFolder &&
+                folderLoadState &&
+                folderLoadState.folderId === currentFolder.id &&
+                images.length === 0 && (
+                  <section
+                    role="status"
+                    aria-live="polite"
+                    data-testid="folder-loading-indicator"
+                    className={`flex min-h-0 flex-col items-center justify-center gap-3 p-8 text-center ${
+                      visibleFolders.length > 0
+                        ? "h-72 shrink-0 border-t border-zinc-800/80 bg-zinc-900/30"
+                        : "flex-1"
+                    }`}
+                  >
+                    <Loader2
+                      className="h-8 w-8 animate-spin text-rose-400"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-zinc-200">
+                        Chargement de « {folderLoadState.folderName} »…
+                      </p>
+                      <p className="text-xs text-zinc-400 tabular-nums">
+                        {folderLoadState.loaded} / {folderLoadState.total}{" "}
+                        {folderLoadState.total > 1 ? "fichiers chargés" : "fichier chargé"}
+                      </p>
+                    </div>
+                    {folderLoadState.total > 0 && (
+                      <div className="h-1.5 w-56 overflow-hidden rounded-full bg-zinc-800">
+                        <div
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (folderLoadState.loaded / folderLoadState.total) * 100,
+                              ),
+                            )}%`,
+                          }}
+                          className="h-full rounded-full bg-rose-500 transition-[width] duration-150"
+                        />
+                      </div>
+                    )}
+                  </section>
+                )}
 
               {!isSearching && !favoritesOnly && currentFolder && images.length > 0 && (
                 <section
