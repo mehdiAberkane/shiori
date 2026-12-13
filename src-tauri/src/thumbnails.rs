@@ -148,9 +148,27 @@ pub fn purge_library_thumbnails(thumbnails_root: &Path, library_id: &str) -> usi
     count
 }
 
+/// Tracks cumulative thumbnail bytes written during the active session so the cache
+/// cap is enforced continuously without walking the cache directory on every single write (SHI-60).
+static SESSION_WRITTEN_THUMB_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Records a newly written thumbnail's byte size and triggers LRU eviction whenever
+/// cumulative session writes exceed `max_bytes / 8` (minimum 64 KiB).
+pub fn notify_thumbnail_written(thumbnails_root: &Path, written_bytes: u64, max_bytes: u64) {
+    if written_bytes == 0 || max_bytes == 0 {
+        return;
+    }
+    let threshold = (max_bytes / 8).clamp(64 * 1024, 16 * 1024 * 1024);
+    let prev = SESSION_WRITTEN_THUMB_BYTES.fetch_add(written_bytes, Ordering::Relaxed);
+    if prev + written_bytes >= threshold {
+        SESSION_WRITTEN_THUMB_BYTES.store(0, Ordering::Relaxed);
+        let _ = enforce_cache_size_limit(thumbnails_root, max_bytes);
+    }
+}
+
 /// Enforces a maximum byte budget across all cached thumbnails under `thumbnails_root`,
-/// evicting the oldest files (by modification timestamp) first until total size `<= max_bytes`.
-/// Returns the number of evicted files.
+/// evicting the least-recently-used files (by access timestamp, falling back to mtime)
+/// first until total size `<= max_bytes`. Returns the number of evicted files.
 pub fn enforce_cache_size_limit(thumbnails_root: &Path, max_bytes: u64) -> usize {
     if !thumbnails_root.is_dir() {
         return 0;
@@ -206,12 +224,13 @@ fn collect_cache_files(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64, u1
         } else if file_type.is_file()
             && let Ok(meta) = entry.metadata()
         {
-            let mtime_nanos = meta
-                .modified()
+            let lru_nanos = meta
+                .accessed()
                 .ok()
+                .or_else(|| meta.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
-            out.push((path, meta.len(), mtime_nanos));
+            out.push((path, meta.len(), lru_nanos));
         }
     }
 }
@@ -1191,6 +1210,33 @@ mod tests {
             "AVERAGE: {:.1} ms, {:.1} KiB",
             total_ms / cases.len() as f64,
             (total_bytes as f64 / cases.len() as f64) / 1024.0
+        );
+    }
+
+    #[test]
+    fn enforces_cache_cap_continuously_during_session() {
+        let dir = tempdir().expect("tempdir");
+        let thumbs_root = dir.path().join("thumbs");
+        let lib_cache = library_cache_dir(&thumbs_root, "lib_cap");
+        fs::create_dir_all(&lib_cache).expect("create lib_cache");
+
+        // Cap at 128 KiB and write 16 dummy thumbnails of 24 KiB each (384 KiB total)
+        let cap_bytes = 128 * 1024u64;
+        let payload = vec![0xABu8; 24 * 1024];
+        for i in 0..16usize {
+            let p = lib_cache.join(format!("thumb_{i:02}.jpg"));
+            fs::write(&p, &payload).expect("write thumb");
+            notify_thumbnail_written(&thumbs_root, payload.len() as u64, cap_bytes);
+        }
+
+        // Flush any remaining partial batch below threshold
+        let _ = enforce_cache_size_limit(&thumbs_root, cap_bytes);
+        let mut files = Vec::new();
+        collect_cache_files(&thumbs_root, 0, &mut files);
+        let final_bytes: u64 = files.iter().map(|(_, s, _)| *s).sum();
+        assert!(
+            final_bytes <= cap_bytes,
+            "thumbnail cache exceeded session cap: {final_bytes} > {cap_bytes}"
         );
     }
 }
