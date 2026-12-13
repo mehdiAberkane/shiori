@@ -1,18 +1,26 @@
-import { type RefObject, memo } from "react";
+import { type RefObject, memo, useState } from "react";
 import {
   ArrowDownAZ,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   ArrowUpZA,
+  BookmarkPlus,
   ChevronRight,
   EyeOff,
+  Filter,
   Search,
   Shuffle,
   Star,
   X,
 } from "lucide-react";
 import type { FolderSortMode, SortDirection } from "../lib/explorer";
+import {
+  EMPTY_FOLDER_FILTER,
+  type FilterStatus,
+  type FolderFilterCriteria,
+  hasActiveFolderFilter,
+} from "../lib/folderFilters";
 import { FOLDER_VIEW_MODE_OPTIONS } from "../lib/folderViewModes";
 import type { FolderEntry, FolderViewMode } from "../types/catalog";
 
@@ -44,6 +52,9 @@ interface ExplorerToolbarProps {
   onClearSearch: () => void;
   onSortModeChange: (mode: FolderSortMode) => void;
   onToggleSortDirection: () => void;
+  combinedFilter?: FolderFilterCriteria;
+  onCombinedFilterChange?: (next: FolderFilterCriteria) => void;
+  onSaveFilter?: (name: string, criteria: FolderFilterCriteria) => void;
 }
 
 export const ExplorerToolbar = memo(function ExplorerToolbar({
@@ -74,9 +85,29 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
   onClearSearch,
   onSortModeChange,
   onToggleSortDirection,
+  combinedFilter,
+  onCombinedFilterChange,
+  onSaveFilter,
 }: ExplorerToolbarProps) {
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterNameDraft, setFilterNameDraft] = useState("");
+  const activeFilter = combinedFilter ?? EMPTY_FOLDER_FILTER;
+  const isCombinedActive = hasActiveFolderFilter(activeFilter);
+
+  const toggleFilterTag = (tag: string) => {
+    if (!onCombinedFilterChange) return;
+    const exists = activeFilter.tags.includes(tag);
+    onCombinedFilterChange({
+      ...activeFilter,
+      tags: exists
+        ? activeFilter.tags.filter((t) => t !== tag)
+        : [...activeFilter.tags, tag],
+    });
+  };
+
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-900/40 px-6 py-3">
+    <header className="flex flex-col border-b border-zinc-800/80 bg-zinc-900/40 px-6 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex items-center gap-1">
           <button
@@ -267,6 +298,22 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
           </select>
         )}
 
+        {onCombinedFilterChange && (
+          <button
+            type="button"
+            aria-expanded={filtersOpen}
+            aria-label="Filtres combinés"
+            onClick={() => setFiltersOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              isCombinedActive || filtersOpen
+                ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
+                : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-white"
+            }`}
+          >
+            <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+            Filtres
+          </button>
+        )}
         <button
           type="button"
           aria-label={
@@ -284,6 +331,150 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
           )}
         </button>
       </div>
+      </div>
+
+      {filtersOpen && onCombinedFilterChange && (
+        <div
+          aria-label="Panneau de filtres combinés"
+          className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/90 p-3 text-xs"
+        >
+          <label className="flex items-center gap-1.5 text-zinc-400">
+            <span>État</span>
+            <select
+              aria-label="Filtrer par état de lecture"
+              value={activeFilter.status}
+              onChange={(e) =>
+                onCombinedFilterChange({
+                  ...activeFilter,
+                  status: e.target.value as FilterStatus,
+                })
+              }
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
+            >
+              <option value="all">Tous</option>
+              <option value="unread">Non lu</option>
+              <option value="in_progress">En cours</option>
+              <option value="read">Terminé</option>
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5 text-zinc-400">
+            <span>Note min.</span>
+            <select
+              aria-label="Filtrer par note minimale"
+              value={activeFilter.minRating ?? ""}
+              onChange={(e) =>
+                onCombinedFilterChange({
+                  ...activeFilter,
+                  minRating: e.target.value ? Number(e.target.value) : null,
+                })
+              }
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
+            >
+              <option value="">Toutes</option>
+              <option value="3">≥ 3★</option>
+              <option value="4">≥ 4★</option>
+              <option value="5">5★</option>
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5 text-zinc-400">
+            <span>Ajouté</span>
+            <select
+              aria-label="Filtrer par date d'ajout"
+              value={activeFilter.addedWithinDays ?? ""}
+              onChange={(e) =>
+                onCombinedFilterChange({
+                  ...activeFilter,
+                  addedWithinDays: e.target.value
+                    ? Number(e.target.value)
+                    : null,
+                })
+              }
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
+            >
+              <option value="">Toutes dates</option>
+              <option value="7">7 derniers jours</option>
+              <option value="30">30 derniers jours</option>
+              <option value="90">90 derniers jours</option>
+            </select>
+          </label>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
+            <input
+              type="checkbox"
+              checked={activeFilter.favoritesOnly}
+              onChange={(e) =>
+                onCombinedFilterChange({
+                  ...activeFilter,
+                  favoritesOnly: e.target.checked,
+                })
+              }
+              className="h-3.5 w-3.5 accent-amber-500"
+            />
+            Favoris
+          </label>
+
+          {availableTags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {availableTags.slice(0, 12).map((tag) => {
+                const selected = activeFilter.tags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleFilterTag(tag)}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                      selected
+                        ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
+                        : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    #{tag}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {onSaveFilter && isCombinedActive && (
+            <div className="ml-auto flex items-center gap-1.5">
+              <input
+                type="text"
+                value={filterNameDraft}
+                onChange={(e) => setFilterNameDraft(e.target.value)}
+                placeholder="Nom du filtre…"
+                aria-label="Nom du filtre à enregistrer"
+                className="w-40 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 placeholder-zinc-500"
+              />
+              <button
+                type="button"
+                disabled={!filterNameDraft.trim()}
+                onClick={() => {
+                  onSaveFilter(filterNameDraft, activeFilter);
+                  setFilterNameDraft("");
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                Enregistrer
+              </button>
+            </div>
+          )}
+
+          {isCombinedActive && (
+            <button
+              type="button"
+              onClick={() =>
+                onCombinedFilterChange({ ...EMPTY_FOLDER_FILTER, tags: [] })
+              }
+              className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-400 hover:text-white"
+            >
+              Réinitialiser
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 });

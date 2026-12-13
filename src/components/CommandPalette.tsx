@@ -17,6 +17,7 @@ import {
   rankGlobalFolders,
   scoreFuzzyMatch,
 } from "../lib/globalSearch";
+import type { SavedFolderFilter } from "../lib/folderFilters";
 import type {
   DefaultReadingMode,
   ImageSearchHit,
@@ -60,6 +61,8 @@ interface CommandPaletteProps {
   onOpenSettings: () => void;
   onChangeDefaultReadingMode: (mode: DefaultReadingMode) => void;
   onOpenShortcutsHelp: () => void;
+  savedFilters?: readonly SavedFolderFilter[];
+  onApplySavedFilter?: (filter: SavedFolderFilter) => void;
 }
 
 export function CommandPalette({
@@ -77,6 +80,8 @@ export function CommandPalette({
   onOpenSettings,
   onChangeDefaultReadingMode,
   onOpenShortcutsHelp,
+  savedFilters = [],
+  onApplySavedFilter,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [includeImages, setIncludeImages] = useState(false);
@@ -182,15 +187,29 @@ export function CommandPalette({
         onExecute: onOpenShortcutsHelp,
       },
     );
+    if (onApplySavedFilter) {
+      for (const flt of savedFilters) {
+        list.push({
+          id: `act_filter_${flt.id}`,
+          label: `Filtre : ${flt.name}`,
+          description: "Appliquer ce filtre enregistré dans l'explorateur",
+          kind: "action",
+          icon: "mode",
+          onExecute: () => onApplySavedFilter(flt),
+        });
+      }
+    }
     return list;
   }, [
     canResumeLastReading,
     onAddLibrary,
+    onApplySavedFilter,
     onChangeDefaultReadingMode,
     onOpenRandomFolder,
     onOpenSettings,
     onOpenShortcutsHelp,
     onResumeLastReading,
+    savedFilters,
   ]);
 
   const options = useMemo<PaletteOption[]>(() => {
