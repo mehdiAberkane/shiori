@@ -28,7 +28,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: stable
+          toolchain: "1.99.1"
           components: clippy, rustfmt
 
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -70,7 +70,7 @@ jobs:
       - name: Install cargo-audit & cargo-deny
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-audit,cargo-deny
+          tool: cargo-audit@0.23.0,cargo-deny@0.22.0
 
       - name: Audit Rust advisories (cargo-audit)
         working-directory: src-tauri
@@ -90,7 +90,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: stable
+          toolchain: "1.99.1"
 
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -171,7 +171,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: stable
+          toolchain: "1.99.1"
 
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

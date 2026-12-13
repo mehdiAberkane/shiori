@@ -21,6 +21,14 @@ updates:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
+      vitest:
+        patterns: ["vitest", "@vitest/*"]
+      tauri-js:
+        patterns: ["@tauri-apps/*"]
+      testing-library:
+        patterns: ["@testing-library/*"]
+      eslint:
+        patterns: ["eslint", "@eslint/*", "typescript-eslint", "eslint-*"]
       npm-minor:
         update-types: [minor, patch]
 
@@ -32,5 +40,7 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     groups:
+      tauri-rust:
+        patterns: ["tauri", "tauri-*"]
       cargo-minor:
         update-types: [minor, patch]
