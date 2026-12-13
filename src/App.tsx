@@ -1314,9 +1314,17 @@ export function App() {
     [appSettings, handleUpdateSettings],
   );
 
-  // Refresh cross-library folder index whenever Command Palette opens
+  // Cache cross-library folder index for Command Palette so reopening Ctrl+K does not
+  // re-fetch and re-serialize every library when library counts have not changed (SHI-53).
+  const paletteCacheKeyRef = useRef<string>("");
   useEffect(() => {
     if (!paletteOpen) return;
+    const nextKey = libraries
+      .map((l) => `${l.id}:${l.folderCount}:${l.imageCount}:${l.name}`)
+      .join("|");
+    if (paletteCacheKeyRef.current === nextKey && globalFolders.length > 0) {
+      return;
+    }
     let active = true;
     void Promise.all(
       libraries.map(async (lib) => {
@@ -1337,7 +1345,10 @@ export function App() {
       }),
     )
       .then((chunks) => {
-        if (active) setGlobalFolders(chunks.flat());
+        if (active) {
+          paletteCacheKeyRef.current = nextKey;
+          setGlobalFolders(chunks.flat());
+        }
       })
       .catch(() => {
         // Ignore transient palette load errors
@@ -1345,7 +1356,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [libraries, paletteOpen]);
+  }, [globalFolders.length, libraries, paletteOpen]);
 
   const navigateToGlobalFolder = useCallback(
     async (
