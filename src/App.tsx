@@ -61,6 +61,11 @@ import {
 } from "./lib/folderFilters";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsHelpModal } from "./components/ShortcutsHelpModal";
+import {
+  type ShortcutMap,
+  loadCustomShortcuts,
+  saveCustomShortcuts,
+} from "./lib/customShortcuts";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
 import { VirtualizedImageGrid } from "./components/VirtualizedImageGrid";
 import {
@@ -209,6 +214,9 @@ export function App() {
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [customShortcuts, setCustomShortcuts] = useState<ShortcutMap>(
+    loadCustomShortcuts,
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [globalFolders, setGlobalFolders] = useState<GlobalFolderItem[]>([]);
@@ -2321,6 +2329,11 @@ export function App() {
     setDuplicatesOpen(false);
     setSeriesOpen((prev) => !prev);
   }, []);
+  const handleUpdateCustomShortcuts = useCallback((next: ShortcutMap) => {
+    setCustomShortcuts(next);
+    saveCustomShortcuts(next);
+  }, []);
+
   const onToggleStatsClick = useCallback(() => {
     flushReadingLog(true);
     setHomeOpen(false);
@@ -2962,6 +2975,7 @@ export function App() {
       <ShortcutsHelpModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+        customShortcuts={customShortcuts}
       />
 
       <SettingsModal
@@ -2982,6 +2996,8 @@ export function App() {
         onExportReadingData={() => void handleExportReadingData()}
         onImportReadingData={() => void handleImportReadingData()}
         backupFeedback={backupFeedback}
+        customShortcuts={customShortcuts}
+        onUpdateCustomShortcuts={handleUpdateCustomShortcuts}
       />
 
       {bookmarksOpen && (
@@ -3012,6 +3028,7 @@ export function App() {
           prefetchEnabled={appSettings.prefetchEnabled}
           prefetchBudgetMb={appSettings.prefetchBudgetMb}
           onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
+          customShortcuts={customShortcuts}
           bookmarks={currentFolderBookmarks}
           onToggleBookmark={(idx, img) => void handleToggleBookmark(idx, img)}
           onUpdateBookmarkNote={(idx, img, note) =>
