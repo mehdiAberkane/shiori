@@ -30,6 +30,13 @@ import {
 } from "./components/FolderActionDialogs";
 import { ImageViewer } from "./components/ImageViewer";
 import { LibrarySidebar } from "./components/LibrarySidebar";
+import { SeriesView } from "./components/SeriesView";
+import {
+  buildReadStatusUndoBatch,
+  buildSeriesList,
+  type ReadStatusUndoBatch,
+  type SeriesSummary,
+} from "./lib/series";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsHelpModal } from "./components/ShortcutsHelpModal";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
@@ -183,6 +190,9 @@ export function App() {
   const [bookmarks, setBookmarks] = useState<PageBookmark[]>([]);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [homeOpen, setHomeOpen] = useState(false);
+  const [seriesOpen, setSeriesOpen] = useState(false);
+  const [seriesUndoBatch, setSeriesUndoBatch] =
+    useState<ReadStatusUndoBatch | null>(null);
   const [newFolderIdsByLibrary, setNewFolderIdsByLibrary] = useState<
     Record<string, string[]>
   >({});
@@ -1901,9 +1911,105 @@ export function App() {
     () => void handleAddLibrary(),
     [handleAddLibrary],
   );
+  const seriesList = useMemo(
+    () => (seriesOpen ? buildSeriesList(folders, progressByFolder) : []),
+    [seriesOpen, folders, progressByFolder],
+  );
+
+  const handleMarkSeriesReadStatus = useCallback(
+    async (series: SeriesSummary, markRead: boolean) => {
+      flushPendingProgress();
+      const batchLabel = markRead
+        ? `${series.folder.name} marquée comme lue (${series.chapters.length} chapitres)`
+        : `${series.folder.name} marquée comme non lue (${series.chapters.length} chapitres)`;
+      const undoSnapshot = buildReadStatusUndoBatch(
+        batchLabel,
+        series.chapters,
+        progressByFolder,
+      );
+      try {
+        const updates: Array<[string, ReadingProgress | null]> = [];
+        for (const chapter of series.chapters) {
+          const updated = await setFolderReadStatus(
+            chapter.id,
+            Math.max(1, chapter.imageCount),
+            markRead,
+          );
+          updates.push([chapter.id, updated]);
+        }
+        setProgressByFolder((prev) => {
+          const next = { ...prev };
+          for (const [fid, updated] of updates) {
+            if (updated) {
+              next[fid] = updated;
+            } else {
+              delete next[fid];
+            }
+          }
+          return next;
+        });
+        setSeriesUndoBatch(undoSnapshot);
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      }
+    },
+    [flushPendingProgress, progressByFolder],
+  );
+
+  const handleUndoReadStatus = useCallback(async () => {
+    if (!seriesUndoBatch) {
+      return;
+    }
+    const batch = seriesUndoBatch;
+    setSeriesUndoBatch(null);
+    try {
+      const updates: Array<[string, ReadingProgress | null]> = [];
+      for (const entry of batch.entries) {
+        const updated = await setFolderReadStatus(
+          entry.folderId,
+          entry.totalPages,
+          entry.wasRead,
+        );
+        updates.push([entry.folderId, updated]);
+      }
+      setProgressByFolder((prev) => {
+        const next = { ...prev };
+        for (const [fid, updated] of updates) {
+          if (updated) {
+            next[fid] = updated;
+          } else {
+            delete next[fid];
+          }
+        }
+        return next;
+      });
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    }
+  }, [seriesUndoBatch]);
+
+  const handleOpenNextChapterFromSeries = useCallback(
+    (chapter: FolderEntry) => {
+      setSeriesOpen(false);
+      setHomeOpen(false);
+      void openChapterInViewer(chapter, false);
+    },
+    [openChapterInViewer],
+  );
+
+  const handleOpenSeriesFolder = useCallback(
+    (seriesFolder: FolderEntry) => {
+      setSeriesOpen(false);
+      setHomeOpen(false);
+      handleOpenFolder(seriesFolder);
+    },
+    [handleOpenFolder],
+  );
+
   const onSelectLibraryClick = useCallback(
     (libraryId: string) => {
       setHomeOpen(false);
+      setSeriesOpen(false);
       void handleSelectLibrary(libraryId);
     },
     [handleSelectLibrary],
@@ -1911,14 +2017,19 @@ export function App() {
   const onSidebarSelectFolder = useCallback(
     (folder: FolderEntry) => {
       setHomeOpen(false);
+      setSeriesOpen(false);
       handleOpenFolder(folder);
     },
     [handleOpenFolder],
   );
-  const onToggleHomeClick = useCallback(
-    () => setHomeOpen((prev) => !prev),
-    [],
-  );
+  const onToggleHomeClick = useCallback(() => {
+    setSeriesOpen(false);
+    setHomeOpen((prev) => !prev);
+  }, []);
+  const onToggleSeriesClick = useCallback(() => {
+    setHomeOpen(false);
+    setSeriesOpen((prev) => !prev);
+  }, []);
   const onOpenBookmarksClick = useCallback(() => setBookmarksOpen(true), []);
   const onQuickCopyImageClick = useCallback(
     (img: ImageEntry) => {
@@ -1975,6 +2086,8 @@ export function App() {
         checkingUpdate={checkingUpdate}
         homeOpen={homeOpen}
         onToggleHome={onToggleHomeClick}
+        seriesOpen={seriesOpen}
+        onToggleSeries={onToggleSeriesClick}
         newCountsByLibrary={newCountsByLibrary}
         bookmarkCount={bookmarks.length}
         onOpenBookmarks={onOpenBookmarksClick}
@@ -2126,7 +2239,7 @@ export function App() {
           </div>
         )}
 
-        {!homeOpen && folders.length > 0 && (
+        {!homeOpen && !seriesOpen && folders.length > 0 && (
           <ExplorerToolbar
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -2160,7 +2273,7 @@ export function App() {
           />
         )}
 
-        {!homeOpen && currentFolder && currentFolder.parentId !== null && (
+        {!homeOpen && !seriesOpen && currentFolder && currentFolder.parentId !== null && (
           <FolderMetadataBar
             folderName={currentFolder.name}
             rating={metadataByFolder[currentFolder.id]?.rating}
@@ -2179,6 +2292,18 @@ export function App() {
               onResumeFolder={handleResumeFromHome}
               onOpenFolder={handleOpenFolderFromHome}
               onClose={() => setHomeOpen(false)}
+            />
+          ) : seriesOpen ? (
+            <SeriesView
+              seriesList={seriesList}
+              onOpenNextChapter={handleOpenNextChapterFromSeries}
+              onOpenSeriesFolder={handleOpenSeriesFolder}
+              onMarkSeriesReadStatus={(s, markRead) =>
+                void handleMarkSeriesReadStatus(s, markRead)
+              }
+              undoBatch={seriesUndoBatch}
+              onUndoReadStatus={() => void handleUndoReadStatus()}
+              onDismissUndo={() => setSeriesUndoBatch(null)}
             />
           ) : folders.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center text-zinc-500">

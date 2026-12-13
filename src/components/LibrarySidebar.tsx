@@ -13,6 +13,7 @@ import {
   FolderPlus,
   HardDrive,
   Home,
+  Layers,
   RefreshCw,
   Settings,
   Trash2,
@@ -79,6 +80,8 @@ interface LibrarySidebarProps {
   onOpenBookmarks?: () => void;
   homeOpen?: boolean;
   onToggleHome?: () => void;
+  seriesOpen?: boolean;
+  onToggleSeries?: () => void;
   newCountsByLibrary?: Readonly<Record<string, number>>;
 }
 
@@ -103,6 +106,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onOpenBookmarks,
   homeOpen = false,
   onToggleHome,
+  seriesOpen = false,
+  onToggleSeries,
   newCountsByLibrary,
 }: LibrarySidebarProps) {
   const [sidebarWidth, setSidebarWidth] = useState<number>(
@@ -319,7 +324,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
         )}
       </div>
 
-      {(onToggleHome || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
+      {(onToggleHome || onToggleSeries || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
         <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5">
           {onToggleHome && (
             <button
@@ -335,6 +340,22 @@ export const LibrarySidebar = memo(function LibrarySidebar({
             >
               <Home className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
               <span>Accueil</span>
+            </button>
+          )}
+          {onToggleSeries && (
+            <button
+              type="button"
+              aria-pressed={seriesOpen}
+              onClick={onToggleSeries}
+              title="Vue Séries et progression"
+              className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                seriesOpen
+                  ? "border-indigo-500/60 bg-indigo-500/15 font-medium text-indigo-200"
+                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-indigo-500/50 hover:text-white"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+              <span>Séries</span>
             </button>
           )}
           {onOpenBookmarks && (
