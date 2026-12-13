@@ -31,6 +31,17 @@ import {
 import { ImageViewer } from "./components/ImageViewer";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { SeriesView } from "./components/SeriesView";
+import { StatsView } from "./components/StatsView";
+import {
+  MAX_PAGE_DWELL_MS,
+  type ReadingLogEntry,
+  appendReadingDelta,
+  clearReadingLog,
+  computeReadingStats,
+  formatLocalDayKey,
+  loadReadingLog,
+  saveReadingLog,
+} from "./lib/readingStats";
 import {
   buildReadStatusUndoBatch,
   buildSeriesList,
@@ -205,6 +216,8 @@ export function App() {
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [homeOpen, setHomeOpen] = useState(false);
   const [seriesOpen, setSeriesOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [readingLog, setReadingLog] = useState<ReadingLogEntry[]>(loadReadingLog);
   const [seriesUndoBatch, setSeriesUndoBatch] =
     useState<ReadStatusUndoBatch | null>(null);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
@@ -240,6 +253,58 @@ export function App() {
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const lastViewerProgressRef = useRef<ReadingProgress | null>(null);
+  const readingSessionRef = useRef<{
+    folderId: string;
+    folderName: string;
+    seriesName: string;
+    lastPageIndex: number;
+    lastActivityAtMs: number;
+    pendingPages: number;
+    pendingChapters: number;
+    pendingDurationMs: number;
+    completedRecorded: boolean;
+  } | null>(null);
+  const readingLogFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const readingLogRef = useRef<ReadingLogEntry[]>(readingLog);
+  readingLogRef.current = readingLog;
+
+  const flushReadingLog = useCallback((syncReactState = false) => {
+    if (readingLogFlushTimerRef.current !== null) {
+      clearTimeout(readingLogFlushTimerRef.current);
+      readingLogFlushTimerRef.current = null;
+    }
+    const session = readingSessionRef.current;
+    if (
+      !session ||
+      (session.pendingPages === 0 &&
+        session.pendingChapters === 0 &&
+        session.pendingDurationMs === 0)
+    ) {
+      return;
+    }
+    const delta = {
+      day: formatLocalDayKey(new Date()),
+      folderId: session.folderId,
+      folderName: session.folderName,
+      seriesName: session.seriesName,
+      pagesRead: session.pendingPages,
+      chaptersCompleted: session.pendingChapters,
+      durationMs: session.pendingDurationMs,
+    };
+    session.pendingPages = 0;
+    session.pendingChapters = 0;
+    session.pendingDurationMs = 0;
+
+    const updated = saveReadingLog(
+      appendReadingDelta(readingLogRef.current, delta),
+    );
+    readingLogRef.current = updated;
+    if (syncReactState) {
+      setReadingLog(updated);
+    }
+  }, []);
 
   const flushPendingProgress = useCallback((commitUiState = false) => {
     if (progressTimerRef.current !== null) {
@@ -276,7 +341,13 @@ export function App() {
     });
   }, []);
 
-  useEffect(() => () => flushPendingProgress(false), [flushPendingProgress]);
+  useEffect(
+    () => () => {
+      flushPendingProgress(false);
+      flushReadingLog(false);
+    },
+    [flushPendingProgress, flushReadingLog],
+  );
 
   useEffect(() => {
     if (!statusBanner) {
@@ -466,14 +537,66 @@ export function App() {
       progressTimerRef.current = setTimeout(() => {
         flushPendingProgress(false);
       }, 1500);
+
+      // Deferred local reading log tracking (SHI-68): zero React re-renders during reading.
+      const now = Date.now();
+      const folder = folderIndex.byId.get(folderId);
+      const folderName = folder?.name ?? "Chapitre";
+      const parentFolder =
+        folder?.parentId ? folderIndex.byId.get(folder.parentId) : null;
+      const seriesName =
+        parentFolder && parentFolder.parentId !== null
+          ? parentFolder.name
+          : folderName;
+
+      const prevSession = readingSessionRef.current;
+      if (!prevSession || prevSession.folderId !== folderId) {
+        if (prevSession) {
+          flushReadingLog(false);
+        }
+        readingSessionRef.current = {
+          folderId,
+          folderName,
+          seriesName,
+          lastPageIndex: pageIndex,
+          lastActivityAtMs: now,
+          pendingPages: 1,
+          pendingChapters: completed ? 1 : 0,
+          pendingDurationMs: 0,
+          completedRecorded: completed,
+        };
+      } else {
+        const deltaMs = Math.min(
+          Math.max(0, now - prevSession.lastActivityAtMs),
+          MAX_PAGE_DWELL_MS,
+        );
+        prevSession.lastActivityAtMs = now;
+        prevSession.pendingDurationMs += deltaMs;
+        if (pageIndex !== prevSession.lastPageIndex) {
+          prevSession.pendingPages += 1;
+          prevSession.lastPageIndex = pageIndex;
+        }
+        if (completed && !prevSession.completedRecorded) {
+          prevSession.pendingChapters += 1;
+          prevSession.completedRecorded = true;
+        }
+      }
+      if (readingLogFlushTimerRef.current !== null) {
+        clearTimeout(readingLogFlushTimerRef.current);
+      }
+      readingLogFlushTimerRef.current = setTimeout(() => {
+        flushReadingLog(false);
+      }, 2000);
     },
-    [flushPendingProgress],
+    [flushPendingProgress, flushReadingLog, folderIndex],
   );
 
   const handleCloseViewer = useCallback(() => {
     flushPendingProgress(true);
+    flushReadingLog(true);
+    readingSessionRef.current = null;
     setViewerPageIndex(null);
-  }, [flushPendingProgress]);
+  }, [flushPendingProgress, flushReadingLog]);
 
   const handleToggleCurrentFolderRead = useCallback(async () => {
     if (!currentFolder || images.length === 0) {
@@ -2031,6 +2154,7 @@ export function App() {
     (chapter: FolderEntry) => {
       setSeriesOpen(false);
       setHomeOpen(false);
+      setStatsOpen(false);
       void openChapterInViewer(chapter, false);
     },
     [openChapterInViewer],
@@ -2040,6 +2164,7 @@ export function App() {
     (seriesFolder: FolderEntry) => {
       setSeriesOpen(false);
       setHomeOpen(false);
+      setStatsOpen(false);
       handleOpenFolder(seriesFolder);
     },
     [handleOpenFolder],
@@ -2049,6 +2174,7 @@ export function App() {
     (libraryId: string) => {
       setHomeOpen(false);
       setSeriesOpen(false);
+      setStatsOpen(false);
       void handleSelectLibrary(libraryId);
     },
     [handleSelectLibrary],
@@ -2057,12 +2183,14 @@ export function App() {
     (folder: FolderEntry) => {
       setHomeOpen(false);
       setSeriesOpen(false);
+      setStatsOpen(false);
       handleOpenFolder(folder);
     },
     [handleOpenFolder],
   );
   const onToggleHomeClick = useCallback(() => {
     setSeriesOpen(false);
+    setStatsOpen(false);
     setHomeOpen((prev) => !prev);
   }, []);
   const handleExportReadingData = useCallback(async () => {
@@ -2157,6 +2285,7 @@ export function App() {
   const handleApplySavedFilter = useCallback((filter: SavedFolderFilter) => {
     setHomeOpen(false);
     setSeriesOpen(false);
+    setStatsOpen(false);
     setCombinedFilter({
       ...filter.criteria,
       tags: [...filter.criteria.tags],
@@ -2175,8 +2304,25 @@ export function App() {
 
   const onToggleSeriesClick = useCallback(() => {
     setHomeOpen(false);
+    setStatsOpen(false);
     setSeriesOpen((prev) => !prev);
   }, []);
+  const onToggleStatsClick = useCallback(() => {
+    flushReadingLog(true);
+    setHomeOpen(false);
+    setSeriesOpen(false);
+    setStatsOpen((prev) => !prev);
+  }, [flushReadingLog]);
+  const handleClearReadingStats = useCallback(() => {
+    clearReadingLog();
+    readingLogRef.current = [];
+    readingSessionRef.current = null;
+    setReadingLog([]);
+  }, []);
+  const readingStats = useMemo(
+    () => (statsOpen ? computeReadingStats(readingLog) : null),
+    [statsOpen, readingLog],
+  );
   const onOpenBookmarksClick = useCallback(() => setBookmarksOpen(true), []);
   const onQuickCopyImageClick = useCallback(
     (img: ImageEntry) => {
@@ -2235,6 +2381,8 @@ export function App() {
         onToggleHome={onToggleHomeClick}
         seriesOpen={seriesOpen}
         onToggleSeries={onToggleSeriesClick}
+        statsOpen={statsOpen}
+        onToggleStats={onToggleStatsClick}
         savedFilters={savedFilters}
         activeSavedFilterId={activeSavedFilterId}
         onApplySavedFilter={handleApplySavedFilter}
@@ -2390,7 +2538,7 @@ export function App() {
           </div>
         )}
 
-        {!homeOpen && !seriesOpen && folders.length > 0 && (
+        {!homeOpen && !seriesOpen && !statsOpen && folders.length > 0 && (
           <ExplorerToolbar
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -2427,7 +2575,7 @@ export function App() {
           />
         )}
 
-        {!homeOpen && !seriesOpen && currentFolder && currentFolder.parentId !== null && (
+        {!homeOpen && !seriesOpen && !statsOpen && currentFolder && currentFolder.parentId !== null && (
           <FolderMetadataBar
             folderName={currentFolder.name}
             rating={metadataByFolder[currentFolder.id]?.rating}
@@ -2459,6 +2607,12 @@ export function App() {
               undoBatch={seriesUndoBatch}
               onUndoReadStatus={() => void handleUndoReadStatus()}
               onDismissUndo={() => setSeriesUndoBatch(null)}
+            />
+          ) : statsOpen && readingStats ? (
+            <StatsView
+              stats={readingStats}
+              onClearStats={handleClearReadingStats}
+              onClose={() => setStatsOpen(false)}
             />
           ) : folders.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center text-zinc-500">
