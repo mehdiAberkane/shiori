@@ -63,6 +63,7 @@ export function VirtualizedGrid<T>({
   renderItem,
 }: VirtualizedGridProps<T>) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const isRestoringScrollRef = useRef(false);
   const onScrollTopChangeRef = useRef(onScrollTopChange);
   onScrollTopChangeRef.current = onScrollTopChange;
   const [firstVisibleRow, setFirstVisibleRow] = useState(() =>
@@ -104,7 +105,9 @@ export function VirtualizedGrid<T>({
     const el = scrollRef.current;
     if (!el) return;
     const targetTop = Math.max(0, initialScrollTop);
+    isRestoringScrollRef.current = true;
     el.scrollTop = targetTop;
+    isRestoringScrollRef.current = false;
     const nextRow = Math.floor(targetTop / rowHeight);
     setFirstVisibleRow((prev) => (prev === nextRow ? prev : nextRow));
   }, [scrollKey, initialScrollTop, rowHeight]);
@@ -115,7 +118,9 @@ export function VirtualizedGrid<T>({
 
     const onScroll = () => {
       const currentTop = Math.max(0, el.scrollTop);
-      onScrollTopChangeRef.current?.(currentTop);
+      if (!isRestoringScrollRef.current) {
+        onScrollTopChangeRef.current?.(currentTop);
+      }
       const nextRow = Math.floor(currentTop / rowHeight);
       setFirstVisibleRow((prev) => (prev === nextRow ? prev : nextRow));
     };
