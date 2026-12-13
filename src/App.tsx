@@ -43,7 +43,7 @@ import {
   sortFolders,
 } from "./lib/explorer";
 import { type TagColorKey, pickRandomFolder } from "./lib/folderTags";
-import { buildHomeDashboard } from "./lib/homeDashboard";
+import { EMPTY_HOME_DASHBOARD, buildHomeDashboard } from "./lib/homeDashboard";
 import {
   type FolderHistoryState,
   canGoBackFolderHistory,
@@ -201,10 +201,28 @@ export function App() {
   } | null>(null);
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const flushPendingProgress = useCallback(() => {
+  const lastViewerProgressRef = useRef<ReadingProgress | null>(null);
+
+  const flushPendingProgress = useCallback((commitUiState = false) => {
     if (progressTimerRef.current !== null) {
       clearTimeout(progressTimerRef.current);
       progressTimerRef.current = null;
+    }
+    const latestUi = lastViewerProgressRef.current;
+    if (commitUiState && latestUi) {
+      lastViewerProgressRef.current = null;
+      setProgressByFolder((prev) => {
+        const existing = prev[latestUi.folderId];
+        if (
+          existing &&
+          existing.lastPageIndex === latestUi.lastPageIndex &&
+          existing.totalPages === latestUi.totalPages &&
+          existing.completed === latestUi.completed
+        ) {
+          return prev;
+        }
+        return { ...prev, [latestUi.folderId]: latestUi };
+      });
     }
     const pending = pendingProgressRef.current;
     if (!pending) {
@@ -220,7 +238,7 @@ export function App() {
     });
   }, []);
 
-  useEffect(() => () => flushPendingProgress(), [flushPendingProgress]);
+  useEffect(() => () => flushPendingProgress(false), [flushPendingProgress]);
 
   useEffect(() => {
     if (!statusBanner) {
@@ -381,40 +399,30 @@ export function App() {
       if (!folderId || totalPages <= 0) {
         return;
       }
+      // Defer React state update in App until viewer closes (or chapter changes) so
+      // turning pages inside ImageViewer triggers zero App / sidebar / grid re-renders (SHI-52).
       const completed = pageIndex + 1 >= totalPages;
-      const optimistic: ReadingProgress = {
+      lastViewerProgressRef.current = {
         folderId,
         lastPageIndex: pageIndex,
         totalPages,
         completed,
         updatedAtMs: Date.now(),
       };
-      setProgressByFolder((prev) => {
-        const existing = prev[folderId];
-        if (
-          existing &&
-          existing.lastPageIndex === optimistic.lastPageIndex &&
-          existing.totalPages === optimistic.totalPages &&
-          existing.completed === optimistic.completed
-        ) {
-          return prev;
-        }
-        return { ...prev, [folderId]: optimistic };
-      });
 
       pendingProgressRef.current = { folderId, pageIndex, totalPages };
       if (progressTimerRef.current !== null) {
         clearTimeout(progressTimerRef.current);
       }
       progressTimerRef.current = setTimeout(() => {
-        flushPendingProgress();
+        flushPendingProgress(false);
       }, 1500);
     },
     [flushPendingProgress],
   );
 
   const handleCloseViewer = useCallback(() => {
-    flushPendingProgress();
+    flushPendingProgress(true);
     setViewerPageIndex(null);
   }, [flushPendingProgress]);
 
@@ -1550,8 +1558,16 @@ export function App() {
   );
 
   const homeDashboard = useMemo(
-    () => buildHomeDashboard(folders, progressByFolder),
-    [folders, progressByFolder],
+    () =>
+      homeOpen
+        ? buildHomeDashboard(
+            folders,
+            progressByFolder,
+            12,
+            folderIndex.childrenByParent,
+          )
+        : EMPTY_HOME_DASHBOARD,
+    [homeOpen, folders, progressByFolder, folderIndex.childrenByParent],
   );
 
   const handleResumeFromHome = useCallback(
@@ -1875,8 +1891,29 @@ export function App() {
     [handleAddLibrary],
   );
   const onSelectLibraryClick = useCallback(
-    (libraryId: string) => void handleSelectLibrary(libraryId),
+    (libraryId: string) => {
+      setHomeOpen(false);
+      void handleSelectLibrary(libraryId);
+    },
     [handleSelectLibrary],
+  );
+  const onSidebarSelectFolder = useCallback(
+    (folder: FolderEntry) => {
+      setHomeOpen(false);
+      handleOpenFolder(folder);
+    },
+    [handleOpenFolder],
+  );
+  const onToggleHomeClick = useCallback(
+    () => setHomeOpen((prev) => !prev),
+    [],
+  );
+  const onOpenBookmarksClick = useCallback(() => setBookmarksOpen(true), []);
+  const onQuickCopyImageClick = useCallback(
+    (img: ImageEntry) => {
+      void handleQuickCopyImage(img);
+    },
+    [handleQuickCopyImage],
   );
   const onRescanLibraryClick = useCallback(
     (libraryId: string) => void handleRescan(libraryId),
@@ -1919,23 +1956,17 @@ export function App() {
         currentFolderId={currentFolder?.id ?? null}
         expandedIds={expandedIds}
         onAddLibrary={onAddLibraryClick}
-        onSelectLibrary={(id) => {
-          setHomeOpen(false);
-          onSelectLibraryClick(id);
-        }}
+        onSelectLibrary={onSelectLibraryClick}
         onRescanLibrary={onRescanLibraryClick}
         onRemoveLibrary={onRemoveLibraryClick}
         onToggleExpand={handleToggleExpand}
-        onSelectFolder={(folder) => {
-          setHomeOpen(false);
-          handleOpenFolder(folder);
-        }}
+        onSelectFolder={onSidebarSelectFolder}
         checkingUpdate={checkingUpdate}
         homeOpen={homeOpen}
-        onToggleHome={() => setHomeOpen((prev) => !prev)}
+        onToggleHome={onToggleHomeClick}
         newCountsByLibrary={newCountsByLibrary}
         bookmarkCount={bookmarks.length}
-        onOpenBookmarks={() => setBookmarksOpen(true)}
+        onOpenBookmarks={onOpenBookmarksClick}
         onCheckUpdate={onCheckUpdateClick}
         onOpenSettings={handleOpenSettings}
       />
@@ -2268,7 +2299,7 @@ export function App() {
                       gridDensity={appSettings.gridDensity}
                       bookmarkedPageIndices={currentBookmarkedPageIndices}
                       onOpenPage={setViewerPageIndex}
-                      onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
+                      onQuickCopyImage={onQuickCopyImageClick}
                     />
                   </div>
                 </section>
