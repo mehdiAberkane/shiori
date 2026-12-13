@@ -97,6 +97,13 @@ import {
   getFolderReadingStatus,
   getResumePageIndex,
 } from "./lib/readingProgress";
+import {
+  type FolderSelectionState,
+  applyFolderSelectionClick,
+  createEmptyFolderSelection,
+  pruneFolderSelection,
+  selectAllFolders,
+} from "./lib/folderSelection";
 import { readScrollPosition, recordScrollPosition } from "./lib/scrollMemory";
 import {
   type AppInfo,
@@ -217,7 +224,10 @@ export function App() {
   const [clipboard, setClipboard] = useState<FolderClipboard | null>(null);
   const [contextMenu, setContextMenu] = useState<FolderContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<FolderEntry | null>(null);
-  const [trashTarget, setTrashTarget] = useState<FolderEntry | null>(null);
+  const [trashTargets, setTrashTargets] = useState<FolderEntry[]>([]);
+  const [folderSelection, setFolderSelection] = useState<FolderSelectionState>(
+    createEmptyFolderSelection,
+  );
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -1460,11 +1470,72 @@ export function App() {
     [openFolderById],
   );
 
+  const visibleFolderIds = useMemo(
+    () => visibleFolders.map((f) => f.id),
+    [visibleFolders],
+  );
+
+  useEffect(() => {
+    const valid = new Set(visibleFolderIds);
+    setFolderSelection((prev) => pruneFolderSelection(prev, valid));
+  }, [visibleFolderIds]);
+
+  const handleSelectFolderCard = useCallback(
+    (folder: FolderEntry, event: React.MouseEvent<HTMLButtonElement>) => {
+      setFolderSelection((prev) =>
+        applyFolderSelectionClick(prev, visibleFolderIds, folder.id, {
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+        }),
+      );
+    },
+    [visibleFolderIds],
+  );
+
+  const handleClearFolderSelection = useCallback(() => {
+    setFolderSelection((prev) =>
+      prev.selectedIds.size === 0 && prev.anchorId === null
+        ? prev
+        : createEmptyFolderSelection(),
+    );
+  }, []);
+
   const handleFolderContextMenu = useCallback(
     (folder: FolderEntry, event: React.MouseEvent<HTMLButtonElement>) => {
+      setFolderSelection((prev) => {
+        if (prev.selectedIds.has(folder.id) && prev.selectedIds.size > 1) {
+          return prev;
+        }
+        return {
+          selectedIds: new Set<string>([folder.id]),
+          anchorId: folder.id,
+        };
+      });
       setContextMenu({ folder, x: event.clientX, y: event.clientY });
     },
     [],
+  );
+
+  const handleRequestTrashFromMenu = useCallback(
+    (clickedFolder: FolderEntry) => {
+      if (
+        folderSelection.selectedIds.has(clickedFolder.id) &&
+        folderSelection.selectedIds.size > 1
+      ) {
+        const targets = visibleFolders.filter(
+          (f) => f.parentId !== null && folderSelection.selectedIds.has(f.id),
+        );
+        if (targets.length > 0) {
+          setTrashTargets(targets);
+          return;
+        }
+      }
+      if (clickedFolder.parentId !== null) {
+        setTrashTargets([clickedFolder]);
+      }
+    },
+    [folderSelection.selectedIds, visibleFolders],
   );
 
   const handleConfirmRename = useCallback(
@@ -1492,30 +1563,102 @@ export function App() {
   );
 
   const handleConfirmTrash = useCallback(async () => {
-    if (!trashTarget) return;
-    const target = trashTarget;
-    setTrashTarget(null);
+    if (trashTargets.length === 0) return;
+    const targets = trashTargets;
+    setTrashTargets([]);
     setBusy(true);
     setErrorMessage(null);
     try {
-      const res = await trashFolder(target.id);
-      if (clipboard?.folderId === target.id) {
-        setClipboard(null);
+      let totalFiles = 0;
+      let lastFinalName = targets[0].name;
+      for (const target of targets) {
+        const res = await trashFolder(target.id);
+        totalFiles += res.filesProcessed;
+        lastFinalName = res.finalName;
+        if (clipboard?.folderId === target.id) {
+          setClipboard(null);
+        }
       }
+      setFolderSelection(createEmptyFolderSelection());
       const libs = await listLibraries();
       setLibraries(libs);
       if (selectedLibraryIdRef.current) {
         await loadLibraryDetails(selectedLibraryIdRef.current);
       }
       setStatusBanner(
-        `« ${res.finalName} » déplacé vers la corbeille (${res.filesProcessed} fichiers).`,
+        targets.length > 1
+          ? `${targets.length} dossiers déplacés vers la corbeille (${totalFiles} fichiers).`
+          : `« ${lastFinalName} » déplacé vers la corbeille (${totalFiles} fichiers).`,
       );
     } catch (err: unknown) {
       setErrorMessage(String(err));
     } finally {
       setBusy(false);
     }
-  }, [clipboard, loadLibraryDetails, trashTarget]);
+  }, [clipboard, loadLibraryDetails, trashTargets]);
+
+  useEffect(() => {
+    const onSelectionKeyDown = (event: KeyboardEvent) => {
+      if (
+        viewerPageIndex !== null ||
+        settingsOpen ||
+        paletteOpen ||
+        shortcutsOpen ||
+        bookmarksOpen ||
+        renameTarget !== null ||
+        trashTargets.length > 0 ||
+        homeOpen ||
+        seriesOpen ||
+        statsOpen ||
+        duplicatesOpen
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+        if (visibleFolderIds.length > 0) {
+          event.preventDefault();
+          setFolderSelection(selectAllFolders(visibleFolderIds));
+        }
+        return;
+      }
+      if (event.key === "Escape" && folderSelection.selectedIds.size > 0) {
+        event.preventDefault();
+        setFolderSelection(createEmptyFolderSelection());
+        return;
+      }
+      if (event.key === "Delete" && folderSelection.selectedIds.size > 0) {
+        const targets = visibleFolders.filter(
+          (f) => f.parentId !== null && folderSelection.selectedIds.has(f.id),
+        );
+        if (targets.length > 0) {
+          event.preventDefault();
+          setTrashTargets(targets);
+        }
+      }
+    };
+    window.addEventListener("keydown", onSelectionKeyDown);
+    return () => window.removeEventListener("keydown", onSelectionKeyDown);
+  }, [
+    bookmarksOpen,
+    duplicatesOpen,
+    folderSelection.selectedIds,
+    homeOpen,
+    paletteOpen,
+    renameTarget,
+    seriesOpen,
+    settingsOpen,
+    shortcutsOpen,
+    statsOpen,
+    trashTargets.length,
+    viewerPageIndex,
+    visibleFolderIds,
+    visibleFolders,
+  ]);
 
   const handleExportFolder = useCallback(async (folder: FolderEntry) => {
     setBusy(true);
@@ -2920,6 +3063,7 @@ export function App() {
                       <VirtualizedFolderGrid
                         folders={visibleFolders}
                         selectedFolderId={currentFolder?.id ?? null}
+                        selectedFolderIds={folderSelection.selectedIds}
                         showRelativePath={isSearching || favoritesOnly}
                         progressByFolder={progressByFolder}
                         favoriteIds={favoriteIds}
@@ -2929,6 +3073,8 @@ export function App() {
                         scrollKey={folderScrollKey}
                         initialScrollTop={initialFolderScrollTop}
                         onScrollTopChange={handleFolderGridScroll}
+                        onSelectFolder={handleSelectFolderCard}
+                        onClearSelection={handleClearFolderSelection}
                         onOpenFolder={handleOpenFolder}
                         onToggleFavorite={handleToggleFavorite}
                         onFolderContextMenu={handleFolderContextMenu}
@@ -3090,6 +3236,11 @@ export function App() {
         <FolderContextMenu
           menu={contextMenu}
           hasClipboard={clipboard !== null}
+          selectedCount={
+            folderSelection.selectedIds.has(contextMenu.folder.id)
+              ? folderSelection.selectedIds.size
+              : 1
+          }
           onClose={() => setContextMenu(null)}
           onCopy={handleCopyFolder}
           onCut={handleCutFolder}
@@ -3099,7 +3250,7 @@ export function App() {
           onQuickCopy={(folder) => void handleQuickCopyFolder(folder)}
           onConvertToCbz={(folder) => void handleConvertFolderToCbz(folder)}
           onExtractArchive={(folder) => void handleExtractArchiveFolder(folder)}
-          onTrash={setTrashTarget}
+          onTrash={handleRequestTrashFromMenu}
         />
       )}
 
@@ -3111,10 +3262,11 @@ export function App() {
         />
       )}
 
-      {trashTarget && (
+      {trashTargets.length > 0 && (
         <TrashConfirmDialog
-          folder={trashTarget}
-          onCancel={() => setTrashTarget(null)}
+          folder={trashTargets[0]}
+          extraFolders={trashTargets.slice(1)}
+          onCancel={() => setTrashTargets([])}
           onConfirm={() => void handleConfirmTrash()}
         />
       )}

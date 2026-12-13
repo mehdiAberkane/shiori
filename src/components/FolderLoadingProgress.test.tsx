@@ -43,13 +43,13 @@ describe("Folder loading spinner & progress counter (SHI-76)", () => {
     const grid = await screen.findByTestId("virtualized-folder-grid");
     const firstSeriesBtn = grid.querySelector("button");
     expect(firstSeriesBtn).toBeTruthy();
-    fireEvent.click(firstSeriesBtn!);
+    fireEvent.dblClick(firstSeriesBtn!);
 
     // Inside the series, open the first chapter folder (which has imageCount > 0)
     const chapterGrid = await screen.findByTestId("virtualized-folder-grid");
     const chapterBtn = chapterGrid.querySelector("button");
     expect(chapterBtn).toBeTruthy();
-    fireEvent.click(chapterBtn!);
+    fireEvent.dblClick(chapterBtn!);
 
     // Spinner & initial progress counter must appear immediately instead of a black screen
     const loader = await screen.findByTestId("folder-loading-indicator");

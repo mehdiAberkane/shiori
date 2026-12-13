@@ -17,6 +17,7 @@ import { VirtualizedGrid } from "./VirtualizedGrid";
 interface VirtualizedFolderGridProps {
   folders: FolderEntry[];
   selectedFolderId: string | null;
+  selectedFolderIds?: ReadonlySet<string>;
   showRelativePath: boolean;
   progressByFolder?: Record<string, ReadingProgress>;
   favoriteIds?: ReadonlySet<string>;
@@ -26,6 +27,11 @@ interface VirtualizedFolderGridProps {
   scrollKey?: string | null;
   initialScrollTop?: number;
   onScrollTopChange?: (scrollTop: number) => void;
+  onSelectFolder?: (
+    folder: FolderEntry,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => void;
+  onClearSelection?: () => void;
   onOpenFolder: (folder: FolderEntry) => void;
   onToggleFavorite?: (folder: FolderEntry) => void;
   onFolderContextMenu?: (
@@ -37,12 +43,17 @@ interface VirtualizedFolderGridProps {
 interface FolderCardProps {
   folder: FolderEntry;
   active: boolean;
+  selected: boolean;
   favorite: boolean;
   isNew: boolean;
   showRelativePath: boolean;
   progress: ReadingProgress | undefined;
   cardHeight: number;
   viewMode: FolderViewMode;
+  onSelectFolder?: (
+    folder: FolderEntry,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => void;
   onOpenFolder: (folder: FolderEntry) => void;
   onToggleFavorite?: (folder: FolderEntry) => void;
   onContextMenu?: (
@@ -54,16 +65,38 @@ interface FolderCardProps {
 const FolderCard = memo(function FolderCard({
   folder,
   active,
+  selected,
   favorite,
   isNew,
   showRelativePath,
   progress,
   cardHeight,
   viewMode,
+  onSelectFolder,
   onOpenFolder,
   onToggleFavorite,
   onContextMenu,
 }: FolderCardProps) {
+  const isHighlighted = selected || active;
+  const handleCardClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (onSelectFolder) {
+      onSelectFolder(folder, e);
+    } else {
+      onOpenFolder(folder);
+    }
+  };
+  const handleCardDoubleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    onOpenFolder(folder);
+  };
+  const handleCardKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenFolder(folder);
+    }
+  };
   const isContainer = folder.subfolderCount > 0;
   const countValue = isContainer ? folder.totalImageCount : folder.imageCount;
   const status =
@@ -83,14 +116,17 @@ const FolderCard = memo(function FolderCard({
           contain: "layout style paint",
         }}
         className={`group flex items-center gap-2 rounded-lg border px-3 transition-colors ${
-          active
-            ? "border-rose-500 bg-zinc-900 ring-1 ring-rose-500/40"
+          isHighlighted
+            ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
             : "border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700"
         }`}
       >
         <button
           type="button"
-          onClick={() => onOpenFolder(folder)}
+          aria-selected={selected}
+          onClick={handleCardClick}
+          onDoubleClick={handleCardDoubleClick}
+          onKeyDown={handleCardKeyDown}
           onContextMenu={
             onContextMenu
               ? (e) => {
@@ -168,14 +204,17 @@ const FolderCard = memo(function FolderCard({
           contain: "layout style paint",
         }}
         className={`group flex items-center gap-2 rounded-xl border px-3 transition-colors ${
-          active
-            ? "border-rose-500 bg-zinc-900 ring-1 ring-rose-500/40"
+          isHighlighted
+            ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
             : "border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700"
         }`}
       >
         <button
           type="button"
-          onClick={() => onOpenFolder(folder)}
+          aria-selected={selected}
+          onClick={handleCardClick}
+          onDoubleClick={handleCardDoubleClick}
+          onKeyDown={handleCardKeyDown}
           onContextMenu={
             onContextMenu
               ? (e) => {
@@ -234,14 +273,17 @@ const FolderCard = memo(function FolderCard({
         contain: "layout style paint",
       }}
       className={`group relative flex flex-col overflow-hidden rounded-xl border transition-colors ${
-        active
-          ? "border-rose-500 bg-zinc-900 ring-1 ring-rose-500/40"
+        isHighlighted
+          ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
           : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
       }`}
     >
       <button
         type="button"
-        onClick={() => onOpenFolder(folder)}
+        aria-selected={selected}
+        onClick={handleCardClick}
+        onDoubleClick={handleCardDoubleClick}
+        onKeyDown={handleCardKeyDown}
         onContextMenu={
           onContextMenu
             ? (e) => {
@@ -357,6 +399,7 @@ const FolderCard = memo(function FolderCard({
 export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   folders,
   selectedFolderId,
+  selectedFolderIds,
   showRelativePath,
   progressByFolder,
   favoriteIds,
@@ -366,6 +409,8 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   scrollKey = null,
   initialScrollTop = 0,
   onScrollTopChange,
+  onSelectFolder,
+  onClearSelection,
   onOpenFolder,
   onToggleFavorite,
   onFolderContextMenu,
@@ -377,12 +422,14 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         key={folder.id}
         folder={folder}
         active={folder.id === selectedFolderId}
+        selected={selectedFolderIds?.has(folder.id) ?? false}
         favorite={favoriteIds?.has(folder.id) ?? false}
         isNew={newFolderIds?.has(folder.id) ?? false}
         showRelativePath={showRelativePath}
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
         viewMode={viewMode}
+        onSelectFolder={onSelectFolder}
         onOpenFolder={onOpenFolder}
         onToggleFavorite={onToggleFavorite}
         onContextMenu={onFolderContextMenu}
@@ -393,26 +440,35 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
       newFolderIds,
       onFolderContextMenu,
       onOpenFolder,
+      onSelectFolder,
       onToggleFavorite,
       progressByFolder,
       selectedFolderId,
+      selectedFolderIds,
       showRelativePath,
       viewMode,
     ],
   );
 
   return (
-    <VirtualizedGrid
-      items={folders}
-      minCardWidth={metrics.minCardWidth}
-      rowHeight={metrics.rowHeight}
-      gap={metrics.gap}
-      defaultColumns={metrics.defaultColumns}
-      testId="virtualized-folder-grid"
-      scrollKey={scrollKey}
-      initialScrollTop={initialScrollTop}
-      onScrollTopChange={onScrollTopChange}
-      renderItem={renderItem}
-    />
+    <div
+      className="h-full w-full"
+      onClick={() => {
+        onClearSelection?.();
+      }}
+    >
+      <VirtualizedGrid
+        items={folders}
+        minCardWidth={metrics.minCardWidth}
+        rowHeight={metrics.rowHeight}
+        gap={metrics.gap}
+        defaultColumns={metrics.defaultColumns}
+        testId="virtualized-folder-grid"
+        scrollKey={scrollKey}
+        initialScrollTop={initialScrollTop}
+        onScrollTopChange={onScrollTopChange}
+        renderItem={renderItem}
+      />
+    </div>
   );
 });

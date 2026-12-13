@@ -72,7 +72,7 @@ describe("Custom tags, 5-star ratings, multi-criteria sort and filtered random f
 
     // Open Berserk folder
     const grid = await screen.findByTestId("virtualized-folder-grid");
-    await user.click(within(grid).getByRole("button", { name: /^Couverture de Berserk/i }));
+    await user.dblClick(within(grid).getByRole("button", { name: /^Couverture de Berserk/i }));
 
     // Rate 4 stars via mouse
     const ratingGroup = await screen.findByRole("radiogroup", {
