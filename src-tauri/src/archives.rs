@@ -1,9 +1,10 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -23,7 +24,10 @@ pub const SOLID_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum number of `.7z` archives retained concurrently in the solid cache.
 pub const SOLID_CACHE_MAX_ARCHIVES: usize = 2;
 const EARLY_STOP_SENTINEL: &str = "__shiori_7z_early_stop__";
-static SEVENZ_DECOMPRESS_PASSES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+thread_local! {
+    static SEVENZ_DECOMPRESS_PASSES: Cell<usize> = const { Cell::new(0) };
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveImageEntry {
@@ -574,7 +578,8 @@ fn read_7z_entry_bytes_with_budget(
         return Err("unsafe archive entry path rejected".to_string());
     }
 
-    SEVENZ_DECOMPRESS_PASSES.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    SEVENZ_DECOMPRESS_PASSES.with(|c| c.set(c.get() + 1));
 
     let mut target_bytes: Option<Vec<u8>> = None;
     let mut window_entries: HashMap<usize, Vec<u8>> = HashMap::new();
@@ -841,14 +846,14 @@ mod tests {
         let entries = inspect_archive(&archive_path).expect("inspect large 7z");
         assert_eq!(entries.len(), 6);
 
-        let before_passes = SEVENZ_DECOMPRESS_PASSES.load(Ordering::Relaxed);
+        let before_passes = SEVENZ_DECOMPRESS_PASSES.with(Cell::get);
         let budget = 100 * 1024; // Fits 3 pages (96 KiB) per sliding window
         for (i, entry) in entries.iter().enumerate() {
             let bytes = read_7z_entry_bytes_with_budget(&archive_path, entry.entry_index, budget)
                 .expect("read page");
             assert_eq!(bytes, payloads[i]);
         }
-        let passes = SEVENZ_DECOMPRESS_PASSES.load(Ordering::Relaxed) - before_passes;
+        let passes = SEVENZ_DECOMPRESS_PASSES.with(Cell::get) - before_passes;
         // 6 pages with 3-page sliding window -> only 2 decompression passes (not 6!)
         assert!(
             passes <= 2,

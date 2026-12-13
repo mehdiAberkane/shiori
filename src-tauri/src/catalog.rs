@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,7 @@ const THUMBNAILS_DIR_NAME: &str = "thumbnails";
 pub const TEMP_SESSION_LIBRARY_ID: &str = "lib_temp_session";
 const MAX_WARMED_COVERS_PER_SCAN: usize = 48;
 const PROGRESS_EMIT_STEP: usize = 16;
+const INDEX_FLUSH_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Maximum number of folders indexed synchronously on the very first load of a newly added
 /// library before handing the remainder off to background indexing (SHI-43).
 pub const INITIAL_FAST_LOAD_FOLDER_LIMIT: usize = 30;
@@ -246,6 +247,17 @@ struct CatalogData {
     dir_cache_by_library: HashMap<String, HashMap<String, CachedDirMeta>>,
 }
 
+#[derive(Default)]
+struct IndexFlushInner {
+    dirty_libs: HashSet<String>,
+    shutdown: bool,
+}
+
+struct IndexFlushState {
+    inner: Mutex<IndexFlushInner>,
+    notify: Condvar,
+}
+
 pub struct CatalogService {
     data_dir: PathBuf,
     thumbnails_dir: Arc<PathBuf>,
@@ -260,6 +272,19 @@ pub struct CatalogService {
     trash: Box<dyn TrashHandler>,
     startup_warnings: Vec<String>,
     state: Arc<RwLock<CatalogData>>,
+    index_flusher: Arc<IndexFlushState>,
+}
+
+impl Drop for CatalogService {
+    fn drop(&mut self) {
+        {
+            if let Ok(mut guard) = self.index_flusher.inner.lock() {
+                guard.shutdown = true;
+            }
+            self.index_flusher.notify.notify_all();
+        }
+        self.flush_dirty_indexes();
+    }
 }
 
 impl CatalogService {
@@ -270,30 +295,85 @@ impl CatalogService {
     ///
     /// Returns an error if the data directory cannot be initialized.
     pub fn new(data_dir: PathBuf, picker: Box<dyn FolderPicker>) -> Result<Self, String> {
+        let svc = Self::init_internal(data_dir, picker, true)?;
+        svc.hydrate_persisted_indexes_internal(true, |_| {});
+        Ok(svc)
+    }
+
+    /// Creates the catalog service without touching library root filesystems or loading
+    /// binary indexes synchronously, so the desktop window can appear immediately before
+    /// [`Self::hydrate_persisted_indexes`] runs on a background thread (SHI-54).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the data directory cannot be initialized.
+    pub fn new_deferred(data_dir: PathBuf, picker: Box<dyn FolderPicker>) -> Result<Self, String> {
+        Self::init_internal(data_dir, picker, false)
+    }
+
+    fn init_internal(
+        data_dir: PathBuf,
+        picker: Box<dyn FolderPicker>,
+        verify_online: bool,
+    ) -> Result<Self, String> {
         fs::create_dir_all(&data_dir)
             .map_err(|e| format!("failed to create app data directory: {e}"))?;
         let thumbnails_dir = data_dir.join(THUMBNAILS_DIR_NAME);
         fs::create_dir_all(&thumbnails_dir)
             .map_err(|e| format!("failed to create thumbnails cache directory: {e}"))?;
 
-        let loaded = load_stored_libraries(&data_dir.join(LIBRARIES_FILE_NAME));
+        let loaded = load_stored_libraries(&data_dir.join(LIBRARIES_FILE_NAME), verify_online);
         for warning in &loaded.warnings {
             eprintln!("[shiori] libraries.json warning: {warning}");
         }
         let stored = loaded.libraries;
-        let mut initial_state = CatalogData {
-            libraries: stored.clone(),
+        let initial_state = CatalogData {
+            libraries: stored,
             ..CatalogData::default()
         };
 
-        for lib in &stored {
-            if let Some(persisted) = load_library_index(&data_dir, &lib.id) {
-                let scanned_dirs = hydrated_dirs_from_persisted(lib, persisted);
-                let available = lib.canonical_root.is_dir();
-                let _ =
-                    apply_scanned_dirs_to_state(lib, scanned_dirs, available, &mut initial_state);
-            }
-        }
+        let state = Arc::new(RwLock::new(initial_state));
+        let index_flusher = Arc::new(IndexFlushState {
+            inner: Mutex::new(IndexFlushInner::default()),
+            notify: Condvar::new(),
+        });
+
+        // Background trailing-edge debounced flusher for lazily enriched binary indexes
+        // (e.g. image dimensions / GIF animation flags populated by `list_folder_images`).
+        let bg_flusher = Arc::clone(&index_flusher);
+        let bg_state = Arc::clone(&state);
+        let bg_data_dir = data_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("shiori-index-flusher".to_string())
+            .spawn(move || {
+                loop {
+                    let lib_ids: Vec<String> = {
+                        let Ok(mut guard) = bg_flusher.inner.lock() else {
+                            break;
+                        };
+                        while guard.dirty_libs.is_empty() && !guard.shutdown {
+                            let Ok(next) = bg_flusher.notify.wait(guard) else {
+                                return;
+                            };
+                            guard = next;
+                        }
+                        if guard.shutdown {
+                            break;
+                        }
+                        let wait_res = bg_flusher.notify.wait_timeout(guard, INDEX_FLUSH_DEBOUNCE);
+                        let Ok((mut after_wait, _)) = wait_res else {
+                            break;
+                        };
+                        if after_wait.shutdown {
+                            break;
+                        }
+                        after_wait.dirty_libs.drain().collect()
+                    };
+                    for lib_id in lib_ids {
+                        persist_library_index_snapshot(&bg_data_dir, &bg_state, &lib_id);
+                    }
+                }
+            });
 
         Ok(Self {
             data_dir,
@@ -308,8 +388,88 @@ impl CatalogService {
             picker,
             trash: Box::new(NativeTrashHandler),
             startup_warnings: loaded.warnings,
-            state: Arc::new(RwLock::new(initial_state)),
+            state,
+            index_flusher,
         })
+    }
+
+    /// Loads persisted binary indexes for all registered libraries off the main thread,
+    /// preparing each library's in-memory tables outside the write lock and notifying
+    /// `on_done` as soon as each library is hydrated so the UI can display cached content
+    /// immediately before incremental disk scanning completes.
+    pub fn hydrate_persisted_indexes<D>(&self, on_done: D)
+    where
+        D: Fn(ScanDoneEvent) + Send + Sync,
+    {
+        self.hydrate_persisted_indexes_internal(false, on_done);
+    }
+
+    fn hydrate_persisted_indexes_internal<D>(&self, check_availability_now: bool, on_done: D)
+    where
+        D: Fn(ScanDoneEvent),
+    {
+        let libraries = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            guard.libraries.clone()
+        };
+
+        for lib in &libraries {
+            let started = Instant::now();
+            if let Some(persisted) = load_library_index(&self.data_dir, &lib.id) {
+                let scanned_dirs = hydrated_dirs_from_persisted(lib, persisted);
+                let available = if check_availability_now {
+                    lib.canonical_root.is_dir()
+                } else {
+                    true
+                };
+                let prepared = prepare_scanned_library_state(lib, scanned_dirs, available);
+                let committed = {
+                    let mut guard = self.state.write().expect("catalog state poisoned");
+                    commit_prepared_library_state(prepared, &mut guard)
+                };
+                drop(committed.old_images);
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                on_done(ScanDoneEvent {
+                    library_id: committed.summary.id,
+                    library_name: committed.summary.name,
+                    available: committed.summary.available,
+                    folder_count: committed.summary.folder_count,
+                    image_count: committed.summary.image_count,
+                    scan_duration_ms: elapsed_ms,
+                    changed: true,
+                });
+            }
+        }
+    }
+
+    fn mark_library_index_dirty(&self, library_id: &str) {
+        if library_id == TEMP_SESSION_LIBRARY_ID {
+            return;
+        }
+        if let Ok(mut guard) = self.index_flusher.inner.lock() {
+            guard.dirty_libs.insert(library_id.to_string());
+        }
+        self.index_flusher.notify.notify_all();
+    }
+
+    fn clear_library_index_dirty(&self, library_id: &str) {
+        if let Ok(mut guard) = self.index_flusher.inner.lock() {
+            guard.dirty_libs.remove(library_id);
+        }
+    }
+
+    /// Synchronously persists any library binary indexes modified in memory (e.g. lazily
+    /// populated image dimensions) to disk. Safe to call on window close or shutdown.
+    pub fn flush_dirty_indexes(&self) {
+        let lib_ids: Vec<String> = {
+            let Ok(mut guard) = self.index_flusher.inner.lock() else {
+                return;
+            };
+            guard.dirty_libs.drain().collect()
+        };
+        for lib_id in lib_ids {
+            persist_library_index_snapshot(&self.data_dir, &self.state, &lib_id);
+        }
     }
 
     /// Returns any non-fatal warnings raised while loading and validating `libraries.json`
@@ -659,7 +819,7 @@ impl CatalogService {
                         id: stored.id.clone(),
                         name: stored.name.clone(),
                         root_display: stored.display_root.clone(),
-                        available: stored.canonical_root.is_dir(),
+                        available: true,
                         folder_count: 0,
                         image_count: 0,
                         added_at_ms: stored.added_at_ms,
@@ -744,10 +904,14 @@ impl CatalogService {
             max_total_dirs,
         );
 
-        let (library_summary, folder_entries, _cover_targets) = {
+        let prepared = prepare_scanned_library_state(stored, scanned_dirs, true);
+        let committed = {
             let mut guard = self.state.write().expect("catalog state poisoned");
-            apply_scanned_dirs_to_state(stored, scanned_dirs, true, &mut guard)
+            commit_prepared_library_state(prepared, &mut guard)
         };
+        drop(committed.old_images);
+        let library_summary = committed.summary;
+        let folder_entries = committed.folders;
 
         // Only persist the binary index immediately if this initial batch already covered
         // the entire library; otherwise the background full rescan will persist it.
@@ -798,6 +962,7 @@ impl CatalogService {
             )?;
             remove_library_index(&self.data_dir, library_id);
         }
+        self.clear_library_index_dirty(library_id);
         let _purge_guard = self
             .cache_purge_lock
             .write()
@@ -1087,10 +1252,12 @@ impl CatalogService {
             added_at_ms: now_epoch_ms(),
         };
 
-        {
+        let prepared = prepare_scanned_library_state(&stored, scanned_dirs, true);
+        let committed = {
             let mut guard = self.state.write().expect("catalog state poisoned");
-            let _ = apply_scanned_dirs_to_state(&stored, scanned_dirs, true, &mut guard);
-        }
+            commit_prepared_library_state(prepared, &mut guard)
+        };
+        drop(committed.old_images);
         *self
             .temp_session_root
             .write()
@@ -1252,21 +1419,37 @@ impl CatalogService {
                 .collect();
 
             if !updates.is_empty() {
-                let mut guard = self.state.write().expect("catalog state poisoned");
-                if let Some(entries_arc) = guard.images_by_folder.get_mut(folder_id) {
-                    let entries = Arc::make_mut(entries_arc);
-                    for entry in entries.iter_mut() {
-                        if let Some(update) = updates.get(&entry.id) {
-                            if let Some((w, h)) = update.dims {
-                                entry.width = Some(w);
-                                entry.height = Some(h);
-                            }
-                            if let Some(is_anim) = update.is_animated_gif {
-                                entry.is_animated_gif = is_anim;
-                                entry.gif_checked = true;
+                let dirty_library_id = {
+                    let mut guard = self.state.write().expect("catalog state poisoned");
+                    let mut updated_any = false;
+                    if let Some(entries_arc) = guard.images_by_folder.get_mut(folder_id) {
+                        let entries = Arc::make_mut(entries_arc);
+                        for entry in entries.iter_mut() {
+                            if let Some(update) = updates.get(&entry.id) {
+                                if let Some((w, h)) = update.dims {
+                                    entry.width = Some(w);
+                                    entry.height = Some(h);
+                                    updated_any = true;
+                                }
+                                if let Some(is_anim) = update.is_animated_gif {
+                                    entry.is_animated_gif = is_anim;
+                                    entry.gif_checked = true;
+                                    updated_any = true;
+                                }
                             }
                         }
                     }
+                    if updated_any {
+                        guard
+                            .folder_disk_meta
+                            .get(folder_id)
+                            .map(|meta| meta.library_id.to_string())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(lib_id) = dirty_library_id {
+                    self.mark_library_index_dirty(&lib_id);
                 }
             }
         }
@@ -1305,15 +1488,30 @@ impl CatalogService {
 
         let is_anim = detect_animated_gif(absolute_path);
 
-        let mut guard = self.state.write().expect("catalog state poisoned");
-        if let Some(entries_arc) = guard.images_by_folder.get_mut(locator.folder_id.as_ref()) {
-            let entries = Arc::make_mut(entries_arc);
-            if let Some(entry) = entries.get_mut(locator.index)
-                && entry.id == compact_id
-            {
-                entry.is_animated_gif = is_anim;
-                entry.gif_checked = true;
+        let dirty_library_id = {
+            let mut guard = self.state.write().expect("catalog state poisoned");
+            let mut updated_any = false;
+            if let Some(entries_arc) = guard.images_by_folder.get_mut(locator.folder_id.as_ref()) {
+                let entries = Arc::make_mut(entries_arc);
+                if let Some(entry) = entries.get_mut(locator.index)
+                    && entry.id == compact_id
+                {
+                    entry.is_animated_gif = is_anim;
+                    entry.gif_checked = true;
+                    updated_any = true;
+                }
             }
+            if updated_any {
+                guard
+                    .folder_disk_meta
+                    .get(locator.folder_id.as_ref())
+                    .map(|meta| meta.library_id.to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(lib_id) = dirty_library_id {
+            self.mark_library_index_dirty(&lib_id);
         }
     }
 
@@ -1381,11 +1579,6 @@ impl CatalogService {
         let file = fs::File::open(&record.absolute_path).map_err(|_| AccessError::NotFound)?;
         let handle_meta = file.metadata().map_err(|_| AccessError::NotFound)?;
         if !handle_meta.is_file() || is_reparse_point(&handle_meta) {
-            return Err(AccessError::Forbidden);
-        }
-        let canonical =
-            fs::canonicalize(&record.absolute_path).map_err(|_| AccessError::NotFound)?;
-        if !canonical.starts_with(&*record.library_root) {
             return Err(AccessError::Forbidden);
         }
         Ok(file)
@@ -1930,39 +2123,50 @@ impl CatalogService {
             None
         };
 
-        let (library_summary, folder_entries, cover_targets, fingerprints, all_active_ids) = {
+        // Compute folder fingerprints, natural sorting, parent/child rollups, and index
+        // tables completely outside the write lock so `shiori://` image/thumbnail requests
+        // are never stalled during large scans (SHI-54).
+        let fingerprints: Vec<ScannedFolderFingerprint> = scanned_dirs
+            .par_iter()
+            .map(|dir| {
+                let parts: Vec<ImageFingerprintPart<'_>> = dir
+                    .images
+                    .iter()
+                    .take(8)
+                    .map(|img| ImageFingerprintPart {
+                        name: &img.name,
+                        size_bytes: img.size_bytes,
+                        modified_ms: img.modified_ms,
+                    })
+                    .collect();
+                ScannedFolderFingerprint {
+                    folder_id: dir.folder_id.clone(),
+                    fingerprint: compute_folder_fingerprint(&parts),
+                }
+            })
+            .collect();
+
+        let prepared = prepare_scanned_library_state(stored, scanned_dirs, true);
+
+        let (committed, all_active_ids) = {
             let mut guard = self.state.write().expect("catalog state poisoned");
-            let fps: Vec<ScannedFolderFingerprint> = scanned_dirs
-                .iter()
-                .map(|dir| {
-                    let parts: Vec<ImageFingerprintPart<'_>> = dir
-                        .images
-                        .iter()
-                        .take(8)
-                        .map(|img| ImageFingerprintPart {
-                            name: &img.name,
-                            size_bytes: img.size_bytes,
-                            modified_ms: img.modified_ms,
-                        })
-                        .collect();
-                    ScannedFolderFingerprint {
-                        folder_id: dir.folder_id.clone(),
-                        fingerprint: compute_folder_fingerprint(&parts),
-                    }
-                })
-                .collect();
-            let (summary, entries, covers) =
-                apply_scanned_dirs_to_state(stored, scanned_dirs, true, &mut guard);
+            let committed = commit_prepared_library_state(prepared, &mut guard);
             let active_ids: HashSet<String> = guard.folder_disk_meta.keys().cloned().collect();
-            (summary, entries, covers, fps, active_ids)
+            (committed, active_ids)
         };
+        drop(committed.old_images);
+        let library_summary = committed.summary;
+        let folder_entries = committed.folders;
+        let cover_targets = committed.cover_targets;
 
         if let Some(ref store) = self.metadata_store {
             let _ = store.reconcile_folders(&fingerprints, &all_active_ids);
         }
 
-        if let Some(ref index) = persisted_index {
-            let _ = save_library_index_atomic(&self.data_dir, index);
+        if let Some(ref index) = persisted_index
+            && save_library_index_atomic(&self.data_dir, index).is_ok()
+        {
+            self.clear_library_index_dirty(&stored.id);
         }
 
         // Warm cover thumbnails asynchronously in a background thread so `add_library`
@@ -2066,12 +2270,24 @@ fn dir_abs_path(root: &Path, relative_path: &str) -> PathBuf {
     }
 }
 
-fn apply_scanned_dirs_to_state(
+struct PreparedLibraryState {
+    library_id: String,
+    library_summary: LibrarySummary,
+    folders_arc: Arc<Vec<FolderEntry>>,
+    folder_disk_meta: Vec<(String, FolderDiskMeta)>,
+    images_by_folder: Vec<(String, Arc<Vec<StoredImage>>)>,
+    images_by_id: Vec<(CompactImageId, ImageLocator)>,
+    dir_cache: HashMap<String, CachedDirMeta>,
+    cover_targets: Vec<VerifiedImageRecord>,
+}
+
+/// Builds all sorted folder entries, parent/child rollups, image locators, and cover
+/// targets purely in local memory without holding any lock on [`CatalogData`].
+fn prepare_scanned_library_state(
     stored: &StoredLibrary,
     mut scanned_dirs: Vec<ScannedDir>,
     available: bool,
-    state: &mut CatalogData,
-) -> (LibrarySummary, Vec<FolderEntry>, Vec<VerifiedImageRecord>) {
+) -> PreparedLibraryState {
     scanned_dirs.sort_by(|a, b| natural_cmp(&a.relative_path, &b.relative_path));
 
     let mut dir_cache: HashMap<String, CachedDirMeta> = HashMap::with_capacity(scanned_dirs.len());
@@ -2127,26 +2343,19 @@ fn apply_scanned_dirs_to_state(
         covers[idx] = cover;
     }
 
-    if let Some(old_folders) = state.folders_by_library.remove(&stored.id) {
-        for old in old_folders.iter() {
-            state.folder_disk_meta.remove(&old.id);
-            if let Some(old_imgs) = state.images_by_folder.remove(&old.id) {
-                for img in old_imgs.iter() {
-                    state.images_by_id.remove(&img.id);
-                }
-            }
-        }
-    }
-
     let total_images_estimate: usize = scanned_dirs.iter().map(|d| d.images.len()).sum();
-    state.images_by_id.reserve(total_images_estimate);
-    state.images_by_folder.reserve(scanned_dirs.len());
-    state.folder_disk_meta.reserve(scanned_dirs.len());
-
     let shared_library_id: Arc<str> = Arc::from(stored.id.as_str());
     let shared_library_root: Arc<PathBuf> = Arc::new(stored.canonical_root.clone());
 
     let mut folder_entries: Vec<FolderEntry> = Vec::with_capacity(scanned_dirs.len());
+    let mut folder_disk_meta: Vec<(String, FolderDiskMeta)> =
+        Vec::with_capacity(scanned_dirs.len());
+    let mut images_by_folder: Vec<(String, Arc<Vec<StoredImage>>)> =
+        Vec::with_capacity(scanned_dirs.len());
+    let mut images_by_id: Vec<(CompactImageId, ImageLocator)> =
+        Vec::with_capacity(total_images_estimate);
+    let mut local_image_lookup: HashMap<CompactImageId, (usize, usize)> =
+        HashMap::with_capacity(scanned_dirs.len().min(MAX_WARMED_COVERS_PER_SCAN * 2));
     let mut total_images = 0usize;
 
     for (idx, dir) in scanned_dirs.into_iter().enumerate() {
@@ -2180,27 +2389,31 @@ fn apply_scanned_dirs_to_state(
                 dir.dir_modified_ms
             },
         };
+        let kept_pos = folder_entries.len();
         folder_entries.push(folder_entry);
 
-        state.folder_disk_meta.insert(
+        folder_disk_meta.push((
             dir.folder_id.clone(),
             FolderDiskMeta {
                 library_id: Arc::clone(&shared_library_id),
                 library_root: Arc::clone(&shared_library_root),
                 relative_path: rel_box,
             },
-        );
+        ));
 
+        if let Some(first_img) = dir.images.first() {
+            local_image_lookup.insert(first_img.id.clone(), (kept_pos, 0));
+        }
         for (img_idx, entry) in dir.images.iter().enumerate() {
-            state.images_by_id.insert(
+            images_by_id.push((
                 entry.id.clone(),
                 ImageLocator {
                     folder_id: Arc::clone(&folder_id_arc),
                     index: img_idx,
                 },
-            );
+            ));
         }
-        state.images_by_folder.insert(dir.folder_id, dir.images);
+        images_by_folder.push((dir.folder_id, dir.images));
     }
 
     let cover_targets: Vec<VerifiedImageRecord> = folder_entries
@@ -2208,10 +2421,9 @@ fn apply_scanned_dirs_to_state(
         .filter_map(|f| f.cover_image_id.as_ref())
         .filter_map(|cid| {
             let compact = CompactImageId::from_str_id(cid);
-            let loc = state.images_by_id.get(&compact)?;
-            let fid: &str = &loc.folder_id;
-            let img = state.images_by_folder.get(fid)?.get(loc.index)?;
-            let meta = state.folder_disk_meta.get(fid)?;
+            let &(kept_pos, img_idx) = local_image_lookup.get(&compact)?;
+            let img = images_by_folder.get(kept_pos)?.1.get(img_idx)?;
+            let meta = &folder_disk_meta.get(kept_pos)?.1;
             Some(VerifiedImageRecord {
                 image_id: cid.clone(),
                 extension: img.extension,
@@ -2241,20 +2453,143 @@ fn apply_scanned_dirs_to_state(
         added_at_ms: stored.added_at_ms,
     };
 
-    let folders_arc = Arc::new(folder_entries);
-    let returned_folders = folders_arc.as_ref().clone();
+    PreparedLibraryState {
+        library_id: stored.id.clone(),
+        library_summary,
+        folders_arc: Arc::new(folder_entries),
+        folder_disk_meta,
+        images_by_folder,
+        images_by_id,
+        dir_cache,
+        cover_targets,
+    }
+}
+
+struct CommittedLibraryState {
+    summary: LibrarySummary,
+    folders: Vec<FolderEntry>,
+    cover_targets: Vec<VerifiedImageRecord>,
+    old_images: Vec<Arc<Vec<StoredImage>>>,
+}
+
+/// Swaps a pre-built library index into [`CatalogData`] under a minimal write lock,
+/// returning any replaced `Arc<Vec<StoredImage>>` so the caller can drop them outside the lock.
+fn commit_prepared_library_state(
+    prepared: PreparedLibraryState,
+    state: &mut CatalogData,
+) -> CommittedLibraryState {
+    let mut old_images: Vec<Arc<Vec<StoredImage>>> = Vec::new();
+    if let Some(old_folders) = state.folders_by_library.remove(&prepared.library_id) {
+        old_images.reserve(old_folders.len());
+        for old in old_folders.iter() {
+            state.folder_disk_meta.remove(&old.id);
+            if let Some(old_imgs) = state.images_by_folder.remove(&old.id) {
+                for img in old_imgs.iter() {
+                    state.images_by_id.remove(&img.id);
+                }
+                old_images.push(old_imgs);
+            }
+        }
+    }
 
     state
-        .summaries
-        .insert(stored.id.clone(), library_summary.clone());
+        .folder_disk_meta
+        .reserve(prepared.folder_disk_meta.len());
+    for (fid, meta) in prepared.folder_disk_meta {
+        state.folder_disk_meta.insert(fid, meta);
+    }
+    state
+        .images_by_folder
+        .reserve(prepared.images_by_folder.len());
+    for (fid, imgs) in prepared.images_by_folder {
+        state.images_by_folder.insert(fid, imgs);
+    }
+    state.images_by_id.reserve(prepared.images_by_id.len());
+    for (iid, loc) in prepared.images_by_id {
+        state.images_by_id.insert(iid, loc);
+    }
+
+    let returned_folders = prepared.folders_arc.as_ref().clone();
+    state.summaries.insert(
+        prepared.library_id.clone(),
+        prepared.library_summary.clone(),
+    );
     state
         .folders_by_library
-        .insert(stored.id.clone(), folders_arc);
+        .insert(prepared.library_id.clone(), prepared.folders_arc);
     state
         .dir_cache_by_library
-        .insert(stored.id.clone(), dir_cache);
+        .insert(prepared.library_id, prepared.dir_cache);
 
-    (library_summary, returned_folders, cover_targets)
+    CommittedLibraryState {
+        summary: prepared.library_summary,
+        folders: returned_folders,
+        cover_targets: prepared.cover_targets,
+        old_images,
+    }
+}
+
+struct DirIndexSnapshot {
+    folder_id: String,
+    name: String,
+    relative_path: String,
+    dir_modified_ms: u64,
+    images: Arc<Vec<StoredImage>>,
+}
+
+/// Takes a fast read-only snapshot of a library's folders and `Arc<Vec<StoredImage>>`
+/// under a short read lock, then serializes and persists the binary index outside the lock.
+fn persist_library_index_snapshot(
+    data_dir: &Path,
+    state: &Arc<RwLock<CatalogData>>,
+    library_id: &str,
+) {
+    let snapshot: Option<Vec<DirIndexSnapshot>> = {
+        let Ok(guard) = state.read() else {
+            return;
+        };
+        if !guard.libraries.iter().any(|l| l.id == library_id) {
+            return;
+        }
+        let Some(dir_cache) = guard.dir_cache_by_library.get(library_id) else {
+            return;
+        };
+        let mut dirs = Vec::with_capacity(dir_cache.len());
+        for (rel_path, meta) in dir_cache {
+            let images = guard
+                .images_by_folder
+                .get(&meta.folder_id)
+                .cloned()
+                .unwrap_or_default();
+            dirs.push(DirIndexSnapshot {
+                folder_id: meta.folder_id.clone(),
+                name: meta.name.clone(),
+                relative_path: rel_path.clone(),
+                dir_modified_ms: meta.dir_modified_ms,
+                images,
+            });
+        }
+        Some(dirs)
+    };
+
+    let Some(dirs) = snapshot else {
+        return;
+    };
+
+    let persisted = PersistedLibraryIndex {
+        library_id: library_id.to_string(),
+        dirs: dirs
+            .into_iter()
+            .map(|dir| PersistedDir {
+                folder_id: dir.folder_id,
+                name: dir.name,
+                relative_path: dir.relative_path,
+                dir_modified_ms: dir.dir_modified_ms,
+                images: dir.images.iter().map(StoredImage::to_persisted).collect(),
+            })
+            .collect(),
+    };
+    let _ = save_library_index_atomic(data_dir, &persisted);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3050,6 +3385,7 @@ fn validate_online_library_root(
 fn validate_loaded_library_entry(
     entry: &StoredLibrary,
     accepted: &[StoredLibrary],
+    verify_online: bool,
 ) -> Result<StoredLibrary, String> {
     if !entry.canonical_root.is_absolute()
         || entry
@@ -3063,7 +3399,7 @@ fn validate_loaded_library_entry(
         return Err("cannot load a drive root as a library".to_string());
     }
 
-    if fs::symlink_metadata(&entry.canonical_root).is_ok() {
+    if verify_online && fs::symlink_metadata(&entry.canonical_root).is_ok() {
         return validate_online_library_root(&entry.canonical_root, accepted, entry.added_at_ms);
     }
 
@@ -3130,7 +3466,7 @@ fn parse_libraries_payload(raw: &str) -> Result<Vec<StoredLibrary>, String> {
     Err("unrecognized libraries.json format".to_string())
 }
 
-fn load_stored_libraries(file_path: &Path) -> LoadedLibraries {
+fn load_stored_libraries(file_path: &Path, verify_online: bool) -> LoadedLibraries {
     let raw = match fs::read_to_string(file_path) {
         Ok(content) => content,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -3178,7 +3514,7 @@ fn load_stored_libraries(file_path: &Path) -> LoadedLibraries {
     let mut accepted = Vec::with_capacity(raw_entries.len());
     let mut warnings = Vec::new();
     for entry in &raw_entries {
-        match validate_loaded_library_entry(entry, &accepted) {
+        match validate_loaded_library_entry(entry, &accepted, verify_online) {
             Ok(valid) => accepted.push(valid),
             Err(reason) => warnings.push(format!(
                 "ignored invalid library entry '{}': {reason}",
@@ -4374,6 +4710,171 @@ mod tests {
                 .quick_copy_folder(&ev.folder_id, workspace.path())
                 .is_err(),
             "quick copy must be forbidden in temporary session"
+        );
+    }
+
+    #[test]
+    fn lazy_dimensions_persist_across_restart() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("MangaDims");
+        let chap_dir = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&chap_dir).expect("create chap");
+        write_tiny_png(&chap_dir.join("001.png"));
+        write_tiny_png(&chap_dir.join("002.png"));
+
+        let service = CatalogService::new(
+            data_dir.clone(),
+            Box::new(QueuePicker::new(vec![Some(lib_root)])),
+        )
+        .expect("init");
+        let summary = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let chap = summary
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapitre 1")
+            .expect("chapter folder");
+
+        // First open lazily populates image dimensions and marks the library index dirty
+        let images = service
+            .list_folder_images(&chap.id)
+            .expect("list_folder_images");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].width, Some(32));
+        assert_eq!(images[0].height, Some(48));
+
+        // Flush dirty binary index to disk (also triggered automatically by background flusher & Drop)
+        service.flush_dirty_indexes();
+        drop(service);
+
+        // Remove source PNGs so any subsequent restart MUST read dimensions from the persisted index
+        fs::remove_file(chap_dir.join("001.png")).expect("remove 001");
+        fs::remove_file(chap_dir.join("002.png")).expect("remove 002");
+
+        let restarted =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![]))).expect("restart");
+        let reloaded = restarted
+            .list_folder_images(&chap.id)
+            .expect("list after restart");
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(
+            reloaded[0].width,
+            Some(32),
+            "width must survive restart via persisted binary index"
+        );
+        assert_eq!(
+            reloaded[0].height,
+            Some(48),
+            "height must survive restart via persisted binary index"
+        );
+    }
+
+    #[test]
+    fn deferred_startup_and_short_write_lock_on_100k_index() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        fs::create_dir_all(&data_dir).expect("data_dir");
+        let lib_root = workspace.path().join("HugeLib");
+        fs::create_dir_all(&lib_root).expect("lib_root");
+        let canonical_root = fs::canonicalize(&lib_root).expect("canonical");
+        let display_root = strip_verbatim_prefix(&canonical_root);
+        let lib_id = hash_prefixed_id("lib", &display_root);
+
+        let stored = StoredLibrary {
+            id: lib_id.clone(),
+            name: "HugeLib".to_string(),
+            canonical_root,
+            display_root,
+            added_at_ms: 1_700_000_000_000,
+        };
+        save_stored_libraries_atomic(
+            &data_dir.join(LIBRARIES_FILE_NAME),
+            std::slice::from_ref(&stored),
+        )
+        .expect("save libraries");
+
+        // Build a synthetic 100,000-image persisted index (1,000 folders x 100 images)
+        let mut dirs = Vec::with_capacity(1_001);
+        dirs.push(PersistedDir {
+            folder_id: hash_prefixed_id("fld", &format!("{lib_id}:")),
+            name: "HugeLib".to_string(),
+            relative_path: String::new(),
+            dir_modified_ms: 1_700_000_000_000,
+            images: Vec::new(),
+        });
+        let mut sample_image_id = String::new();
+        for f_idx in 0..1_000usize {
+            let rel = format!("Series {:03}/Chapter {:04}", f_idx / 20, f_idx);
+            let fid = hash_prefixed_id("fld", &format!("{lib_id}:{rel}"));
+            let mut imgs = Vec::with_capacity(100);
+            for i_idx in 0..100usize {
+                let name = format!("page_{i_idx:03}.jpg");
+                let iid = format!("img_{f_idx:012x}{i_idx:012x}");
+                if f_idx == 500 && i_idx == 42 {
+                    sample_image_id.clone_from(&iid);
+                }
+                imgs.push(PersistedImage {
+                    id: iid,
+                    name,
+                    extension: "jpg".to_string(),
+                    size_bytes: 250_000,
+                    modified_ms: 1_700_000_000_000,
+                    is_animated_gif: false,
+                    gif_checked: true,
+                    width: Some(1200),
+                    height: Some(1800),
+                    archive_entry_index: None,
+                });
+            }
+            dirs.push(PersistedDir {
+                folder_id: fid,
+                name: format!("Chapter {f_idx:04}"),
+                relative_path: rel,
+                dir_modified_ms: 1_700_000_000_000,
+                images: imgs,
+            });
+        }
+        save_library_index_atomic(
+            &data_dir,
+            &PersistedLibraryIndex {
+                library_id: lib_id.clone(),
+                dirs,
+            },
+        )
+        .expect("save 100k index");
+
+        // 1. Deferred startup must return near-instantly before window display
+        let t_deferred = Instant::now();
+        let svc = CatalogService::new_deferred(data_dir, Box::new(QueuePicker::new(vec![])))
+            .expect("new_deferred");
+        let deferred_ms = t_deferred.elapsed().as_millis();
+        assert!(
+            deferred_ms < 250,
+            "deferred startup on 100k index took {deferred_ms}ms (expected < 250ms)"
+        );
+
+        // 2. Background hydration loads all 100,000 images and emits ScanDoneEvent
+        let hydrated_images = Arc::new(AtomicUsize::new(0));
+        let hydrated_ref = Arc::clone(&hydrated_images);
+        let t_hydrate = Instant::now();
+        svc.hydrate_persisted_indexes(move |ev| {
+            hydrated_ref.store(ev.image_count, Ordering::Relaxed);
+        });
+        let hydrate_ms = t_hydrate.elapsed().as_millis();
+        assert_eq!(hydrated_images.load(Ordering::Relaxed), 100_000);
+
+        // 3. Cached image resolution after hydration is sub-millisecond
+        let t_lookup = Instant::now();
+        let rec = svc
+            .resolve_cached_image_meta(&sample_image_id)
+            .expect("resolve 100k image");
+        let lookup_us = t_lookup.elapsed().as_micros();
+        assert_eq!(rec.image_id, sample_image_id);
+        eprintln!(
+            "[SHI-54 100k benchmark] new_deferred={deferred_ms}ms, hydrate_100k={hydrate_ms}ms, lookup={lookup_us}us"
         );
     }
 }

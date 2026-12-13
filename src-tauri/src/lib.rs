@@ -718,7 +718,7 @@ pub fn run() {
                 MetadataStore::new(&data_dir).expect("failed to initialize metadata store"),
             );
             let catalog = Arc::new(
-                CatalogService::new(data_dir, Box::new(NativeFolderPicker))
+                CatalogService::new_deferred(data_dir, Box::new(NativeFolderPicker))
                     .expect("failed to initialize Shiori catalog")
                     .with_metadata_store(Arc::clone(&metadata))
                     .with_max_thumb_cache_bytes(max_thumb_cache_bytes),
@@ -759,6 +759,9 @@ pub fn run() {
 
             let bg_handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
+                catalog.hydrate_persisted_indexes(|done| {
+                    let _ = bg_handle.emit("scan-done", done);
+                });
                 catalog.scan_all_libraries_in_background(
                     |progress| {
                         let _ = bg_handle.emit("scan-progress", progress);
@@ -796,6 +799,9 @@ pub fn run() {
                         let _ = store.flush();
                         if let Some(meta) = window.app_handle().try_state::<Arc<MetadataStore>>() {
                             let _ = meta.flush();
+                        }
+                        if let Some(cat) = window.app_handle().try_state::<Arc<CatalogService>>() {
+                            cat.flush_dirty_indexes();
                         }
                     }
                     WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
