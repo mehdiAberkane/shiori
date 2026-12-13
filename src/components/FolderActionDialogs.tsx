@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
 import {
+  Archive,
   ClipboardPaste,
   Copy,
+  FolderOpen,
   FolderOutput,
   Pencil,
   Scissors,
@@ -10,6 +12,10 @@ import {
   Zap,
 } from "lucide-react";
 import type { FolderEntry } from "../types/catalog";
+
+export function isArchiveFolderName(name: string): boolean {
+  return /\.(cbz|zip|cb7|7z)$/i.test(name.trim());
+}
 
 export interface FolderContextMenuState {
   folder: FolderEntry;
@@ -27,6 +33,8 @@ interface FolderContextMenuProps {
   onRename: (folder: FolderEntry) => void;
   onExport: (folder: FolderEntry) => void;
   onQuickCopy?: (folder: FolderEntry) => void;
+  onConvertToCbz?: (folder: FolderEntry) => void;
+  onExtractArchive?: (folder: FolderEntry) => void;
   onTrash: (folder: FolderEntry) => void;
 }
 
@@ -40,9 +48,12 @@ export const FolderContextMenu = memo(function FolderContextMenu({
   onRename,
   onExport,
   onQuickCopy,
+  onConvertToCbz,
+  onExtractArchive,
   onTrash,
 }: FolderContextMenuProps) {
   const isRoot = menu.folder.parentId === null;
+  const isArchive = isArchiveFolderName(menu.folder.name);
 
   useEffect(() => {
     const closeOnClick = () => onClose();
@@ -137,6 +148,34 @@ export const FolderContextMenu = memo(function FolderContextMenu({
         <FolderOutput className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
         Copier vers un dossier externe…
       </button>
+      {!isRoot && !isArchive && menu.folder.imageCount > 0 && onConvertToCbz && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onConvertToCbz(menu.folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+        >
+          <Archive className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+          Compresser en CBZ…
+        </button>
+      )}
+      {!isRoot && isArchive && onExtractArchive && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onExtractArchive(menu.folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800"
+        >
+          <FolderOpen className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+          Extraire en dossier…
+        </button>
+      )}
       {!isRoot && (
         <>
           <div className="my-1 border-t border-zinc-800" />

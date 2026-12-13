@@ -734,6 +734,34 @@ async fn find_duplicate_folders(
     .map_err(|e| sanitize_ipc_error("duplicate scan task failed", &e.to_string()))
 }
 
+#[tauri::command]
+async fn convert_folder_to_cbz_via_dialog(
+    folder_id: String,
+    catalog: State<'_, Arc<CatalogService>>,
+) -> Result<Option<FolderOpResult>, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.convert_folder_to_cbz_via_dialog(&folder_id)
+    })
+    .await
+    .map_err(|e| sanitize_ipc_error("convert to cbz task failed", &e.to_string()))?
+    .map_err(|e| sanitize_ipc_error("convert to cbz", &e))
+}
+
+#[tauri::command]
+async fn extract_archive_folder_via_dialog(
+    folder_id: String,
+    catalog: State<'_, Arc<CatalogService>>,
+) -> Result<Option<FolderOpResult>, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.extract_archive_folder_via_dialog(&folder_id)
+    })
+    .await
+    .map_err(|e| sanitize_ipc_error("extract archive task failed", &e.to_string()))?
+    .map_err(|e| sanitize_ipc_error("extract archive", &e))
+}
+
 fn dispatch_external_open_arg(app: &AppHandle, raw_arg: String) {
     let Ok(target) = validate_external_open_arg(&raw_arg) else {
         return;
@@ -1008,6 +1036,8 @@ pub fn run() {
             export_reading_data_via_dialog,
             import_reading_data_via_dialog,
             find_duplicate_folders,
+            convert_folder_to_cbz_via_dialog,
+            extract_archive_folder_via_dialog,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

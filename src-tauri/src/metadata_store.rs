@@ -822,6 +822,34 @@ impl MetadataStore {
         }
     }
 
+    /// Clones reading progress, favorites, tags, rating and bookmarks from `source_folder_id`
+    /// onto `target_folder_id` (used when converting a folder to CBZ or extracting an archive).
+    pub fn clone_folder_metadata(&self, source_folder_id: &str, target_folder_id: &str) {
+        if source_folder_id == target_folder_id {
+            return;
+        }
+        let cloned = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            if let Some(mut record) = guard.folders.get(source_folder_id).cloned() {
+                record.folder_id = target_folder_id.to_string();
+                if let Some(ref mut prog) = record.progress {
+                    prog.folder_id = target_folder_id.to_string();
+                }
+                for bm in &mut record.bookmarks {
+                    bm.folder_id = target_folder_id.to_string();
+                }
+                guard.folders.insert(target_folder_id.to_string(), record);
+                guard.dirty = true;
+                true
+            } else {
+                false
+            }
+        };
+        if cloned {
+            let _ = self.flush();
+        }
+    }
+
     /// Exports all reading progress, favorites, tags, ratings, bookmarks, and portable
     /// preferences into a single validated JSON backup file (excluding machine-local paths).
     ///

@@ -106,10 +106,12 @@ import {
   checkForUpdate,
   clearQuickCopyDestination,
   clearThumbnailCache,
+  convertFolderToCbzViaDialog,
   copyOrMoveFolder,
   dismissTemporarySession,
   exportFolderViaDialog,
   exportReadingDataViaDialog,
+  extractArchiveFolderViaDialog,
   findDuplicateFolders,
   getAppInfo,
   getFolderComicInfo,
@@ -2395,6 +2397,62 @@ export function App() {
       setErrorMessage(String(err));
     }
   }, [loadLibraryDetails]);
+  const handleConvertFolderToCbz = useCallback(
+    async (folder: FolderEntry) => {
+      setErrorMessage(null);
+      setBusy(true);
+      try {
+        const res = await convertFolderToCbzViaDialog(folder.id);
+        if (!res) return;
+        setStatusBanner(
+          `Archive « ${res.finalName ?? folder.name} » créée (${res.filesProcessed} pages).`,
+        );
+        const [nextProgress, nextMeta] = await Promise.all([
+          listReadingProgress(),
+          listFolderMetadata(),
+        ]);
+        setProgressByFolder(nextProgress);
+        setMetadataByFolder(nextMeta);
+        const activeLibId = selectedLibraryIdRef.current;
+        if (activeLibId && res.affectedLibraryIds.includes(activeLibId)) {
+          await loadLibraryDetails(activeLibId);
+        }
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadLibraryDetails],
+  );
+  const handleExtractArchiveFolder = useCallback(
+    async (folder: FolderEntry) => {
+      setErrorMessage(null);
+      setBusy(true);
+      try {
+        const res = await extractArchiveFolderViaDialog(folder.id);
+        if (!res) return;
+        setStatusBanner(
+          `Dossier « ${res.finalName ?? folder.name} » extrait (${res.filesProcessed} pages).`,
+        );
+        const [nextProgress, nextMeta] = await Promise.all([
+          listReadingProgress(),
+          listFolderMetadata(),
+        ]);
+        setProgressByFolder(nextProgress);
+        setMetadataByFolder(nextMeta);
+        const activeLibId = selectedLibraryIdRef.current;
+        if (activeLibId && res.affectedLibraryIds.includes(activeLibId)) {
+          await loadLibraryDetails(activeLibId);
+        }
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadLibraryDetails],
+  );
   const handleClearReadingStats = useCallback(() => {
     clearReadingLog();
     readingLogRef.current = [];
@@ -2860,6 +2918,8 @@ export function App() {
           onRename={setRenameTarget}
           onExport={(folder) => void handleExportFolder(folder)}
           onQuickCopy={(folder) => void handleQuickCopyFolder(folder)}
+          onConvertToCbz={(folder) => void handleConvertFolderToCbz(folder)}
+          onExtractArchive={(folder) => void handleExtractArchiveFolder(folder)}
           onTrash={setTrashTarget}
         />
       )}
