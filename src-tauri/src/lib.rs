@@ -29,8 +29,8 @@ use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use margin_crop::MarginCropRect;
 use metadata_store::{BackupSummary, FolderMetadata, MetadataStore, PageBookmark};
 use models::{
-    AppInfo, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
-    ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
+    AppInfo, DuplicateGroup, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary,
+    LibrarySummary, ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
 };
 use protocol::{
     ProtocolRequest, X_CONTENT_TYPE_OPTIONS_NOSNIFF, handle_protocol_request_with_headers,
@@ -721,6 +721,19 @@ async fn import_reading_data_via_dialog(
     .map_err(|e| sanitize_ipc_error("import reading data", &e))
 }
 
+#[tauri::command]
+async fn find_duplicate_folders(
+    library_id: Option<String>,
+    catalog: State<'_, Arc<CatalogService>>,
+) -> Result<Vec<DuplicateGroup>, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.find_duplicate_folders(library_id.as_deref())
+    })
+    .await
+    .map_err(|e| sanitize_ipc_error("duplicate scan task failed", &e.to_string()))
+}
+
 fn dispatch_external_open_arg(app: &AppHandle, raw_arg: String) {
     let Ok(target) = validate_external_open_arg(&raw_arg) else {
         return;
@@ -994,6 +1007,7 @@ pub fn run() {
             get_folder_comic_info,
             export_reading_data_via_dialog,
             import_reading_data_via_dialog,
+            find_duplicate_folders,
         ])
         .run(context)
         .expect("error while running Shiori Tauri application");

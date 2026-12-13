@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   buildShioriAssetUrl,
+  cancelPendingViews,
+  exportReadingDataViaDialog,
+  findDuplicateFolders,
+  getFolderComicInfo,
   getImageUrl,
   getViewImageUrl,
+  importReadingDataViaDialog,
   selectViewWidthTier,
 } from "./backend";
 
@@ -64,9 +69,14 @@ describe("backend protocol URLs", () => {
     );
   });
 
-  it("falls back to SVG data URIs outside Tauri runtime", () => {
+  it("falls back to SVG data URIs outside Tauri runtime", async () => {
     expect(getImageUrl("img_demo_ch1_1").startsWith("data:image/svg+xml")).toBe(
       true,
     );
+    expect(await findDuplicateFolders()).toEqual([]);
+    expect(await getFolderComicInfo("fld_1")).toBeNull();
+    expect(await exportReadingDataViaDialog()).toBeNull();
+    expect(await importReadingDataViaDialog()).toBeNull();
+    expect(await cancelPendingViews([])).toBe(0);
   });
 });

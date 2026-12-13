@@ -101,3 +101,26 @@ pub struct ImageSearchHit {
     pub library_id: String,
     pub library_name: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateItem {
+    pub folder_id: String,
+    pub library_id: String,
+    pub library_name: String,
+    pub name: String,
+    pub relative_path: String,
+    pub image_count: usize,
+    pub total_bytes: u64,
+    pub is_archive: bool,
+    pub cover_image_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroup {
+    pub content_hash: String,
+    pub image_count: usize,
+    pub total_bytes: u64,
+    pub items: Vec<DuplicateItem>,
+}
