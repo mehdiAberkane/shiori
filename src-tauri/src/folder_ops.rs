@@ -5,9 +5,52 @@ use serde::{Deserialize, Serialize};
 
 const MAX_FOLDER_NAME_LEN: usize = 200;
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON",
+    "CONIN$",
+    "CONOUT$",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{00B9}",
+    "COM\u{00B2}",
+    "COM\u{00B3}",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{00B9}",
+    "LPT\u{00B2}",
+    "LPT\u{00B3}",
 ];
+
+/// Converts Windows verbatim prefixes cleanly:
+/// - `\\?\UNC\server\share\...` -> `\\server\share\...`
+/// - `\\?\C:\...` -> `C:\...`
+#[must_use]
+pub fn strip_windows_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return format!(r"\\{rest}");
+    }
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,8 +141,10 @@ impl TrashHandler for NativeTrashHandler {
             use std::os::windows::process::CommandExt;
             use std::process::Command;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let raw = dir.to_string_lossy();
-            let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+            let clean = strip_windows_verbatim_prefix(dir);
+            // On removable/network volumes without a Windows Recycle Bin, `'OnlyErrorDialogs'`
+            // silently deletes permanently. Use `'AllDialogs'` when DriveType is not `Fixed`
+            // so Windows prompts for explicit confirmation before permanent deletion (SHI-58).
             let output = Command::new("powershell")
                 .creation_flags(CREATE_NO_WINDOW)
                 .args([
@@ -107,10 +152,18 @@ impl TrashHandler for NativeTrashHandler {
                     "-NonInteractive",
                     "-Command",
                     "Add-Type -AssemblyName Microsoft.VisualBasic; \
+                     $t = $env:SHIORI_TRASH_TARGET; \
+                     $ui = 'OnlyErrorDialogs'; \
+                     try { \
+                       $root = [System.IO.Path]::GetPathRoot($t); \
+                       if ($root -and ($root.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed))) { \
+                         $ui = 'AllDialogs' \
+                       } \
+                     } catch { $ui = 'AllDialogs' }; \
                      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\
-                     $env:SHIORI_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+                     $t, $ui, 'SendToRecycleBin')",
                 ])
-                .env("SHIORI_TRASH_TARGET", clean)
+                .env("SHIORI_TRASH_TARGET", &clean)
                 .output()
                 .map_err(|e| format!("failed to invoke Windows Recycle Bin: {e}"))?;
             if !output.status.success() {
@@ -133,6 +186,9 @@ impl TrashHandler for NativeTrashHandler {
 ///
 /// Returns an error message explaining why the folder name is rejected.
 pub fn validate_folder_name(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("folder name contains forbidden control characters".to_string());
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("folder name cannot be empty".to_string());
@@ -143,7 +199,8 @@ pub fn validate_folder_name(raw: &str) -> Result<String, String> {
     if trimmed == "." || trimmed == ".." {
         return Err("folder name cannot be '.' or '..'".to_string());
     }
-    if raw.ends_with('.') || raw.ends_with(' ') {
+    if raw.ends_with('.') || raw.ends_with(' ') || trimmed.ends_with('.') || trimmed.ends_with(' ')
+    {
         return Err("folder name cannot end with a space or period on Windows".to_string());
     }
     for ch in trimmed.chars() {
@@ -151,8 +208,12 @@ pub fn validate_folder_name(raw: &str) -> Result<String, String> {
             return Err(format!("folder name contains forbidden character '{ch}'"));
         }
     }
-    let stem = trimmed.split('.').next().unwrap_or(trimmed);
-    let upper = stem.to_ascii_uppercase();
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches([' ', '.']);
+    let upper = stem.to_uppercase();
     if WINDOWS_RESERVED_NAMES.contains(&upper.as_str()) {
         return Err(format!("'{trimmed}' is a reserved Windows device name"));
     }
@@ -390,6 +451,23 @@ mod tests {
         assert!(validate_folder_name("chapter?").is_err());
         assert!(validate_folder_name("trailing.").is_err());
         assert!(validate_folder_name("trailing ").is_err());
+        // SHI-58: bypasses via trailing whitespace, NBSP, padded stems, and extended reserved names
+        assert!(validate_folder_name("foo.\t").is_err());
+        assert!(validate_folder_name("foo.\u{00A0}").is_err());
+        assert!(validate_folder_name("CON .txt").is_err());
+        assert!(validate_folder_name("CONIN$").is_err());
+        assert!(validate_folder_name("CONOUT$").is_err());
+        assert!(validate_folder_name("COM\u{00B9}").is_err());
+        assert!(validate_folder_name("LPT\u{00B2}.cbz").is_err());
+
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\nas\share\Manga")),
+            r"\\nas\share\Manga"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Manga\Berserk")),
+            r"C:\Manga\Berserk"
+        );
     }
 
     #[test]

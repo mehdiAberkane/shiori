@@ -3314,8 +3314,7 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
 }
 
 fn strip_verbatim_prefix(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    crate::folder_ops::strip_windows_verbatim_prefix(path)
 }
 
 fn hash_id_u128(prefix: &str, input: &str) -> u128 {
