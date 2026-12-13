@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildShioriAssetUrl,
   cancelPendingViews,
+  convertFolderToCbzViaDialog,
   exportReadingDataViaDialog,
+  extractArchiveFolderViaDialog,
   findDuplicateFolders,
   getFolderComicInfo,
   getImageUrl,
@@ -74,6 +76,8 @@ describe("backend protocol URLs", () => {
       true,
     );
     expect(await findDuplicateFolders()).toEqual([]);
+    expect(await convertFolderToCbzViaDialog("fld_1")).toBeNull();
+    expect(await extractArchiveFolderViaDialog("fld_1")).toBeNull();
     expect(await getFolderComicInfo("fld_1")).toBeNull();
     expect(await exportReadingDataViaDialog()).toBeNull();
     expect(await importReadingDataViaDialog()).toBeNull();

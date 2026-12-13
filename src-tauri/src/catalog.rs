@@ -9,7 +9,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::archives::{inspect_archive, is_supported_archive_extension, read_archive_entry_bytes};
+use crate::archives::{
+    compress_images_to_cbz, extract_archive_to_dir, inspect_archive,
+    is_supported_archive_extension, read_archive_entry_bytes,
+};
 use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
     remove_library_index, save_library_index_atomic,
@@ -1622,6 +1625,238 @@ impl CatalogService {
                 .then_with(|| a.content_hash.cmp(&b.content_hash))
         });
         groups
+    }
+
+    /// Compresses a readable non-archive folder into a `.cbz` archive placed inside a directory
+    /// selected via the native folder picker (zero IPC paths). Preserves natural page order,
+    /// rescans the target library if the destination lies inside one, and clones reading
+    /// progress/tags onto the newly indexed archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the folder is an archive, has no images, or I/O fails.
+    pub fn convert_folder_to_cbz_via_dialog(
+        &self,
+        source_folder_id: &str,
+    ) -> Result<Option<FolderOpResult>, String> {
+        let (src_lib_id, src_root, src_abs, src_rel, images_to_pack) = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let meta = guard
+                .folder_disk_meta
+                .get(source_folder_id)
+                .ok_or_else(|| "folder not found".to_string())?;
+            if meta.relative_path.is_empty() {
+                return Err("cannot convert the root folder of a library".to_string());
+            }
+            let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
+            let images = guard
+                .images_by_folder
+                .get(source_folder_id)
+                .ok_or_else(|| "folder contains no images".to_string())?;
+            if images.is_empty() {
+                return Err("folder contains no images".to_string());
+            }
+            if images[0].archive_entry_index.is_some() {
+                return Err("source is already an archive".to_string());
+            }
+            let list: Vec<(String, PathBuf)> = images
+                .iter()
+                .map(|img| {
+                    (
+                        img.name.to_string(),
+                        meta.image_absolute_path(&img.name, None),
+                    )
+                })
+                .collect();
+            (
+                meta.library_id.to_string(),
+                Arc::clone(&meta.library_root),
+                abs,
+                meta.relative_path.to_string(),
+                list,
+            )
+        };
+        let _ = src_rel;
+        verify_regular_dir_under_root(&src_abs, &src_root)?;
+
+        let Some(chosen_parent) = self.picker.pick_folder() else {
+            return Ok(None);
+        };
+        let dst_meta = fs::symlink_metadata(&chosen_parent)
+            .map_err(|_| "selected destination folder does not exist".to_string())?;
+        if dst_meta.file_type().is_symlink() || !dst_meta.is_dir() {
+            return Err("selected destination must be a real directory".to_string());
+        }
+        let canonical_dst_parent = fs::canonicalize(&chosen_parent)
+            .map_err(|e| format!("failed to canonicalize destination folder: {e}"))?;
+
+        let stem = src_abs
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid source folder name".to_string())?;
+
+        let mut candidate = canonical_dst_parent.join(format!("{stem}.cbz"));
+        let mut suffix = 2u32;
+        while candidate.exists() {
+            candidate = canonical_dst_parent.join(format!("{stem} ({suffix}).cbz"));
+            suffix = suffix.saturating_add(1);
+        }
+
+        let files_copied = compress_images_to_cbz(&images_to_pack, &candidate)?;
+        let new_name = candidate
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive.cbz")
+            .to_string();
+
+        let target_lib_id = self.find_library_containing_path(&canonical_dst_parent);
+        let mut affected = Vec::new();
+        let mut new_folder_id = None;
+        if let Some(lib_id) = target_lib_id {
+            let _ = self.rescan_library(&lib_id);
+            affected.push(lib_id.clone());
+            if let Some(found_id) = self.find_folder_id_by_abs_path(&lib_id, &candidate) {
+                if let Some(store) = &self.metadata_store {
+                    store.clone_folder_metadata(source_folder_id, &found_id);
+                }
+                new_folder_id = Some(found_id);
+            }
+        } else {
+            affected.push(src_lib_id);
+        }
+
+        Ok(Some(FolderOpResult {
+            operation: "convert_cbz".to_string(),
+            source_folder_id: new_folder_id.unwrap_or_else(|| source_folder_id.to_string()),
+            affected_library_ids: affected,
+            files_processed: files_copied,
+            skipped: false,
+            final_name: new_name,
+        }))
+    }
+
+    /// Extracts an indexed archive folder (`.cbz`/`.zip`/`.cb7`/`.7z`) into a subfolder inside
+    /// a directory chosen via the native folder picker (zero IPC paths). Enforces Zip-Slip and
+    /// archive size guards, rescans the target library if inside one, and clones reading
+    /// progress/tags onto the extracted folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source is not an archive, destination is invalid, or extraction fails.
+    pub fn extract_archive_folder_via_dialog(
+        &self,
+        source_folder_id: &str,
+    ) -> Result<Option<FolderOpResult>, String> {
+        let (src_lib_id, src_root, archive_abs) = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let meta = guard
+                .folder_disk_meta
+                .get(source_folder_id)
+                .ok_or_else(|| "archive folder not found".to_string())?;
+            if meta.relative_path.is_empty() {
+                return Err("cannot extract the root folder of a library".to_string());
+            }
+            let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
+            let ext = abs
+                .extension()
+                .and_then(|e| e.to_str())
+                .ok_or_else(|| "source is not a supported archive".to_string())?;
+            if !is_supported_archive_extension(ext) {
+                return Err("source is not a supported archive".to_string());
+            }
+            (
+                meta.library_id.to_string(),
+                Arc::clone(&meta.library_root),
+                abs,
+            )
+        };
+        verify_regular_file_under_root(&archive_abs, &src_root)
+            .map_err(|_| "archive path is outside library root or invalid".to_string())?;
+
+        let Some(chosen_parent) = self.picker.pick_folder() else {
+            return Ok(None);
+        };
+        let dst_meta = fs::symlink_metadata(&chosen_parent)
+            .map_err(|_| "selected destination folder does not exist".to_string())?;
+        if dst_meta.file_type().is_symlink() || !dst_meta.is_dir() {
+            return Err("selected destination must be a real directory".to_string());
+        }
+        let canonical_dst_parent = fs::canonicalize(&chosen_parent)
+            .map_err(|e| format!("failed to canonicalize destination folder: {e}"))?;
+
+        let stem = archive_abs
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid archive filename".to_string())?;
+
+        let mut dest_dir = canonical_dst_parent.join(stem);
+        let mut suffix = 2u32;
+        while dest_dir.exists() {
+            dest_dir = canonical_dst_parent.join(format!("{stem} ({suffix})"));
+            suffix = suffix.saturating_add(1);
+        }
+
+        let files_copied = extract_archive_to_dir(&archive_abs, &dest_dir)?;
+        let new_name = dest_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(stem)
+            .to_string();
+
+        let target_lib_id = self.find_library_containing_path(&canonical_dst_parent);
+        let mut affected = Vec::new();
+        let mut new_folder_id = None;
+        if let Some(lib_id) = target_lib_id {
+            let _ = self.rescan_library(&lib_id);
+            affected.push(lib_id.clone());
+            if let Some(found_id) = self.find_folder_id_by_abs_path(&lib_id, &dest_dir) {
+                if let Some(store) = &self.metadata_store {
+                    store.clone_folder_metadata(source_folder_id, &found_id);
+                }
+                new_folder_id = Some(found_id);
+            }
+        } else {
+            affected.push(src_lib_id);
+        }
+
+        Ok(Some(FolderOpResult {
+            operation: "extract_archive".to_string(),
+            source_folder_id: new_folder_id.unwrap_or_else(|| source_folder_id.to_string()),
+            affected_library_ids: affected,
+            files_processed: files_copied,
+            skipped: false,
+            final_name: new_name,
+        }))
+    }
+
+    fn find_library_containing_path(&self, canonical_path: &Path) -> Option<String> {
+        let guard = self.state.read().expect("catalog state poisoned");
+        guard
+            .libraries
+            .iter()
+            .find(|lib| {
+                lib.id != TEMP_SESSION_LIBRARY_ID && canonical_path.starts_with(&lib.canonical_root)
+            })
+            .map(|lib| lib.id.clone())
+    }
+
+    fn find_folder_id_by_abs_path(&self, library_id: &str, target_abs: &Path) -> Option<String> {
+        let canonical_target = fs::canonicalize(target_abs).ok()?;
+        let guard = self.state.read().expect("catalog state poisoned");
+        let folders = guard.folders_by_library.get(library_id)?;
+        for folder in folders.iter() {
+            if let Some(meta) = guard.folder_disk_meta.get(&folder.id) {
+                let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
+                if let Ok(canon) = fs::canonicalize(&abs)
+                    && canon == canonical_target
+                {
+                    return Some(folder.id.clone());
+                }
+            }
+        }
+        None
     }
 
     /// Lazily inspects a single GIF image (e.g. during thumbnail generation) and memoizes
@@ -5182,5 +5417,107 @@ mod tests {
         assert!(names.contains(&"Chapter 1.cbz"));
         assert!(groups[0].items.iter().any(|i| i.is_archive));
         assert!(groups[0].items.iter().any(|i| !i.is_archive));
+    }
+
+    #[test]
+    fn convert_folder_to_cbz_and_extract_preserves_order_and_metadata() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("ConvertLib");
+        let ch_dir = lib_root.join("Chapter 1");
+        let out_dir = lib_root.join("Converted");
+        fs::create_dir_all(&ch_dir).expect("ch_dir");
+        fs::create_dir_all(&out_dir).expect("out_dir");
+
+        write_tiny_png(&ch_dir.join("page_2.png"));
+        write_tiny_png(&ch_dir.join("page_10.png"));
+        write_tiny_png(&ch_dir.join("page_1.png"));
+
+        let metadata = Arc::new(MetadataStore::new(&data_dir).expect("metadata"));
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![
+                Some(lib_root.clone()),
+                Some(out_dir.clone()),
+                Some(out_dir.clone()),
+            ])),
+        )
+        .expect("init")
+        .with_metadata_store(Arc::clone(&metadata));
+
+        let summary = service
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+        let ch_folder = summary
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapter 1")
+            .expect("chapter folder");
+
+        // Record reading progress and tags on the original folder
+        metadata
+            .update_progress(&ch_folder.id, 1, 3)
+            .expect("set progress");
+        metadata
+            .set_tags(
+                &ch_folder.id,
+                vec!["action".to_string(), "favori".to_string()],
+            )
+            .expect("set tags");
+
+        // 1. Convert folder -> CBZ
+        let cbz_res = service
+            .convert_folder_to_cbz_via_dialog(&ch_folder.id)
+            .expect("convert to cbz")
+            .expect("confirmed");
+        assert_eq!(cbz_res.files_processed, 3);
+        assert_eq!(cbz_res.final_name, "Chapter 1.cbz");
+        let cbz_folder_id = cbz_res.source_folder_id;
+        assert_ne!(cbz_folder_id, ch_folder.id);
+
+        let cbz_images = service
+            .list_folder_images(&cbz_folder_id)
+            .expect("list cbz images");
+        let names: Vec<&str> = cbz_images.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["page_1.png", "page_2.png", "page_10.png"]);
+
+        let cbz_meta = metadata
+            .get_folder_metadata(&cbz_folder_id)
+            .expect("cloned cbz metadata");
+        assert_eq!(
+            cbz_meta.progress.as_ref().map(|p| p.last_page_index),
+            Some(1)
+        );
+        assert_eq!(
+            cbz_meta.tags,
+            vec!["action".to_string(), "favori".to_string()]
+        );
+
+        // 2. Extract CBZ -> folder
+        let ext_res = service
+            .extract_archive_folder_via_dialog(&cbz_folder_id)
+            .expect("extract cbz")
+            .expect("confirmed");
+        assert_eq!(ext_res.files_processed, 3);
+        let ext_folder_id = ext_res.source_folder_id;
+        assert_ne!(ext_folder_id, cbz_folder_id);
+        let ext_images = service
+            .list_folder_images(&ext_folder_id)
+            .expect("list extracted images");
+        let ext_names: Vec<&str> = ext_images.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(ext_names, vec!["page_1.png", "page_2.png", "page_10.png"]);
+
+        let ext_meta = metadata
+            .get_folder_metadata(&ext_folder_id)
+            .expect("cloned extracted metadata");
+        assert_eq!(
+            ext_meta.progress.as_ref().map(|p| p.last_page_index),
+            Some(1)
+        );
+        assert_eq!(
+            ext_meta.tags,
+            vec!["action".to_string(), "favori".to_string()]
+        );
     }
 }

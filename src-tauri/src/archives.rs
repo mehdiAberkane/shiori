@@ -757,6 +757,193 @@ fn read_7z_entry_bytes_with_budget(
     target_bytes.ok_or_else(|| "archive entry not found".to_string())
 }
 
+/// Packages an ordered list of `(entry_name, source_path)` image files into a `.cbz` archive
+/// using `Stored` compression (lossless and fast for already-compressed images), preserving
+/// the exact input order and enforcing archive entry/size caps.
+///
+/// # Errors
+///
+/// Returns an error if the image list is empty, exceeds archive limits, or I/O fails.
+pub fn compress_images_to_cbz(
+    images: &[(String, PathBuf)],
+    dest_cbz: &Path,
+) -> Result<usize, String> {
+    use std::io::Write as _;
+
+    if images.is_empty() {
+        return Err("no images to compress".to_string());
+    }
+    if images.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(format!(
+            "too many images ({}) for CBZ archive (limit {MAX_ARCHIVE_ENTRIES})",
+            images.len()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(dest_cbz)
+        && meta.file_type().is_symlink()
+    {
+        return Err("refusing to write CBZ through a symbolic link".to_string());
+    }
+
+    let parent = dest_cbz
+        .parent()
+        .ok_or_else(|| "invalid CBZ destination".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("failed to prepare destination dir: {e}"))?;
+
+    let tmp_path = dest_cbz.with_extension("cbz.tmp");
+    let file =
+        File::create(&tmp_path).map_err(|e| format!("failed to create temporary CBZ file: {e}"))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+
+    let mut cumulative_bytes: u64 = 0;
+    let mut used_names = std::collections::HashSet::with_capacity(images.len());
+
+    let write_res: Result<usize, String> = (|| {
+        for (idx, (raw_name, src_path)) in images.iter().enumerate() {
+            let meta =
+                fs::symlink_metadata(src_path).map_err(|e| format!("failed to stat image: {e}"))?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("refusing to package non-regular image file".to_string());
+            }
+            let size = meta.len();
+            if size > MAX_ENTRY_UNCOMPRESSED_BYTES {
+                return Err("image exceeds single-entry archive limit".to_string());
+            }
+            cumulative_bytes = cumulative_bytes.saturating_add(size);
+            if cumulative_bytes > MAX_ARCHIVE_TOTAL_UNCOMPRESSED_BYTES {
+                return Err("archive exceeds cumulative uncompressed size limit".to_string());
+            }
+
+            let base_name = Path::new(raw_name)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| is_safe_archive_entry_name(s))
+                .map_or_else(|| format!("{:05}.png", idx + 1), str::to_string);
+
+            let entry_name = if used_names.insert(base_name.to_ascii_lowercase()) {
+                base_name
+            } else {
+                let prefixed = format!("{:05}_{base_name}", idx + 1);
+                used_names.insert(prefixed.to_ascii_lowercase());
+                prefixed
+            };
+
+            let bytes = fs::read(src_path).map_err(|e| format!("failed to read image: {e}"))?;
+            writer
+                .start_file(&entry_name, options)
+                .map_err(|e| format!("failed to write CBZ entry: {e}"))?;
+            writer
+                .write_all(&bytes)
+                .map_err(|e| format!("failed to stream CBZ entry: {e}"))?;
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("failed to finalize CBZ archive: {e}"))?;
+        Ok(images.len())
+    })();
+
+    match write_res {
+        Ok(count) => {
+            fs::rename(&tmp_path, dest_cbz).map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                format!("failed to move finalized CBZ into place: {e}")
+            })?;
+            Ok(count)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(err)
+        }
+    }
+}
+
+fn safe_flat_output_filename(
+    internal_name: &str,
+    index: usize,
+    ext: &str,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let raw_leaf = internal_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let candidate = if !raw_leaf.is_empty()
+        && crate::folder_ops::validate_folder_name(raw_leaf).is_ok()
+        && is_safe_archive_entry_name(raw_leaf)
+    {
+        raw_leaf.to_string()
+    } else {
+        format!("{:05}.{ext}", index + 1)
+    };
+
+    if used.insert(candidate.to_ascii_lowercase()) {
+        candidate
+    } else {
+        let dedup = format!("{:05}_{candidate}", index + 1);
+        used.insert(dedup.to_ascii_lowercase());
+        dedup
+    }
+}
+
+/// Safely extracts all validated image entries of an archive into `dest_dir`.
+///
+/// Security invariants:
+/// - Reuses `inspect_archive` (Zip-Slip filter, entry count cap, single-entry and total size caps,
+///   and decompression-ratio guard).
+/// - Flattens every entry into a validated single filename under the canonicalized `dest_dir` so
+///   no entry can ever escape `dest_dir` via `..`, absolute paths, or Windows drive prefixes.
+///
+/// # Errors
+///
+/// Returns an error if the archive cannot be inspected, contains no valid images, or writing fails.
+pub fn extract_archive_to_dir(archive_path: &Path, dest_dir: &Path) -> Result<usize, String> {
+    let entries = inspect_archive(archive_path)?;
+    if entries.is_empty() {
+        return Err("archive contains no extractable images".to_string());
+    }
+    if let Ok(meta) = fs::symlink_metadata(dest_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err("refusing to extract into a symbolic link".to_string());
+    }
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("failed to create extraction directory: {e}"))?;
+    let canonical_dest = fs::canonicalize(dest_dir)
+        .map_err(|e| format!("failed to canonicalize extraction directory: {e}"))?;
+
+    let mut used = std::collections::HashSet::with_capacity(entries.len());
+    let mut cumulative_bytes: u64 = 0;
+    let mut extracted = 0usize;
+
+    for (idx, entry) in entries.iter().enumerate() {
+        if !is_safe_archive_entry_name(&entry.internal_name) {
+            continue;
+        }
+        let bytes = read_archive_entry_bytes(archive_path, entry.entry_index)?;
+        cumulative_bytes = cumulative_bytes.saturating_add(bytes.len() as u64);
+        if cumulative_bytes > MAX_ARCHIVE_TOTAL_UNCOMPRESSED_BYTES {
+            return Err("extraction aborted: cumulative size limit exceeded".to_string());
+        }
+        let file_name =
+            safe_flat_output_filename(&entry.internal_name, idx, entry.extension, &mut used);
+        let out_path = canonical_dest.join(&file_name);
+        if out_path.parent() != Some(canonical_dest.as_path()) {
+            return Err("extraction path escaped destination directory".to_string());
+        }
+        fs::write(&out_path, &bytes)
+            .map_err(|e| format!("failed to write extracted image: {e}"))?;
+        extracted += 1;
+    }
+
+    if extracted == 0 {
+        return Err("no safe image entries extracted from archive".to_string());
+    }
+    Ok(extracted)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -932,6 +1119,40 @@ mod tests {
         assert!(
             passes <= 2,
             "expected at most 2 sliding-window decompression passes for 6 pages, got {passes}"
+        );
+    }
+
+    #[test]
+    fn extract_archive_to_dir_blocks_zip_slip_and_writes_nothing_outside_dest() {
+        let dir = tempdir().expect("tempdir");
+        let outside_marker = dir.path().join("evil.png");
+        let dest_dir = dir.path().join("extracted");
+        let archive_path = dir.path().join("trapped.cbz");
+
+        build_test_cbz(
+            &archive_path,
+            &[
+                ("../evil.png", b"ESCAPED"),
+                ("/abs/evil2.png", b"ESCAPED2"),
+                ("C:\\evil3.png", b"ESCAPED3"),
+                ("sub/../../escape.png", b"ESCAPED4"),
+                ("001.png", b"SAFE_PAGE"),
+            ],
+        );
+
+        let err = extract_archive_to_dir(&archive_path, &dest_dir)
+            .expect_err("trapped archive must be rejected");
+        assert!(
+            err.contains("unsafe archive entry path rejected"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !outside_marker.exists(),
+            "Zip-Slip entry must NEVER write outside destination directory"
+        );
+        assert!(
+            !dest_dir.exists(),
+            "rejected archive must not write anything into destination directory"
         );
     }
 }

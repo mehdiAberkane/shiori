@@ -621,6 +621,28 @@ export async function findDuplicateFolders(
   });
 }
 
+export async function convertFolderToCbzViaDialog(
+  folderId: string,
+): Promise<FolderOpResult | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<FolderOpResult | null>("convert_folder_to_cbz_via_dialog", {
+    folderId,
+  });
+}
+
+export async function extractArchiveFolderViaDialog(
+  folderId: string,
+): Promise<FolderOpResult | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<FolderOpResult | null>("extract_archive_folder_via_dialog", {
+    folderId,
+  });
+}
+
 export async function subscribeExternalOpenEvents(
   handler: (event: ExternalOpenEvent) => void,
 ): Promise<() => void> {
