@@ -58,6 +58,8 @@ jobs:
 
       - name: Build Windows installers (NSIS + MSI)
         shell: bash
+        env:
+          SHIORI_UPDATER_PUBLIC_KEY: ${{ vars.SHIORI_UPDATER_PUBLIC_KEY }}
         run: npm run tauri build -- --bundles nsis,msi --config src-tauri/tauri.unsigned.conf.json -- --locked
 
       - name: Prepare installers and SHA256SUMS.txt

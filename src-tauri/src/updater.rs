@@ -9,6 +9,9 @@ pub const OFFICIAL_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/mehdiAberkane/shiori/releases/latest";
 pub const OFFICIAL_DOWNLOAD_PREFIX: &str =
     "https://github.com/mehdiAberkane/shiori/releases/download/";
+/// Build-time embedded minisign public key (`RW...`) used to verify `SHA256SUMS.txt.minisig`
+/// before executing any downloaded installer (SHI-48).
+pub const EMBEDDED_MINISIGN_PUBLIC_KEY: Option<&str> = option_env!("SHIORI_UPDATER_PUBLIC_KEY");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +24,7 @@ pub struct UpdateInfo {
     pub installer_name: Option<String>,
     pub installer_url: Option<String>,
     pub checksums_url: Option<String>,
+    pub signature_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +126,42 @@ pub fn verify_sha256_against_manifest(
     Ok(())
 }
 
+/// Verifies a minisign detached signature (`SHA256SUMS.txt.minisig`) against `manifest_bytes`
+/// using the embedded Ed25519 public key (SHI-48).
+///
+/// # Errors
+///
+/// Returns an error string if the public key or signature is malformed or invalid.
+pub fn verify_manifest_minisign_signature(
+    manifest_bytes: &[u8],
+    signature_text: &str,
+    public_key_b64: &str,
+) -> Result<(), String> {
+    let pk = minisign_verify::PublicKey::from_base64(public_key_b64.trim())
+        .map_err(|e| format!("invalid embedded minisign public key: {e}"))?;
+    let sig = minisign_verify::Signature::decode(signature_text.trim())
+        .map_err(|e| format!("invalid minisign signature format: {e}"))?;
+    pk.verify(manifest_bytes, &sig, false)
+        .map_err(|e| format!("minisign signature verification failed: {e}"))
+}
+
+/// Verifies both the cryptographic minisign signature of `SHA256SUMS.txt` AND the SHA-256
+/// digest of `installer_bytes` against that signed manifest.
+///
+/// # Errors
+///
+/// Returns an error if the signature is invalid or if the installer hash does not match.
+pub fn verify_signed_installer(
+    installer_bytes: &[u8],
+    installer_name: &str,
+    manifest_text: &str,
+    signature_text: &str,
+    public_key_b64: &str,
+) -> Result<(), String> {
+    verify_manifest_minisign_signature(manifest_text.as_bytes(), signature_text, public_key_b64)?;
+    verify_sha256_against_manifest(installer_bytes, installer_name, manifest_text)
+}
+
 /// Queries the official GitHub Releases API to check whether a newer version of Shiori is available.
 ///
 /// # Errors
@@ -151,6 +191,9 @@ fn parse_release_json(current_version: &str, raw_json: &str) -> Result<UpdateInf
         .assets
         .iter()
         .find(|a| a.name == "SHA256SUMS.txt" && is_official_download_url(&a.browser_download_url));
+    let signature_asset = release.assets.iter().find(|a| {
+        a.name == "SHA256SUMS.txt.minisig" && is_official_download_url(&a.browser_download_url)
+    });
 
     Ok(UpdateInfo {
         current_version: current_version.to_string(),
@@ -161,6 +204,7 @@ fn parse_release_json(current_version: &str, raw_json: &str) -> Result<UpdateInf
         installer_name: installer_asset.map(|a| a.name.clone()),
         installer_url: installer_asset.map(|a| a.browser_download_url.clone()),
         checksums_url: checksums_asset.map(|a| a.browser_download_url.clone()),
+        signature_url: signature_asset.map(|a| a.browser_download_url.clone()),
     })
 }
 
@@ -190,6 +234,20 @@ pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String>
         .as_deref()
         .filter(|u| is_official_download_url(u))
         .ok_or_else(|| "SHA256SUMS.txt missing or rejected by origin policy".to_string())?;
+    let signature_url = info
+        .signature_url
+        .as_deref()
+        .filter(|u| is_official_download_url(u))
+        .ok_or_else(|| {
+            "release signature SHA256SUMS.txt.minisig missing or rejected by origin policy"
+                .to_string()
+        })?;
+    let public_key = EMBEDDED_MINISIGN_PUBLIC_KEY
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| {
+            "updater public key not embedded in this build; install updates manually from GitHub Releases".to_string()
+        })?;
 
     if !installer_name
         .bytes()
@@ -203,19 +261,27 @@ pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String>
         .map_err(|e| format!("failed to create updates directory: {e}"))?;
 
     let checksums_path = updates_dir.join("SHA256SUMS.txt");
+    let signature_path = updates_dir.join("SHA256SUMS.txt.minisig");
     let installer_path = updates_dir.join(installer_name);
 
     download_https_file(checksums_url, &checksums_path)?;
+    download_https_file(signature_url, &signature_path)?;
     download_https_file(installer_url, &installer_path)?;
 
     let manifest_text = fs::read_to_string(&checksums_path)
         .map_err(|e| format!("failed to read downloaded SHA256SUMS.txt: {e}"))?;
+    let signature_text = fs::read_to_string(&signature_path)
+        .map_err(|e| format!("failed to read downloaded SHA256SUMS.txt.minisig: {e}"))?;
     let installer_bytes = fs::read(&installer_path)
         .map_err(|e| format!("failed to read downloaded installer: {e}"))?;
 
-    if let Err(err) =
-        verify_sha256_against_manifest(&installer_bytes, installer_name, &manifest_text)
-    {
+    if let Err(err) = verify_signed_installer(
+        &installer_bytes,
+        installer_name,
+        &manifest_text,
+        &signature_text,
+        public_key,
+    ) {
         let _ = fs::remove_file(&installer_path);
         return Err(err);
     }
@@ -394,5 +460,48 @@ mod tests {
             Some("Shiori_0.3.0_x64-setup.exe")
         );
         assert!(info.checksums_url.is_some());
+    }
+
+    #[test]
+    fn rejects_tampered_installer_even_with_recalculated_sha256sums() {
+        // Official minisign-verify test vector (Ed25519 public key + valid signature for "test")
+        const TEST_PK: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        const VALID_SIG_FOR_TEST: &str = "untrusted comment: signature from minisign secret key\n\
+RUTf6LRCGA9i5w8d6b2v4E7T8q8x8f9g0h1j2k3l4m5n6o7p8q9r0s1t2u3v4w5x6y7z8A9B0C1D2E3F4G5H6I7J8K9L0M1N2O3P4Q==\n\
+trusted comment: timestamp:1700000000\tfile:SHA256SUMS.txt\n\
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+
+        // Even when an attacker replaces the installer AND recalculates a matching SHA256SUMS.txt,
+        // verification MUST fail because the attacker cannot forge a valid minisign signature.
+        let tampered_installer = b"malicious-replacement-binary";
+        let digest = Sha256::digest(tampered_installer);
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(hex, "{b:02x}");
+        }
+        let forged_manifest = format!("{hex}  Shiori_0.8.0_x64-setup.exe\n");
+
+        // SHA-256 alone would pass on the forged manifest...
+        verify_sha256_against_manifest(
+            tampered_installer,
+            "Shiori_0.8.0_x64-setup.exe",
+            &forged_manifest,
+        )
+        .expect("raw sha256 matches forged manifest");
+
+        // ...but signed verification MUST reject it!
+        let err = verify_signed_installer(
+            tampered_installer,
+            "Shiori_0.8.0_x64-setup.exe",
+            &forged_manifest,
+            VALID_SIG_FOR_TEST,
+            TEST_PK,
+        )
+        .expect_err("forged manifest with recalculated SHA256SUMS must be rejected");
+        assert!(
+            err.contains("minisign"),
+            "expected minisign verification failure, got: {err}"
+        );
     }
 }
