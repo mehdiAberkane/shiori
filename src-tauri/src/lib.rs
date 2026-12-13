@@ -74,18 +74,50 @@ fn sanitize_ipc_error(context: &str, raw: &str) -> String {
 
 #[tauri::command]
 async fn add_library(
+    app: AppHandle,
     catalog: State<'_, Arc<CatalogService>>,
     watcher: State<'_, Arc<LibraryWatcher>>,
 ) -> Result<Option<LibraryScanSummary>, String> {
     let service = Arc::clone(&catalog);
-    let result = tauri::async_runtime::spawn_blocking(move || service.add_library_via_dialog())
-        .await
-        .map_err(|e| sanitize_ipc_error("library scan task failed", &e.to_string()))?
-        .map_err(|e| sanitize_ipc_error("add library", &e))?;
-    if result.is_some() {
-        watcher.sync_roots(catalog.list_library_roots());
+    let result =
+        tauri::async_runtime::spawn_blocking(move || service.add_library_via_dialog_progressive())
+            .await
+            .map_err(|e| sanitize_ipc_error("library scan task failed", &e.to_string()))?
+            .map_err(|e| sanitize_ipc_error("add library", &e))?;
+
+    let Some((summary, has_more)) = result else {
+        return Ok(None);
+    };
+    watcher.sync_roots(catalog.list_library_roots());
+
+    if has_more {
+        let bg_service = Arc::clone(&catalog);
+        let bg_app = app.clone();
+        let bg_lib_id = summary.library.id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let progress_app = bg_app.clone();
+            if let Ok((full_summary, changed)) =
+                bg_service.rescan_library_with_progress(&bg_lib_id, move |progress| {
+                    let _ = progress_app.emit("scan-progress", progress);
+                })
+            {
+                let _ = bg_app.emit(
+                    "scan-done",
+                    ScanDoneEvent {
+                        library_id: full_summary.library.id,
+                        library_name: full_summary.library.name,
+                        available: full_summary.library.available,
+                        folder_count: full_summary.library.folder_count,
+                        image_count: full_summary.library.image_count,
+                        scan_duration_ms: full_summary.scan_duration_ms,
+                        changed,
+                    },
+                );
+            }
+        });
     }
-    Ok(result)
+
+    Ok(Some(summary))
 }
 
 #[tauri::command]
