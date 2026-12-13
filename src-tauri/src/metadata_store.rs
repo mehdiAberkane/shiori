@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -138,16 +139,55 @@ struct MetadataState {
     last_flush: Instant,
 }
 
+enum FlushSignal {
+    Dirty,
+    Shutdown,
+}
+
 /// Unified, versioned, atomic metadata store for reading progress, favorites, tags, ratings,
 /// and global preferences.
 ///
 /// Supports numbered schema migrations (`v0` legacy `reading-progress.json` -> `v1` -> `v2`),
 /// automatic backup of corrupted files, path-independent folder reconciliation across renames
-/// and moves, and coalesced disk writes.
+/// and moves, and trailing-edge coalesced background disk writes (SHI-53).
 pub struct MetadataStore {
-    file_path: PathBuf,
+    file_path: Arc<PathBuf>,
     coalesce_interval: Duration,
-    state: RwLock<MetadataState>,
+    state: Arc<RwLock<MetadataState>>,
+    flush_count: Arc<AtomicUsize>,
+    flush_tx: Option<mpsc::Sender<FlushSignal>>,
+}
+
+fn flush_shared_state(
+    file_path: &Path,
+    state: &RwLock<MetadataState>,
+    flush_count: &AtomicUsize,
+) -> Result<(), String> {
+    let payload = {
+        let mut guard = state.write().expect("metadata lock poisoned");
+        if !guard.dirty {
+            return Ok(());
+        }
+        guard.dirty = false;
+        guard.last_flush = Instant::now();
+        PersistedMetadataV2 {
+            version: METADATA_SCHEMA_VERSION,
+            folders: guard.folders.clone(),
+            preferences: guard.preferences.clone(),
+        }
+    };
+    save_metadata_atomic(file_path, &payload)?;
+    flush_count.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+impl Drop for MetadataStore {
+    fn drop(&mut self) {
+        if let Some(ref tx) = self.flush_tx {
+            let _ = tx.send(FlushSignal::Shutdown);
+        }
+        let _ = self.flush();
+    }
 }
 
 impl MetadataStore {
@@ -173,22 +213,66 @@ impl MetadataStore {
         fs::create_dir_all(data_dir)
             .map_err(|e| format!("failed to create metadata data directory: {e}"))?;
 
-        let file_path = data_dir.join(METADATA_FILE_NAME);
+        let file_path = Arc::new(data_dir.join(METADATA_FILE_NAME));
         let legacy_path = data_dir.join(LEGACY_PROGRESS_FILE_NAME);
 
         let (folders, preferences, needs_initial_save) = load_or_migrate(&file_path, &legacy_path);
 
+        let state = Arc::new(RwLock::new(MetadataState {
+            folders,
+            preferences,
+            dirty: needs_initial_save,
+            last_flush: Instant::now()
+                .checked_sub(coalesce_interval)
+                .unwrap_or_else(Instant::now),
+        }));
+        let flush_count = Arc::new(AtomicUsize::new(0));
+
+        let flush_tx = if coalesce_interval > Duration::ZERO {
+            let (tx, rx) = mpsc::channel::<FlushSignal>();
+            let bg_path = Arc::clone(&file_path);
+            let bg_state = Arc::clone(&state);
+            let bg_count = Arc::clone(&flush_count);
+            let _ = std::thread::Builder::new()
+                .name("shiori-metadata-flusher".to_string())
+                .spawn(move || {
+                    // Trailing-edge debounce: wait `coalesce_interval` after the LAST change
+                    // before writing `metadata.json` to disk (SHI-53).
+                    while let Ok(sig) = rx.recv() {
+                        match sig {
+                            FlushSignal::Shutdown => break,
+                            FlushSignal::Dirty => {
+                                let mut shutdown = false;
+                                loop {
+                                    match rx.recv_timeout(coalesce_interval) {
+                                        Ok(FlushSignal::Dirty) => continue,
+                                        Ok(FlushSignal::Shutdown)
+                                        | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                            shutdown = true;
+                                            break;
+                                        }
+                                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                    }
+                                }
+                                let _ = flush_shared_state(&bg_path, &bg_state, &bg_count);
+                                if shutdown {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            Some(tx)
+        } else {
+            None
+        };
+
         let store = Self {
             file_path,
             coalesce_interval,
-            state: RwLock::new(MetadataState {
-                folders,
-                preferences,
-                dirty: needs_initial_save,
-                last_flush: Instant::now()
-                    .checked_sub(coalesce_interval)
-                    .unwrap_or_else(Instant::now),
-            }),
+            state,
+            flush_count,
+            flush_tx,
         };
 
         if needs_initial_save {
@@ -198,35 +282,31 @@ impl MetadataStore {
         Ok(store)
     }
 
+    /// Returns the total number of atomic disk writes performed by this store instance.
+    #[must_use]
+    pub fn flush_count(&self) -> usize {
+        self.flush_count.load(Ordering::Relaxed)
+    }
+
     /// Forces an immediate atomic disk write if any changes are pending.
     ///
     /// # Errors
     ///
     /// Returns an error if serialization or atomic file replacement fails.
     pub fn flush(&self) -> Result<(), String> {
-        let payload = {
-            let mut guard = self.state.write().expect("metadata lock poisoned");
-            if !guard.dirty {
-                return Ok(());
-            }
-            guard.dirty = false;
-            guard.last_flush = Instant::now();
-            PersistedMetadataV2 {
-                version: METADATA_SCHEMA_VERSION,
-                folders: guard.folders.clone(),
-                preferences: guard.preferences.clone(),
-            }
-        };
-        save_metadata_atomic(&self.file_path, &payload)
+        flush_shared_state(&self.file_path, &self.state, &self.flush_count)
     }
 
     fn mark_dirty_and_maybe_flush(&self, force: bool) -> Result<(), String> {
-        let should_flush = {
+        {
             let mut guard = self.state.write().expect("metadata lock poisoned");
             guard.dirty = true;
-            force || guard.last_flush.elapsed() >= self.coalesce_interval
-        };
-        if should_flush {
+        }
+        if force || self.coalesce_interval == Duration::ZERO {
+            self.flush()?;
+        } else if let Some(ref tx) = self.flush_tx {
+            let _ = tx.send(FlushSignal::Dirty);
+        } else {
             self.flush()?;
         }
         Ok(())
@@ -709,12 +789,6 @@ impl MetadataStore {
     }
 }
 
-impl Drop for MetadataStore {
-    fn drop(&mut self) {
-        let _ = self.flush();
-    }
-}
-
 fn load_or_migrate(
     metadata_path: &Path,
     legacy_progress_path: &Path,
@@ -1107,6 +1181,38 @@ mod tests {
         assert_eq!(
             reloaded.get_preference("tagColors"),
             Some(serde_json::json!({ "Seinen": "amber" }))
+        );
+    }
+
+    #[test]
+    fn coalesces_twenty_rapid_page_turns_into_at_most_two_disk_writes() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::with_coalesce_interval(dir.path(), Duration::from_millis(120))
+            .expect("init store");
+
+        // Simulate turning 20 pages in a row (every 15 ms -> 300 ms total)
+        for page in 0..20usize {
+            store
+                .update_progress("fld_chapter_1", page, 40)
+                .expect("update progress");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        // Wait for the trailing-edge debounce to flush once
+        std::thread::sleep(Duration::from_millis(250));
+        let writes = store.flush_count();
+        assert!(
+            (1..=2).contains(&writes),
+            "expected 1 or 2 coalesced disk writes for 20 page turns, got {writes}"
+        );
+
+        let reloaded = MetadataStore::new(dir.path()).expect("reload");
+        assert_eq!(
+            reloaded
+                .get_folder_metadata("fld_chapter_1")
+                .and_then(|m| m.progress)
+                .map(|p| p.last_page_index),
+            Some(19)
         );
     }
 }

@@ -121,12 +121,15 @@ async fn add_library(
 }
 
 #[tauri::command]
-fn remove_library(
+async fn remove_library(
     catalog: State<'_, Arc<CatalogService>>,
     watcher: State<'_, Arc<LibraryWatcher>>,
     library_id: String,
 ) -> Result<Vec<LibrarySummary>, String> {
-    let res = catalog.remove_library(&library_id)?;
+    let service = Arc::clone(&catalog);
+    let res = tauri::async_runtime::spawn_blocking(move || service.remove_library(&library_id))
+        .await
+        .map_err(|e| format!("remove library task failed: {e}"))??;
     watcher.sync_roots(catalog.list_library_roots());
     Ok(res)
 }
@@ -164,11 +167,14 @@ async fn rescan_library(
 }
 
 #[tauri::command]
-fn list_library_folders(
+async fn list_library_folders(
     catalog: State<'_, Arc<CatalogService>>,
     library_id: String,
 ) -> Result<Vec<FolderEntry>, String> {
-    catalog.list_library_folders(&library_id)
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.list_library_folders(&library_id))
+        .await
+        .map_err(|e| format!("list library folders task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -203,13 +209,18 @@ fn list_reading_progress(
 }
 
 #[tauri::command]
-fn update_reading_progress(
+async fn update_reading_progress(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     page_index: usize,
     total_pages: usize,
 ) -> Result<ReadingProgress, String> {
-    metadata.update_progress(&folder_id, page_index, total_pages)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.update_progress(&folder_id, page_index, total_pages)
+    })
+    .await
+    .map_err(|e| format!("update reading progress task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -783,6 +794,9 @@ pub fn run() {
                             store.record_geometry(geom);
                         }
                         let _ = store.flush();
+                        if let Some(meta) = window.app_handle().try_state::<Arc<MetadataStore>>() {
+                            let _ = meta.flush();
+                        }
                     }
                     WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                         if let Some(first_path) = paths.first() {
