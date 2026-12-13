@@ -722,19 +722,29 @@ pub fn run() {
             ));
             watcher.sync_roots(catalog.list_library_roots());
             let pending_external = Arc::new(PendingExternalOpen(Mutex::new(None)));
-            if let Some(raw_arg) = extract_first_cli_arg(std::env::args())
-                && let Ok(target) = validate_external_open_arg(&raw_arg)
-                && let Ok(event) = catalog.open_external_target(&target)
-                && let Ok(mut slot) = pending_external.0.lock()
-            {
-                *slot = Some(event);
-            }
+            let startup_cli_arg = extract_first_cli_arg(std::env::args());
             app.manage(settings);
             app.manage(window_state);
             app.manage(metadata);
             app.manage(watcher);
-            app.manage(pending_external);
+            app.manage(Arc::clone(&pending_external));
             app.manage(Arc::clone(&catalog));
+
+            if let Some(raw_arg) = startup_cli_arg {
+                let ext_catalog = Arc::clone(&catalog);
+                let ext_pending = Arc::clone(&pending_external);
+                let ext_app = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(target) = validate_external_open_arg(&raw_arg)
+                        && let Ok(event) = ext_catalog.open_external_target(&target)
+                    {
+                        if let Ok(mut slot) = ext_pending.0.lock() {
+                            *slot = Some(event.clone());
+                        }
+                        let _ = ext_app.emit("external-open", event);
+                    }
+                });
+            }
 
             let bg_handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {

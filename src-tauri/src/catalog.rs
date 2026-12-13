@@ -434,6 +434,9 @@ impl CatalogService {
                 .folder_disk_meta
                 .get(folder_id)
                 .ok_or_else(|| "unknown source folder identifier".to_string())?;
+            if meta.library_id.as_ref() == TEMP_SESSION_LIBRARY_ID {
+                return Err("write operations are forbidden in a temporary session".to_string());
+            }
             if meta.relative_path.is_empty() {
                 return Err("cannot quick-copy a library root folder".to_string());
             }
@@ -990,13 +993,91 @@ impl CatalogService {
         // 2. Open as an ephemeral temporary session (not persisted to libraries.json)
         self.dismiss_temporary_session();
 
-        let display_name = target
-            .root_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Dossier externe")
-            .to_string();
+        let (display_name, scanned_dirs, promotable_root) =
+            if let Some(ref archive_name) = target.target_archive_name {
+                // Single archive opened from Explorer: inspect ONLY this archive file,
+                // never sibling archives or subdirectories in the parent folder (SHI-49).
+                let archive_path = target.root_dir.join(archive_name);
+                let archive_meta = fs::symlink_metadata(&archive_path)
+                    .map_err(|_| "external archive no longer exists".to_string())?;
+                if is_reparse_point(&archive_meta) || !archive_meta.is_file() {
+                    return Err("external archive must be a regular file".to_string());
+                }
+                let archive_mtime = archive_meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|d| u64::try_from(d.as_millis()).ok())
+                    .unwrap_or(0);
+                let archive_added = extract_added_at_ms(&archive_meta, archive_mtime);
+                let entries = inspect_archive(&archive_path)?;
+                let arc_imgs: Vec<StoredImage> = entries
+                    .into_iter()
+                    .map(|item| {
+                        let img_id = CompactImageId::from_hash_input(&format!(
+                            "{TEMP_SESSION_LIBRARY_ID}:{archive_name}::{}",
+                            item.internal_name
+                        ));
+                        StoredImage {
+                            id: img_id,
+                            name: Box::from(item.display_name),
+                            extension: item.extension,
+                            size_bytes: item.uncompressed_bytes,
+                            modified_ms: archive_mtime,
+                            is_animated_gif: false,
+                            gif_checked: item.extension != "gif",
+                            width: None,
+                            height: None,
+                            archive_entry_index: Some(item.entry_index),
+                        }
+                    })
+                    .collect();
+                let folder_id =
+                    hash_prefixed_id("fld", &format!("{TEMP_SESSION_LIBRARY_ID}:{archive_name}"));
+                let dir = ScannedDir {
+                    folder_id,
+                    name: archive_name.clone(),
+                    relative_path: archive_name.clone(),
+                    dir_modified_ms: archive_mtime,
+                    dir_added_at_ms: archive_added,
+                    images: Arc::new(arc_imgs),
+                };
+                (archive_name.clone(), vec![dir], None)
+            } else {
+                let folder_name = target
+                    .root_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Dossier externe")
+                    .to_string();
+                let root_modified_ms = fs::symlink_metadata(&target.root_dir)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|d| u64::try_from(d.as_millis()).ok())
+                    .unwrap_or(0);
+
+                if target.target_image_name.is_some() {
+                    // Single image opened from Explorer: scan ONLY direct images in the
+                    // parent directory without recursing into subfolders or inspecting archives.
+                    let flat_dir = scan_single_dir_flat_images_only(
+                        TEMP_SESSION_LIBRARY_ID,
+                        &target.root_dir,
+                        root_modified_ms,
+                    );
+                    (folder_name, vec![flat_dir], Some(target.root_dir.clone()))
+                } else {
+                    let (dirs, _has_more) = scan_dirs_bfs_limited(
+                        TEMP_SESSION_LIBRARY_ID,
+                        &target.root_dir,
+                        root_modified_ms,
+                        INITIAL_FAST_LOAD_FOLDER_LIMIT + 1,
+                    );
+                    (folder_name, dirs, Some(target.root_dir.clone()))
+                }
+            };
+
         let display_root = target.root_dir.to_string_lossy().into_owned();
         let stored = StoredLibrary {
             id: TEMP_SESSION_LIBRARY_ID.to_string(),
@@ -1006,37 +1087,6 @@ impl CatalogService {
             added_at_ms: now_epoch_ms(),
         };
 
-        let root_modified_ms = fs::symlink_metadata(&stored.canonical_root)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| u64::try_from(d.as_millis()).ok())
-            .unwrap_or(0);
-
-        let empty_cache = HashMap::new();
-        let empty_images = HashMap::new();
-        let discovered_counter = AtomicUsize::new(1);
-        let scanned_counter = AtomicUsize::new(0);
-        let any_content_changed = AtomicUsize::new(0);
-        let noop = |_ev: ScanProgressEvent| {};
-        let scan_ctx = RecursiveScanCtx {
-            library_id: &stored.id,
-            library_name: &stored.name,
-            scan_now_ms: now_epoch_ms(),
-            prev_dir_cache: &empty_cache,
-            prev_images_by_folder: &empty_images,
-            discovered_counter: &discovered_counter,
-            scanned_counter: &scanned_counter,
-            any_content_changed: &any_content_changed,
-            on_progress: &noop,
-        };
-        let scanned_dirs = scan_dir_recursive_par(
-            &scan_ctx,
-            &stored.canonical_root,
-            String::new(),
-            root_modified_ms,
-        );
-
         {
             let mut guard = self.state.write().expect("catalog state poisoned");
             let _ = apply_scanned_dirs_to_state(&stored, scanned_dirs, true, &mut guard);
@@ -1044,7 +1094,7 @@ impl CatalogService {
         *self
             .temp_session_root
             .write()
-            .expect("temp session lock poisoned") = Some(target.root_dir.clone());
+            .expect("temp session lock poisoned") = promotable_root;
 
         let desired_rel = target.target_archive_name.as_deref().unwrap_or("");
         let (folder_id, page_index, _) = self
@@ -1402,6 +1452,9 @@ impl CatalogService {
             .folder_disk_meta
             .get(folder_id)
             .ok_or_else(|| "unknown folder identifier".to_string())?;
+        if meta.library_id.as_ref() == TEMP_SESSION_LIBRARY_ID {
+            return Err("write operations are forbidden in a temporary session".to_string());
+        }
         let abs = dir_abs_path(&meta.library_root, &meta.relative_path);
         Ok((
             meta.library_id.to_string(),
@@ -2732,6 +2785,77 @@ fn scan_dirs_bfs_limited(
     }
 
     (out, has_more)
+}
+
+/// Scans ONLY direct supported image files inside `dir_path` without recursing into
+/// subdirectories or inspecting archive files (used when opening a single image from OS
+/// Explorer, SHI-49).
+fn scan_single_dir_flat_images_only(
+    library_id: &str,
+    dir_path: &Path,
+    dir_modified_ms: u64,
+) -> ScannedDir {
+    let mut images: Vec<StoredImage> = Vec::new();
+    if let Ok(read_dir) = fs::read_dir(dir_path) {
+        for entry in read_dir.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Some(ext) = supported_extension(&path) else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if is_reparse_point(&meta) {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| u64::try_from(d.as_millis()).ok())
+                .unwrap_or(0);
+            let image_id = CompactImageId::from_hash_input(&format!("{library_id}:{file_name}"));
+            images.push(StoredImage {
+                id: image_id,
+                name: Box::from(file_name),
+                extension: ext,
+                size_bytes: meta.len(),
+                modified_ms,
+                is_animated_gif: false,
+                gif_checked: ext != "gif",
+                width: None,
+                height: None,
+                archive_entry_index: None,
+            });
+        }
+    }
+    images.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    let dir_added_at_ms = fs::metadata(dir_path).ok().map_or(dir_modified_ms, |m| {
+        extract_added_at_ms(&m, dir_modified_ms)
+    });
+    let name = dir_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let folder_id = hash_prefixed_id("fld", &format!("{library_id}:"));
+    ScannedDir {
+        folder_id,
+        name,
+        relative_path: String::new(),
+        dir_modified_ms,
+        dir_added_at_ms,
+        images: Arc::new(images),
+    }
 }
 
 fn static_extension(ext: &str) -> &'static str {
@@ -4176,5 +4300,80 @@ mod tests {
             .expect("background full rescan");
         assert_eq!(full.folders.len(), 46);
         assert!(full.folders.iter().any(|f| f.name == "Chapitre 45"));
+    }
+
+    #[test]
+    fn opening_single_archive_never_scans_siblings_and_forbids_writes_in_temp_session() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let downloads = workspace.path().join("Downloads");
+        let nested = downloads.join("SecretSubfolder");
+        fs::create_dir_all(&nested).expect("nested");
+        write_tiny_png(&nested.join("secret.png"));
+
+        let png_bytes = {
+            let tmp = workspace.path().join("sample.png");
+            write_tiny_png(&tmp);
+            fs::read(&tmp).expect("read png")
+        };
+
+        // Target valid archive + sibling malformed/trapped archive in the same Downloads folder
+        let target_cbz = downloads.join("Target.cbz");
+        {
+            let f = fs::File::create(&target_cbz).expect("create target cbz");
+            let mut w = zip::ZipWriter::new(f);
+            w.start_file("01.png", SimpleFileOptions::default())
+                .expect("start");
+            w.write_all(&png_bytes).expect("write");
+            w.finish().expect("finish");
+        }
+        let sibling_cbz = downloads.join("SiblingOther.cbz");
+        {
+            let f = fs::File::create(&sibling_cbz).expect("create sibling cbz");
+            let mut w = zip::ZipWriter::new(f);
+            w.start_file("99.png", SimpleFileOptions::default())
+                .expect("start");
+            w.write_all(&png_bytes).expect("write");
+            w.finish().expect("finish");
+        }
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![]))).expect("init");
+        let ext_target =
+            crate::external_open::validate_external_open_arg(&target_cbz.to_string_lossy())
+                .expect("valid archive arg");
+        let ev = service
+            .open_external_target(&ext_target)
+            .expect("open single archive");
+
+        assert!(ev.is_temporary);
+        let temp_folders = service
+            .list_library_folders(TEMP_SESSION_LIBRARY_ID)
+            .expect("temp folders");
+        assert_eq!(
+            temp_folders.len(),
+            1,
+            "opening a single archive must NEVER scan sibling archives or subfolders"
+        );
+        assert_eq!(temp_folders[0].name, "Target.cbz");
+
+        // All disk write operations must be rejected in a temporary session
+        assert!(
+            service.rename_folder(&ev.folder_id, "Renamed").is_err(),
+            "rename must be forbidden in temporary session"
+        );
+        assert!(
+            service.trash_folder(&ev.folder_id).is_err(),
+            "trash must be forbidden in temporary session"
+        );
+        assert!(
+            service
+                .quick_copy_folder(&ev.folder_id, workspace.path())
+                .is_err(),
+            "quick copy must be forbidden in temporary session"
+        );
     }
 }
