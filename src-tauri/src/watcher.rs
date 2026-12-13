@@ -155,10 +155,29 @@ fn is_relevant_event_kind(kind: EventKind) -> bool {
     )
 }
 
+fn normalize_path_for_prefix_match(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('/', "\\");
+    let trimmed = normalized.trim_end_matches('\\');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn match_library_for_path(roots: &HashMap<String, PathBuf>, path: &Path) -> Option<String> {
-    let canonical_or_raw = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target_norm = normalize_path_for_prefix_match(path);
     for (lib_id, root) in roots {
-        if canonical_or_raw.starts_with(root) || path.starts_with(root) {
+        let root_norm = normalize_path_for_prefix_match(root);
+        if target_norm == root_norm
+            || (target_norm.starts_with(&root_norm)
+                && target_norm
+                    .as_bytes()
+                    .get(root_norm.len())
+                    .is_some_and(|b| *b == b'\\'))
+        {
             return Some(lib_id.clone());
         }
     }
@@ -218,10 +237,13 @@ fn debounce_worker_loop<F>(
                 continue;
             }
             let before_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
-            if let Ok(summary) = catalog.rescan_library(&lib_id) {
+            if let Ok((summary, changed)) = catalog.rescan_library_with_progress(&lib_id, |_| {}) {
                 let after_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
                 let mut added: Vec<String> = after_ids.difference(&before_ids).cloned().collect();
                 added.sort();
+                if !changed && added.is_empty() && after_ids.len() == before_ids.len() {
+                    continue;
+                }
                 on_change(LibraryChangedEvent {
                     library_id: summary.library.id,
                     library_name: summary.library.name,
@@ -323,6 +345,50 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("should receive removal event");
         assert_eq!(remove_event.image_count, 1);
+
+        drop(watcher);
+    }
+
+    #[test]
+    fn suppresses_event_when_rescan_finds_no_content_change() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("NoOpWatchLib");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("01.png"));
+
+        let catalog = Arc::new(
+            CatalogService::new(
+                data_dir,
+                Box::new(StaticPicker(StdMutex::new(Some(lib_root.clone())))),
+            )
+            .expect("init catalog"),
+        );
+        let _added = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+
+        let (ev_tx, ev_rx) = mpsc::channel::<LibraryChangedEvent>();
+        let watcher = LibraryWatcher::start_with_debounce(
+            Arc::clone(&catalog),
+            true,
+            Duration::from_millis(80),
+            move |ev| {
+                let _ = ev_tx.send(ev);
+            },
+        );
+        watcher.sync_roots(catalog.list_library_roots());
+        std::thread::sleep(Duration::from_millis(120));
+
+        // Write an ignored non-image file inside the library -> watcher rescans,
+        // detects zero catalog changes, and must not emit a LibraryChangedEvent.
+        fs::write(lib_root.join("notes.txt"), b"hello").expect("write ignored txt");
+        assert!(
+            ev_rx.recv_timeout(Duration::from_millis(600)).is_err(),
+            "no-op rescan must not emit a library-changed event"
+        );
 
         drop(watcher);
     }

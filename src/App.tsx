@@ -702,7 +702,42 @@ export function App() {
         if (active) setLibraries(updatedLibs);
       });
       if (selectedLibraryIdRef.current === event.libraryId) {
-        void loadLibraryDetails(event.libraryId);
+        // Softly refresh folders/images without closing the viewer, resetting navigation
+        // history, clearing search, or jumping back to the root folder (SHI-46).
+        void listLibraryFolders(event.libraryId)
+          .then(async (nextFolders) => {
+            if (!active || selectedLibraryIdRef.current !== event.libraryId) {
+              return;
+            }
+            const nextIndex = buildFolderIndex(nextFolders);
+            setFolders(nextFolders);
+
+            const activeFolderId = currentFolderIdRef.current;
+            const resolvedFolder =
+              (activeFolderId ? nextIndex.byId.get(activeFolderId) : null) ??
+              nextIndex.rootFolder ??
+              nextFolders[0] ??
+              null;
+
+            if (resolvedFolder && resolvedFolder.id !== activeFolderId) {
+              setCurrentFolderId(resolvedFolder.id);
+              commitFolderHistory(createFolderHistory(resolvedFolder.id));
+              setExpandedIds(new Set([resolvedFolder.id]));
+            }
+
+            if (resolvedFolder && resolvedFolder.imageCount > 0) {
+              const reqSeq = ++folderRequestSeqRef.current;
+              const nextImages = await listFolderImages(resolvedFolder.id);
+              if (active && reqSeq === folderRequestSeqRef.current) {
+                setImages(nextImages);
+              }
+            } else if (resolvedFolder) {
+              setImages([]);
+            }
+          })
+          .catch(() => {
+            // Non-fatal soft refresh error
+          });
       }
     }).then((unsub) => {
       if (active) {
@@ -715,7 +750,7 @@ export function App() {
       active = false;
       unsubscribe?.();
     };
-  }, [loadLibraryDetails]);
+  }, [commitFolderHistory]);
 
   const applyExternalOpen = useCallback(
     async (event: ExternalOpenEvent) => {
