@@ -37,6 +37,16 @@ import {
   type ReadStatusUndoBatch,
   type SeriesSummary,
 } from "./lib/series";
+import {
+  EMPTY_FOLDER_FILTER,
+  type FolderFilterCriteria,
+  type SavedFolderFilter,
+  applyCombinedFolderFilter,
+  hasActiveFolderFilter,
+  loadSavedFilters,
+  saveSavedFilters,
+  upsertSavedFilter,
+} from "./lib/folderFilters";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsHelpModal } from "./components/ShortcutsHelpModal";
 import { VirtualizedFolderGrid } from "./components/VirtualizedFolderGrid";
@@ -196,6 +206,16 @@ export function App() {
   const [seriesUndoBatch, setSeriesUndoBatch] =
     useState<ReadStatusUndoBatch | null>(null);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const [combinedFilter, setCombinedFilter] = useState<FolderFilterCriteria>({
+    ...EMPTY_FOLDER_FILTER,
+    tags: [],
+  });
+  const [savedFilters, setSavedFilters] = useState<SavedFolderFilter[]>(
+    loadSavedFilters,
+  );
+  const [activeSavedFilterId, setActiveSavedFilterId] = useState<string | null>(
+    null,
+  );
   const [newFolderIdsByLibrary, setNewFolderIdsByLibrary] = useState<
     Record<string, string[]>
   >({});
@@ -313,10 +333,20 @@ export function App() {
   );
 
   const visibleFolders = useMemo(() => {
-    const hasGlobalFilter = favoritesOnly || unreadOnly || selectedTag !== null;
+    const isCombinedActive = hasActiveFolderFilter(combinedFilter);
+    const hasGlobalFilter =
+      favoritesOnly || unreadOnly || selectedTag !== null || isCombinedActive;
     if (hasGlobalFilter) {
       const q = deferredSearchQuery.trim().toLowerCase();
-      const filtered = folderIndex.allNonRoot.filter((f) => {
+      const base = isCombinedActive
+        ? applyCombinedFolderFilter(
+            folderIndex.allNonRoot,
+            combinedFilter,
+            progressByFolder,
+            metadataByFolder,
+          )
+        : folderIndex.allNonRoot;
+      const filtered = base.filter((f) => {
         if (favoritesOnly && !favoriteIds.has(f.id)) return false;
         if (selectedTag !== null) {
           const tags = metadataByFolder[f.id]?.tags ?? [];
@@ -352,6 +382,7 @@ export function App() {
       sortContext,
     );
   }, [
+    combinedFilter,
     favoritesOnly,
     unreadOnly,
     selectedTag,
@@ -2070,6 +2101,50 @@ export function App() {
     }
   }, []);
 
+  const handleCombinedFilterChange = useCallback(
+    (next: FolderFilterCriteria) => {
+      setCombinedFilter(next);
+      setActiveSavedFilterId(null);
+    },
+    [],
+  );
+
+  const handleSaveFilter = useCallback(
+    (name: string, criteria: FolderFilterCriteria) => {
+      setSavedFilters((prev) => {
+        const next = upsertSavedFilter(prev, name, criteria);
+        saveSavedFilters(next);
+        const created = next.find(
+          (f) => f.name.toLowerCase() === name.trim().toLowerCase(),
+        );
+        if (created) {
+          setActiveSavedFilterId(created.id);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleApplySavedFilter = useCallback((filter: SavedFolderFilter) => {
+    setHomeOpen(false);
+    setSeriesOpen(false);
+    setCombinedFilter({
+      ...filter.criteria,
+      tags: [...filter.criteria.tags],
+    });
+    setActiveSavedFilterId(filter.id);
+  }, []);
+
+  const handleDeleteSavedFilter = useCallback((filterId: string) => {
+    setSavedFilters((prev) => {
+      const next = prev.filter((f) => f.id !== filterId);
+      saveSavedFilters(next);
+      return next;
+    });
+    setActiveSavedFilterId((prev) => (prev === filterId ? null : prev));
+  }, []);
+
   const onToggleSeriesClick = useCallback(() => {
     setHomeOpen(false);
     setSeriesOpen((prev) => !prev);
@@ -2132,6 +2207,10 @@ export function App() {
         onToggleHome={onToggleHomeClick}
         seriesOpen={seriesOpen}
         onToggleSeries={onToggleSeriesClick}
+        savedFilters={savedFilters}
+        activeSavedFilterId={activeSavedFilterId}
+        onApplySavedFilter={handleApplySavedFilter}
+        onDeleteSavedFilter={handleDeleteSavedFilter}
         newCountsByLibrary={newCountsByLibrary}
         bookmarkCount={bookmarks.length}
         onOpenBookmarks={onOpenBookmarksClick}
@@ -2314,6 +2393,9 @@ export function App() {
             onClearSearch={handleClearSearch}
             onSortModeChange={setSortMode}
             onToggleSortDirection={handleToggleSortDirection}
+            combinedFilter={combinedFilter}
+            onCombinedFilterChange={handleCombinedFilterChange}
+            onSaveFilter={handleSaveFilter}
           />
         )}
 
@@ -2535,6 +2617,8 @@ export function App() {
         onOpenSettings={handleOpenSettings}
         onChangeDefaultReadingMode={handleChangeDefaultReadingMode}
         onOpenShortcutsHelp={() => setShortcutsOpen(true)}
+        savedFilters={savedFilters}
+        onApplySavedFilter={handleApplySavedFilter}
       />
 
       <ShortcutsHelpModal

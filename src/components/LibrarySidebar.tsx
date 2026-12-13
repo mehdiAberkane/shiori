@@ -10,6 +10,7 @@ import {
 import {
   Bookmark,
   Download,
+  Filter,
   FolderPlus,
   HardDrive,
   Home,
@@ -19,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { FolderIndex } from "../lib/explorer";
+import type { SavedFolderFilter } from "../lib/folderFilters";
 import type { AppInfo, FolderEntry, LibrarySummary } from "../types/catalog";
 import { FolderTree } from "./FolderTree";
 
@@ -82,6 +84,10 @@ interface LibrarySidebarProps {
   onToggleHome?: () => void;
   seriesOpen?: boolean;
   onToggleSeries?: () => void;
+  savedFilters?: readonly SavedFolderFilter[];
+  activeSavedFilterId?: string | null;
+  onApplySavedFilter?: (filter: SavedFolderFilter) => void;
+  onDeleteSavedFilter?: (filterId: string) => void;
   newCountsByLibrary?: Readonly<Record<string, number>>;
 }
 
@@ -108,6 +114,10 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onToggleHome,
   seriesOpen = false,
   onToggleSeries,
+  savedFilters = [],
+  activeSavedFilterId = null,
+  onApplySavedFilter,
+  onDeleteSavedFilter,
   newCountsByLibrary,
 }: LibrarySidebarProps) {
   const [sidebarWidth, setSidebarWidth] = useState<number>(
@@ -323,6 +333,48 @@ export const LibrarySidebar = memo(function LibrarySidebar({
           </div>
         )}
       </div>
+
+      {savedFilters.length > 0 && onApplySavedFilter && (
+        <div className="border-t border-zinc-800/80 px-3 py-2.5">
+          <p className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+            Filtres enregistrés
+          </p>
+          <div className="space-y-1">
+            {savedFilters.map((flt) => {
+              const isActive = flt.id === activeSavedFilterId;
+              return (
+                <div
+                  key={flt.id}
+                  className="flex items-center justify-between gap-1"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onApplySavedFilter(flt)}
+                    className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs transition-colors ${
+                      isActive
+                        ? "bg-indigo-500/20 font-medium text-indigo-200"
+                        : "text-zinc-300 hover:bg-zinc-800/70 hover:text-white"
+                    }`}
+                  >
+                    <Filter className="h-3 w-3 shrink-0 text-indigo-400" aria-hidden="true" />
+                    <span className="truncate">{flt.name}</span>
+                  </button>
+                  {onDeleteSavedFilter && (
+                    <button
+                      type="button"
+                      aria-label={`Supprimer le filtre ${flt.name}`}
+                      onClick={() => onDeleteSavedFilter(flt.id)}
+                      className="rounded p-1 text-zinc-500 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {(onToggleHome || onToggleSeries || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
         <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5">

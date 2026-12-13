@@ -85,5 +85,21 @@ describe("SeriesView (SHI-64)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Annuler/i }));
     expect(onUndoReadStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Chapitres/i }));
+    expect(onOpenSeriesFolder).toHaveBeenCalledWith(seriesFolder);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Fermer la notification" }),
+    );
+    expect(onDismissUndo).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "En cours" }));
+    expect(screen.getByText("Berserk")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Filtrer les séries"), {
+      target: { value: "Inexistant" },
+    });
+    expect(screen.getByText("Aucune série correspondante")).toBeTruthy();
   });
 });
