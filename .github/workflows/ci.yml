@@ -81,7 +81,9 @@ jobs:
         run: cargo deny --locked check
 
   benchmarks:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,9 +98,19 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Run indicative performance benchmarks (scan 10k + thumbnails)
+      - name: Run realistic performance benchmarks (scan, rescan, startup, /view, archives)
         working-directory: src-tauri
+        env:
+          SHIORI_BENCH_JSON: ${{ runner.temp }}/perf-results.json
         run: cargo test --locked --test perf_ci -- --ignored --nocapture
+
+      - name: Upload benchmark results artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shiori-perf-results-${{ github.sha }}
+          path: ${{ runner.temp }}/perf-results.json
+          retention-days: 30
+          if-no-files-found: warn
 
   gitleaks:
     runs-on: ubuntu-latest
