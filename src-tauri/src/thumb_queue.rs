@@ -91,6 +91,27 @@ pub struct ThumbnailQueue {
     scheduler: Mutex<SchedulerState>,
     scheduler_cv: Condvar,
     in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
+    view_tokens: Mutex<HashMap<String, Vec<CancellationToken>>>,
+}
+
+/// RAII guard that unregisters a `/view` cancellation token when the request completes.
+pub struct ViewTokenGuard<'a> {
+    queue: &'a ThumbnailQueue,
+    image_id: String,
+    token: CancellationToken,
+}
+
+impl Drop for ViewTokenGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.queue.view_tokens.lock()
+            && let Some(tokens) = map.get_mut(&self.image_id)
+        {
+            tokens.retain(|t| !Arc::ptr_eq(&t.cancelled, &self.token.cancelled));
+            if tokens.is_empty() {
+                map.remove(&self.image_id);
+            }
+        }
+    }
 }
 
 impl Default for ThumbnailQueue {
@@ -124,7 +145,52 @@ impl ThumbnailQueue {
             }),
             scheduler_cv: Condvar::new(),
             in_flight: Mutex::new(HashMap::new()),
+            view_tokens: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Registers a cooperative cancellation token for an in-flight `/view` request so
+    /// abandoned prefetch pages can be cancelled when the user navigates away (SHI-55).
+    #[must_use]
+    pub fn register_view_token(&self, image_id: &str) -> (CancellationToken, ViewTokenGuard<'_>) {
+        let token = CancellationToken::new();
+        {
+            let mut map = self.view_tokens.lock().expect("view tokens poisoned");
+            map.entry(image_id.to_string())
+                .or_default()
+                .push(token.clone());
+        }
+        let guard = ViewTokenGuard {
+            queue: self,
+            image_id: image_id.to_string(),
+            token: token.clone(),
+        };
+        (token, guard)
+    }
+
+    /// Cancels all pending `/view` requests whose `image_id` is not in `keep_image_ids`,
+    /// waking waiting scheduler threads immediately so abandoned pages never start decoding.
+    #[must_use]
+    pub fn cancel_pending_views_except(&self, keep_image_ids: &[String]) -> usize {
+        let mut cancelled_count = 0usize;
+        {
+            let map = self.view_tokens.lock().expect("view tokens poisoned");
+            for (img_id, tokens) in map.iter() {
+                if keep_image_ids.iter().any(|keep| keep == img_id) {
+                    continue;
+                }
+                for token in tokens {
+                    if !token.is_cancelled() {
+                        token.cancel();
+                        cancelled_count += 1;
+                    }
+                }
+            }
+        }
+        if cancelled_count > 0 {
+            self.scheduler_cv.notify_all();
+        }
+        cancelled_count
     }
 
     #[must_use]
@@ -559,5 +625,22 @@ mod tests {
             "AFTER  (ThumbnailQueue LIFO, cap={}): peak_concurrency={pk}, est_peak_ram={peak_ram_after_mib} MiB, visible_tail_latency={lifo_visible_ms:.1} ms",
             queue.max_concurrency()
         );
+    }
+
+    #[test]
+    fn cancel_pending_views_except_cancels_abandoned_and_keeps_active() {
+        let queue = ThumbnailQueue::with_limits(2, 64 * 1024 * 1024);
+        let (tok_keep, _guard_keep) = queue.register_view_token("img_keep");
+        let (tok_drop_1, _guard_drop_1) = queue.register_view_token("img_drop_1");
+        let (tok_drop_2, guard_drop_2) = queue.register_view_token("img_drop_2");
+
+        // Dropping guard_drop_2 unregisters it automatically
+        drop(guard_drop_2);
+
+        let cancelled = queue.cancel_pending_views_except(&["img_keep".to_string()]);
+        assert_eq!(cancelled, 1);
+        assert!(!tok_keep.is_cancelled());
+        assert!(tok_drop_1.is_cancelled());
+        assert!(!tok_drop_2.is_cancelled());
     }
 }

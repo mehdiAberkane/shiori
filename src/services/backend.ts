@@ -575,6 +575,15 @@ export async function dismissTemporarySession(): Promise<void> {
   await invoke<void>("dismiss_temporary_session");
 }
 
+export async function cancelPendingViews(
+  keepImageIds: string[],
+): Promise<number> {
+  if (!isTauri()) {
+    return 0;
+  }
+  return invoke<number>("cancel_pending_views", { keepImageIds });
+}
+
 export async function subscribeExternalOpenEvents(
   handler: (event: ExternalOpenEvent) => void,
 ): Promise<() => void> {

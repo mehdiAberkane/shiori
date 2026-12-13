@@ -61,10 +61,12 @@ import {
   saveReadingComfort,
 } from "../lib/readingComfort";
 import {
+  cancelPendingViews,
   detectImageMargins,
   getImageUrl,
   getViewImageUrl,
 } from "../services/backend";
+import { computeTargetDisplayWidth } from "../lib/viewerScale";
 import { setWindowFullscreen } from "../services/window";
 import type { ImageEntry, PageBookmark } from "../types/catalog";
 import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
@@ -371,7 +373,7 @@ export function ImageViewer({
     onClose();
   }, [isFullscreen, onClose]);
 
-  // Screen-sized display width in physical pixels (halved in double-page mode).
+  // Actual rendered display width in physical pixels for the current fit/reading mode.
   // In `actual` (1:1) mode or for animated GIFs, always serve the original image.
   const resolveDisplayUrl = useCallback(
     (entry: ImageEntry): string => {
@@ -382,16 +384,33 @@ export function ImageViewer({
         typeof window !== "undefined" && window.innerWidth > 0
           ? window.innerWidth
           : 1920;
+      const viewportCssHeight =
+        typeof window !== "undefined" && window.innerHeight > 0
+          ? window.innerHeight
+          : 1080;
       const dpr =
         typeof window !== "undefined" && window.devicePixelRatio > 0
           ? window.devicePixelRatio
           : 1;
-      const divisor = readingMode === "double" ? 2 : 1;
-      const targetWidth = Math.round((viewportCssWidth * dpr) / divisor);
+      const targetWidth = computeTargetDisplayWidth(
+        entry,
+        fitMode,
+        readingMode,
+        viewportCssWidth,
+        viewportCssHeight,
+        dpr,
+      );
       return getViewImageUrl(entry.id, targetWidth, entry);
     },
     [fitMode, readingMode],
   );
+
+  // Cancel abandoned `/view` prefetch generations when the viewer closes or switches folders
+  useEffect(() => {
+    return () => {
+      void cancelPendingViews([]).catch(() => {});
+    };
+  }, [images]);
 
   // Decode target page/spread off-screen before committing display; ignore stale out-of-order decodes
   useEffect(() => {
