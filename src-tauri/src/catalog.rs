@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -45,6 +45,9 @@ const THUMBNAILS_DIR_NAME: &str = "thumbnails";
 pub const TEMP_SESSION_LIBRARY_ID: &str = "lib_temp_session";
 const MAX_WARMED_COVERS_PER_SCAN: usize = 48;
 const PROGRESS_EMIT_STEP: usize = 16;
+/// Maximum number of folders indexed synchronously on the very first load of a newly added
+/// library before handing the remainder off to background indexing (SHI-43).
+pub const INITIAL_FAST_LOAD_FOLDER_LIMIT: usize = 30;
 
 /// Abstraction over the native folder selection dialog so commands never receive
 /// arbitrary filesystem paths from the frontend and tests can simulate picks cleanly.
@@ -675,6 +678,90 @@ impl CatalogService {
         };
         let summary = self.register_and_scan_root(&chosen)?;
         Ok(Some(summary))
+    }
+
+    /// Opens the Rust-side native folder dialog, validates and persists the library root,
+    /// then synchronously scans only the first [`INITIAL_FAST_LOAD_FOLDER_LIMIT`] (30) folders
+    /// in natural BFS order so the UI becomes interactive immediately.
+    ///
+    /// Returns `(summary, has_more)`: when `has_more` is `true`, the caller should trigger
+    /// `rescan_library_with_progress` on a background task to index the remaining folders.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the chosen directory is invalid, overlaps an existing library,
+    /// or cannot be persisted.
+    pub fn add_library_via_dialog_progressive(
+        &self,
+    ) -> Result<Option<(LibraryScanSummary, bool)>, String> {
+        let Some(chosen) = self.picker.pick_folder() else {
+            return Ok(None);
+        };
+        let added_at_ms = now_epoch_ms();
+        let stored = {
+            let mut guard = self.state.write().expect("catalog state poisoned");
+            let stored = validate_online_library_root(&chosen, &guard.libraries, added_at_ms)?;
+            guard.libraries.push(stored.clone());
+            save_stored_libraries_atomic(
+                &self.data_dir.join(LIBRARIES_FILE_NAME),
+                &guard.libraries,
+            )?;
+            stored
+        };
+
+        let (summary, has_more) =
+            self.scan_stored_library_initial_batch(&stored, INITIAL_FAST_LOAD_FOLDER_LIMIT)?;
+        Ok(Some((summary, has_more)))
+    }
+
+    fn scan_stored_library_initial_batch(
+        &self,
+        stored: &StoredLibrary,
+        max_child_folders: usize,
+    ) -> Result<(LibraryScanSummary, bool), String> {
+        let started = Instant::now();
+        let root_meta = fs::symlink_metadata(&stored.canonical_root)
+            .map_err(|_| "library folder is currently unavailable".to_string())?;
+        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            return Err("library root is no longer a regular directory".to_string());
+        }
+
+        let root_modified_ms = root_meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+
+        let max_total_dirs = max_child_folders.saturating_add(1);
+        let (scanned_dirs, has_more) = scan_dirs_bfs_limited(
+            &stored.id,
+            &stored.canonical_root,
+            root_modified_ms,
+            max_total_dirs,
+        );
+
+        let (library_summary, folder_entries, _cover_targets) = {
+            let mut guard = self.state.write().expect("catalog state poisoned");
+            apply_scanned_dirs_to_state(stored, scanned_dirs, true, &mut guard)
+        };
+
+        // Only persist the binary index immediately if this initial batch already covered
+        // the entire library; otherwise the background full rescan will persist it.
+        if !has_more {
+            let _ = self.rescan_library_with_progress(&stored.id, |_| {});
+        }
+
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok((
+            LibraryScanSummary {
+                library: library_summary,
+                folders: folder_entries,
+                scan_duration_ms: elapsed_ms,
+                thumbnails_warmed: 0,
+            },
+            has_more,
+        ))
     }
 
     /// Removes a library by its identifier and persists the updated list.
@@ -2448,6 +2535,205 @@ where
     out
 }
 
+/// Scans up to `max_total_dirs` directories (root + first N folders in natural BFS order)
+/// so the first load of a large library renders immediately while the remainder is indexed
+/// in the background (SHI-43).
+fn scan_dirs_bfs_limited(
+    library_id: &str,
+    root_path: &Path,
+    root_modified_ms: u64,
+    max_total_dirs: usize,
+) -> (Vec<ScannedDir>, bool) {
+    let mut queue: VecDeque<(PathBuf, String, u64)> = VecDeque::new();
+    queue.push_back((root_path.to_path_buf(), String::new(), root_modified_ms));
+
+    let mut out: Vec<ScannedDir> = Vec::with_capacity(max_total_dirs.min(64));
+    let mut has_more = false;
+
+    while let Some((dir_path, rel_norm, dir_modified_ms)) = queue.pop_front() {
+        if out.len() >= max_total_dirs {
+            has_more = true;
+            break;
+        }
+        let Ok(read_dir) = fs::read_dir(&dir_path) else {
+            continue;
+        };
+
+        let mut subdirs: Vec<(PathBuf, String, u64)> = Vec::new();
+        let mut images: Vec<StoredImage> = Vec::new();
+        let mut archive_entries: Vec<(PathBuf, String, String, u64)> = Vec::new();
+
+        for entry in read_dir.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                let Some(sub_name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let sub_rel = if rel_norm.is_empty() {
+                    sub_name.to_string()
+                } else {
+                    format!("{rel_norm}/{sub_name}")
+                };
+                let sub_mtime = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|d| u64::try_from(d.as_millis()).ok())
+                    .unwrap_or(0);
+                subdirs.push((path, sub_rel, sub_mtime));
+                continue;
+            }
+
+            if !file_type.is_file() {
+                continue;
+            }
+
+            if let Some(ext_os) = path.extension().and_then(|e| e.to_str())
+                && is_supported_archive_extension(ext_os)
+                && let Some(archive_name) = path.file_name().and_then(|s| s.to_str())
+                && let Ok(meta) = entry.metadata()
+                && !is_reparse_point(&meta)
+                && meta.len() > 0
+            {
+                let archive_mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|d| u64::try_from(d.as_millis()).ok())
+                    .unwrap_or(0);
+                let archive_name_owned = archive_name.to_string();
+                let archive_rel = if rel_norm.is_empty() {
+                    archive_name_owned.clone()
+                } else {
+                    format!("{rel_norm}/{archive_name_owned}")
+                };
+                archive_entries.push((path, archive_name_owned, archive_rel, archive_mtime));
+                continue;
+            }
+
+            let Some(ext) = supported_extension(&path) else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if is_reparse_point(&meta) {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let size_bytes = meta.len();
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| u64::try_from(d.as_millis()).ok())
+                .unwrap_or(0);
+            let img_rel = if rel_norm.is_empty() {
+                file_name.to_string()
+            } else {
+                format!("{rel_norm}/{file_name}")
+            };
+            let image_id = CompactImageId::from_hash_input(&format!("{library_id}:{img_rel}"));
+            images.push(StoredImage {
+                id: image_id,
+                name: Box::from(file_name),
+                extension: ext,
+                size_bytes,
+                modified_ms,
+                is_animated_gif: false,
+                gif_checked: ext != "gif",
+                width: None,
+                height: None,
+                archive_entry_index: None,
+            });
+        }
+
+        images.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        let dir_added_at_ms = fs::metadata(&dir_path).ok().map_or(dir_modified_ms, |m| {
+            extract_added_at_ms(&m, dir_modified_ms)
+        });
+        let name = dir_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let folder_id = hash_prefixed_id("fld", &format!("{library_id}:{rel_norm}"));
+        out.push(ScannedDir {
+            folder_id,
+            name,
+            relative_path: rel_norm,
+            dir_modified_ms,
+            dir_added_at_ms,
+            images: Arc::new(images),
+        });
+
+        archive_entries.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+        for (arc_path, arc_name, arc_rel, arc_mtime) in archive_entries {
+            if out.len() >= max_total_dirs {
+                has_more = true;
+                break;
+            }
+            if let Ok(entries) = inspect_archive(&arc_path)
+                && !entries.is_empty()
+            {
+                let arc_imgs: Vec<StoredImage> = entries
+                    .into_iter()
+                    .map(|item| {
+                        let img_id = CompactImageId::from_hash_input(&format!(
+                            "{library_id}:{arc_rel}::{}",
+                            item.internal_name
+                        ));
+                        StoredImage {
+                            id: img_id,
+                            name: Box::from(item.display_name),
+                            extension: item.extension,
+                            size_bytes: item.uncompressed_bytes,
+                            modified_ms: arc_mtime,
+                            is_animated_gif: false,
+                            gif_checked: item.extension != "gif",
+                            width: None,
+                            height: None,
+                            archive_entry_index: Some(item.entry_index),
+                        }
+                    })
+                    .collect();
+                let arc_added = fs::metadata(&arc_path)
+                    .ok()
+                    .map_or(arc_mtime, |m| extract_added_at_ms(&m, arc_mtime));
+                let arc_folder_id = hash_prefixed_id("fld", &format!("{library_id}:{arc_rel}"));
+                out.push(ScannedDir {
+                    folder_id: arc_folder_id,
+                    name: arc_name,
+                    relative_path: arc_rel,
+                    dir_modified_ms: arc_mtime,
+                    dir_added_at_ms: arc_added,
+                    images: Arc::new(arc_imgs),
+                });
+            }
+        }
+
+        subdirs.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+        for sub in subdirs {
+            if out.len() + queue.len() >= max_total_dirs {
+                has_more = true;
+                break;
+            }
+            queue.push_back(sub);
+        }
+    }
+
+    (out, has_more)
+}
+
 fn static_extension(ext: &str) -> &'static str {
     SUPPORTED_IMAGE_EXTENSIONS
         .iter()
@@ -3849,5 +4135,46 @@ mod tests {
                 .is_err(),
             "temporary session should be cleared after promotion"
         );
+    }
+
+    #[test]
+    fn initial_progressive_load_returns_first_30_folders_then_completes_in_background() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("BigMangaLib");
+        fs::create_dir_all(&lib_root).expect("lib_root");
+
+        for i in 1..=45u32 {
+            let ch = lib_root.join(format!("Chapitre {i:02}"));
+            fs::create_dir_all(&ch).expect("ch");
+            write_tiny_png(&ch.join("01.png"));
+        }
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(lib_root)])))
+                .expect("init catalog");
+        let (initial, has_more) = service
+            .add_library_via_dialog_progressive()
+            .expect("progressive add")
+            .expect("picked");
+
+        assert!(has_more, "45 folders must trigger background continuation");
+        // Root + 30 child folders = 31 entries
+        assert_eq!(initial.folders.len(), INITIAL_FAST_LOAD_FOLDER_LIMIT + 1);
+        assert!(
+            initial.folders.iter().any(|f| f.name == "Chapitre 01"),
+            "first natural chapters must be included in initial batch"
+        );
+        assert!(
+            initial.folders.iter().any(|f| f.name == "Chapitre 30"),
+            "30th natural chapter must be included in initial batch"
+        );
+
+        // Background full rescan completes the remaining 15 folders
+        let full = service
+            .rescan_library(&initial.library.id)
+            .expect("background full rescan");
+        assert_eq!(full.folders.len(), 46);
+        assert!(full.folders.iter().any(|f| f.name == "Chapitre 45"));
     }
 }
