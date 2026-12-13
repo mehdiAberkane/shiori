@@ -118,4 +118,51 @@ describe("LibrarySidebar mouse resizing", () => {
     fireEvent.keyDown(handle, { key: "Enter" });
     expect(aside?.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH}px`);
   });
+
+  it("renders saved filters and supports applying and deleting them", () => {
+    const onApply = vi.fn();
+    const onDelete = vi.fn();
+    const saved = [
+      {
+        id: "flt_1",
+        name: "Non lus 4★+",
+        criteria: {
+          status: "unread" as const,
+          tags: ["Seinen"],
+          minRating: 4,
+          favoritesOnly: false,
+          addedWithinDays: null,
+        },
+      },
+    ];
+    render(
+      <LibrarySidebar
+        info={null}
+        libraries={[]}
+        selectedLibraryId={null}
+        busy={false}
+        folderIndex={buildFolderIndex([])}
+        currentFolderId={null}
+        expandedIds={new Set()}
+        onAddLibrary={vi.fn()}
+        onSelectLibrary={vi.fn()}
+        onRescanLibrary={vi.fn()}
+        onRemoveLibrary={vi.fn()}
+        onToggleExpand={vi.fn()}
+        onSelectFolder={vi.fn()}
+        savedFilters={saved}
+        activeSavedFilterId="flt_1"
+        onApplySavedFilter={onApply}
+        onDeleteSavedFilter={onDelete}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Non lus 4★+" }));
+    expect(onApply).toHaveBeenCalledWith(saved[0]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Supprimer le filtre Non lus 4★+" }),
+    );
+    expect(onDelete).toHaveBeenCalledWith("flt_1");
+  });
 });
