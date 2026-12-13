@@ -42,12 +42,12 @@ describe("Quick copy for folders and images (SHI-41)", () => {
     ).toBeTruthy();
 
     // Open Berserk -> first child folder -> Viewer -> click "Copie rapide de l'image"
-    await user.click(berserkBtn);
+    await user.dblClick(berserkBtn);
     const subGrid = await screen.findByTestId("virtualized-folder-grid");
     const firstSubFolder = within(subGrid).getAllByRole("button", {
       name: /^Couverture de /i,
     })[0];
-    await user.click(firstSubFolder);
+    await user.dblClick(firstSubFolder);
     const readBtn = await screen.findByRole("button", { name: /Lire le chapitre/i });
     await user.click(readBtn);
 

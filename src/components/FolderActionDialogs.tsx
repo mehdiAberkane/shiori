@@ -26,6 +26,7 @@ export interface FolderContextMenuState {
 interface FolderContextMenuProps {
   menu: FolderContextMenuState;
   hasClipboard: boolean;
+  selectedCount?: number;
   onClose: () => void;
   onCopy: (folder: FolderEntry) => void;
   onCut: (folder: FolderEntry) => void;
@@ -41,6 +42,7 @@ interface FolderContextMenuProps {
 export const FolderContextMenu = memo(function FolderContextMenu({
   menu,
   hasClipboard,
+  selectedCount = 1,
   onClose,
   onCopy,
   onCut,
@@ -201,7 +203,9 @@ export const FolderContextMenu = memo(function FolderContextMenu({
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition-colors hover:bg-rose-500/15"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Mettre à la corbeille
+            {selectedCount > 1
+              ? `Mettre à la corbeille (${selectedCount} dossiers)`
+              : "Mettre à la corbeille"}
           </button>
         </>
       )}
@@ -288,26 +292,38 @@ export function RenameFolderDialog({
 
 interface TrashConfirmDialogProps {
   folder: FolderEntry;
+  extraFolders?: readonly FolderEntry[];
   onCancel: () => void;
   onConfirm: () => void;
 }
 
 export function TrashConfirmDialog({
   folder,
+  extraFolders = [],
   onCancel,
   onConfirm,
 }: TrashConfirmDialogProps) {
+  const allFolders = [folder, ...extraFolders];
+  const isBatch = allFolders.length > 1;
+  const totalImages = allFolders.reduce((acc, f) => acc + f.totalImageCount, 0);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Mettre ${folder.name} à la corbeille`}
+      aria-label={
+        isBatch
+          ? `Mettre ${allFolders.length} dossiers à la corbeille`
+          : `Mettre ${folder.name} à la corbeille`
+      }
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-white">
-            Envoyer à la corbeille ?
+            {isBatch
+              ? `Envoyer ${allFolders.length} dossiers à la corbeille ?`
+              : "Envoyer à la corbeille ?"}
           </h2>
           <button
             type="button"
@@ -318,15 +334,43 @@ export function TrashConfirmDialog({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-3 text-xs leading-relaxed text-zinc-300">
-          Le dossier <strong className="text-white">« {folder.name} »</strong>{" "}
-          contenant{" "}
-          <strong className="text-rose-300">
-            {folder.totalImageCount}{" "}
-            {folder.totalImageCount > 1 ? "fichiers images" : "fichier image"}
-          </strong>{" "}
-          sera déplacé vers la corbeille Windows (récupérable).
-        </p>
+        {isBatch ? (
+          <div className="mt-3 space-y-2 text-xs leading-relaxed text-zinc-300">
+            <p>
+              <strong className="text-white">
+                {allFolders.length} dossiers
+              </strong>{" "}
+              contenant{" "}
+              <strong className="text-rose-300">
+                {totalImages}{" "}
+                {totalImages > 1 ? "fichiers images" : "fichier image"}
+              </strong>{" "}
+              seront déplacés vers la corbeille Windows (récupérables).
+            </p>
+            <ul className="max-h-28 space-y-0.5 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 px-2.5 py-1.5 text-[11px] text-zinc-400">
+              {allFolders.slice(0, 6).map((item) => (
+                <li key={item.id} className="truncate">
+                  • {item.name}
+                </li>
+              ))}
+              {allFolders.length > 6 && (
+                <li className="text-zinc-500">
+                  … et {allFolders.length - 6} autre(s)
+                </li>
+              )}
+            </ul>
+          </div>
+        ) : (
+          <p className="mt-3 text-xs leading-relaxed text-zinc-300">
+            Le dossier <strong className="text-white">« {folder.name} »</strong>{" "}
+            contenant{" "}
+            <strong className="text-rose-300">
+              {folder.totalImageCount}{" "}
+              {folder.totalImageCount > 1 ? "fichiers images" : "fichier image"}
+            </strong>{" "}
+            sera déplacé vers la corbeille Windows (récupérable).
+          </p>
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"

@@ -28,7 +28,7 @@ describe("Folder listing scroll position persistence (SHI-75)", () => {
     // Open a subfolder (e.g. "One Piece" or first folder card inside the grid)
     const folderButtons = grid.querySelectorAll("button");
     expect(folderButtons.length).toBeGreaterThan(0);
-    fireEvent.click(folderButtons[0]);
+    fireEvent.dblClick(folderButtons[0]);
 
     // Wait for navigation (Back button becomes enabled)
     const backBtn = await screen.findByRole("button", {

@@ -39,7 +39,7 @@ describe("Real-time library watcher badges and notifications (SHI-29)", () => {
     expect(newBadges[0].textContent).toBe("Nouveau");
 
     // Opening the folder clears its "Nouveau" badge and library counter
-    await user.click(
+    await user.dblClick(
       within(grid).getByRole("button", { name: /^Couverture de Berserk/i }),
     );
     expect(screen.queryByTestId("library-new-count-lib_demo_mangas")).toBeNull();
@@ -51,11 +51,11 @@ describe("Real-time library watcher badges and notifications (SHI-29)", () => {
 
     // Navigate into Berserk -> Tome 01 and open the viewer
     const grid = await screen.findByTestId("virtualized-folder-grid");
-    await user.click(
+    await user.dblClick(
       within(grid).getByRole("button", { name: /^Couverture de Berserk/i }),
     );
     const berserkGrid = await screen.findByTestId("virtualized-folder-grid");
-    await user.click(
+    await user.dblClick(
       within(berserkGrid).getByRole("button", { name: /^Couverture de Arc Âge d'Or/i }),
     );
     const readBtn = await screen.findByRole("button", { name: /Lire/i });

@@ -26,12 +26,12 @@ describe("Page bookmarks and 'Mes marque-pages' view (SHI-31)", () => {
 
     // Open Berserk -> first readable chapter -> Viewer
     const grid = await screen.findByTestId("virtualized-folder-grid");
-    await user.click(within(grid).getByRole("button", { name: /^Couverture de Berserk/i }));
+    await user.dblClick(within(grid).getByRole("button", { name: /^Couverture de Berserk/i }));
     const subGrid = await screen.findByTestId("virtualized-folder-grid");
     const firstChapter = within(subGrid).getAllByRole("button", {
       name: /^Couverture de /i,
     })[0];
-    await user.click(firstChapter);
+    await user.dblClick(firstChapter);
     await user.click(await screen.findByRole("button", { name: /Lire le chapitre/i }));
 
     const viewer = await screen.findByRole("dialog", { name: /Visionneuse/i });
