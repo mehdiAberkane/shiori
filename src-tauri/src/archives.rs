@@ -3,7 +3,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use crate::natural_sort::natural_cmp;
@@ -21,6 +22,8 @@ const RATIO_CHECK_MIN_UNCOMPRESSED_BYTES: u64 = 1024 * 1024;
 pub const SOLID_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum number of `.7z` archives retained concurrently in the solid cache.
 pub const SOLID_CACHE_MAX_ARCHIVES: usize = 2;
+const EARLY_STOP_SENTINEL: &str = "__shiori_7z_early_stop__";
+static SEVENZ_DECOMPRESS_PASSES: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveImageEntry {
@@ -322,6 +325,32 @@ fn solid_cache() -> &'static Mutex<SolidArchiveCache> {
     CACHE.get_or_init(|| Mutex::new(SolidArchiveCache::default()))
 }
 
+fn per_archive_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("per-archive lock table poisoned");
+    if guard.len() > 256 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        guard
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+fn validate_7z_total_ratio(total_uncompressed: u64, archive_file_size: u64) -> Result<(), String> {
+    if total_uncompressed >= RATIO_CHECK_MIN_UNCOMPRESSED_BYTES {
+        let denom = archive_file_size.max(1);
+        if total_uncompressed / denom > MAX_COMPRESSION_RATIO {
+            return Err(format!(
+                "7z archive exceeds maximum compression ratio ({total_uncompressed}/{denom})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn build_solid_cache_key(path: &Path) -> Option<SolidCacheKey> {
     let meta = fs::metadata(path).ok()?;
     let modified_ms = meta
@@ -382,6 +411,10 @@ pub fn inspect_7z_archive(archive_path: &Path) -> Result<Vec<ArchiveImageEntry>,
 fn inspect_7z_archive_inner(archive_path: &Path) -> Result<Vec<ArchiveImageEntry>, String> {
     let mut file =
         File::open(archive_path).map_err(|e| format!("failed to open 7z archive: {e}"))?;
+    let archive_file_size = file
+        .metadata()
+        .map_err(|e| format!("failed to stat 7z archive: {e}"))?
+        .len();
     let archive = sevenz_rust2::Archive::read(&mut file, &sevenz_rust2::Password::empty())
         .map_err(|e| {
             let msg = e.to_string();
@@ -417,11 +450,7 @@ fn inspect_7z_archive_inner(archive_path: &Path) -> Result<Vec<ArchiveImageEntry
         }
 
         let uncompressed = entry.size;
-        if uncompressed > MAX_ENTRY_UNCOMPRESSED_BYTES {
-            return Err(format!(
-                "archive entry exceeds maximum allowed size ({uncompressed} > {MAX_ENTRY_UNCOMPRESSED_BYTES} bytes)"
-            ));
-        }
+        validate_entry_bounds(uncompressed, archive_file_size)?;
         total_uncompressed = total_uncompressed
             .checked_add(uncompressed)
             .ok_or_else(|| "archive total uncompressed size overflow".to_string())?;
@@ -456,25 +485,31 @@ fn inspect_7z_archive_inner(archive_path: &Path) -> Result<Vec<ArchiveImageEntry
         });
     }
 
+    validate_7z_total_ratio(total_uncompressed, archive_file_size)?;
     images.sort_by(|a, b| natural_cmp(&a.internal_name, &b.internal_name));
     Ok(images)
 }
 
-/// Reads a single image entry from a `.7z`/`.cb7` archive into memory, caching the solid
-/// archive's image entries in a bounded LRU cache so sequential page turns avoid repeated
-/// solid-block decompression.
+/// Reads a single image entry from a `.7z`/`.cb7` archive into memory, serializing
+/// decompression per archive and caching a sliding window of pages in a bounded LRU cache
+/// so sequential page turns avoid repeated solid-block decompression.
 ///
 /// # Errors
 ///
-/// Returns an error if the archive or entry is invalid, encrypted, oversized, or corrupted.
+/// Returns an error if the archive or entry is invalid, encrypted, oversized, exceeds the
+/// compression-ratio guard, or is corrupted.
 pub fn read_7z_entry_bytes(archive_path: &Path, entry_index: usize) -> Result<Vec<u8>, String> {
     catch_unwind(AssertUnwindSafe(|| {
-        read_7z_entry_bytes_inner(archive_path, entry_index)
+        read_7z_entry_bytes_with_budget(archive_path, entry_index, SOLID_CACHE_MAX_BYTES)
     }))
     .map_err(|_| "7z archive decompression panicked on malformed data".to_string())?
 }
 
-fn read_7z_entry_bytes_inner(archive_path: &Path, entry_index: usize) -> Result<Vec<u8>, String> {
+fn read_7z_entry_bytes_with_budget(
+    archive_path: &Path,
+    entry_index: usize,
+    window_budget_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let cache_key = build_solid_cache_key(archive_path);
     if let Some(ref key) = cache_key
         && let Ok(mut guard) = solid_cache().lock()
@@ -483,108 +518,161 @@ fn read_7z_entry_bytes_inner(archive_path: &Path, entry_index: usize) -> Result<
         return Ok(hit);
     }
 
+    // Serialize decompression per archive so concurrent prefetch/thumbnail requests
+    // never decompress the same solid block twice in parallel (SHI-50).
+    let archive_mutex = per_archive_lock(archive_path);
+    let _archive_guard = archive_mutex
+        .lock()
+        .map_err(|_| "archive decompression lock poisoned".to_string())?;
+
+    // Double-check cache after acquiring the per-archive lock.
+    if let Some(ref key) = cache_key
+        && let Ok(mut guard) = solid_cache().lock()
+        && let Some(hit) = guard.get(key, entry_index)
+    {
+        return Ok(hit);
+    }
+
+    let archive_file_size = fs::metadata(archive_path)
+        .map_err(|e| format!("failed to stat 7z archive: {e}"))?
+        .len();
+
     let mut reader =
         sevenz_rust2::ArchiveReader::open(archive_path, sevenz_rust2::Password::empty())
             .map_err(|e| format!("failed to open 7z archive: {e}"))?;
 
-    let entry_count = reader.archive().files.len();
-    if entry_index >= entry_count {
+    let files = &reader.archive().files;
+    if files.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(format!(
+            "archive exceeds maximum entry count ({} > {MAX_ARCHIVE_ENTRIES})",
+            files.len()
+        ));
+    }
+    if entry_index >= files.len() {
         return Err("archive entry index out of bounds".to_string());
     }
 
+    let mut total_declared: u64 = 0;
+    let mut name_to_index: HashMap<String, usize> = HashMap::with_capacity(files.len());
+    for (idx, f) in files.iter().enumerate() {
+        if !f.is_directory && f.has_stream {
+            total_declared = total_declared
+                .checked_add(f.size)
+                .ok_or_else(|| "archive total uncompressed size overflow".to_string())?;
+            name_to_index.entry(f.name().to_string()).or_insert(idx);
+        }
+    }
+    if total_declared > MAX_ARCHIVE_TOTAL_UNCOMPRESSED_BYTES {
+        return Err(format!(
+            "archive exceeds maximum total uncompressed size ({total_declared} bytes)"
+        ));
+    }
+    validate_7z_total_ratio(total_declared, archive_file_size)?;
+
+    let target_name = files[entry_index].name().to_string();
+    if !is_safe_archive_entry_name(&target_name) {
+        return Err("unsafe archive entry path rejected".to_string());
+    }
+
+    SEVENZ_DECOMPRESS_PASSES.fetch_add(1, Ordering::Relaxed);
+
     let mut target_bytes: Option<Vec<u8>> = None;
-    let mut cached_entries: HashMap<usize, Vec<u8>> = HashMap::new();
-    let mut cached_total_bytes: usize = 0;
-    let mut cacheable = true;
-    let mut current_idx: usize = 0;
+    let mut window_entries: HashMap<usize, Vec<u8>> = HashMap::new();
+    let mut window_total_bytes: usize = 0;
 
-    reader
-        .for_each_entries(|entry, stream| {
-            let idx = current_idx;
-            current_idx += 1;
-
-            if entry.is_directory || !entry.has_stream {
-                return Ok(true);
+    let iter_res = reader.for_each_entries(|entry, stream| {
+        if entry.is_directory || !entry.has_stream {
+            return Ok(true);
+        }
+        let raw_name = entry.name();
+        let is_target = raw_name == target_name;
+        if !is_safe_archive_entry_name(raw_name) {
+            if is_target {
+                return Err(sevenz_rust2::Error::Other(
+                    "unsafe archive entry path rejected".into(),
+                ));
             }
-            let raw_name = entry.name();
-            if !is_safe_archive_entry_name(raw_name) {
-                if idx == entry_index {
-                    return Err(sevenz_rust2::Error::Other(
-                        "unsafe archive entry path rejected".into(),
-                    ));
-                }
-                return Ok(true);
+            return Ok(true);
+        }
+
+        // Before reaching the target entry, skip allocating memory for earlier entries
+        // so the full sliding-window budget is reserved for the target + forward look-ahead.
+        if !is_target && target_bytes.is_none() {
+            return Ok(true);
+        }
+
+        let mapped_idx = name_to_index.get(raw_name).copied();
+        let file_name = raw_name.rsplit(['/', '\\']).next().unwrap_or(raw_name);
+        let is_supported_image = Path::new(file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|ext| static_image_extension(&ext).is_some());
+
+        if !is_target && !is_supported_image {
+            return Ok(true);
+        }
+
+        if entry.size > MAX_ENTRY_UNCOMPRESSED_BYTES {
+            if is_target {
+                return Err(sevenz_rust2::Error::Other(
+                    "archive entry exceeds maximum allowed size".into(),
+                ));
             }
+            return Ok(true);
+        }
 
-            let file_name = raw_name.rsplit(['/', '\\']).next().unwrap_or(raw_name);
-            let is_supported_image = Path::new(file_name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase)
-                .is_some_and(|ext| static_image_extension(&ext).is_some());
+        // Once we already have the target and the next look-ahead page would exceed the
+        // sliding-window budget, stop the entire 7z traversal immediately via sentinel error
+        // (in sevenz-rust2, Ok(false) only skips the current solid block).
+        if target_bytes.is_some()
+            && window_total_bytes.saturating_add(usize::try_from(entry.size).unwrap_or(usize::MAX))
+                > window_budget_bytes
+        {
+            return Err(sevenz_rust2::Error::Other(EARLY_STOP_SENTINEL.into()));
+        }
 
-            let should_read = idx == entry_index || (cacheable && is_supported_image);
-            if !should_read {
-                return Ok(true);
+        let reserve = usize::try_from(entry.size.min(8 * 1024 * 1024)).unwrap_or(0);
+        let mut buf = Vec::with_capacity(reserve);
+        stream
+            .take(MAX_ENTRY_UNCOMPRESSED_BYTES + 1)
+            .read_to_end(&mut buf)?;
+
+        if (buf.len() as u64) > MAX_ENTRY_UNCOMPRESSED_BYTES {
+            if is_target {
+                return Err(sevenz_rust2::Error::Other(
+                    "archive entry actual decompressed size exceeds limit".into(),
+                ));
             }
+            return Ok(true);
+        }
 
-            if entry.size > MAX_ENTRY_UNCOMPRESSED_BYTES {
-                if idx == entry_index {
-                    return Err(sevenz_rust2::Error::Other(
-                        "archive entry exceeds maximum allowed size".into(),
-                    ));
-                }
-                cacheable = false;
-                cached_entries.clear();
-                return Ok(true);
-            }
+        if is_target {
+            target_bytes = Some(buf.clone());
+        }
 
-            let reserve = usize::try_from(entry.size.min(8 * 1024 * 1024)).unwrap_or(0);
-            let mut buf = Vec::with_capacity(reserve);
-            stream
-                .take(MAX_ENTRY_UNCOMPRESSED_BYTES + 1)
-                .read_to_end(&mut buf)?;
+        if is_supported_image
+            && let Some(idx) = mapped_idx
+            && window_total_bytes.saturating_add(buf.len()) <= window_budget_bytes
+        {
+            window_total_bytes = window_total_bytes.saturating_add(buf.len());
+            window_entries.insert(idx, buf);
+        }
+        Ok(true)
+    });
 
-            if (buf.len() as u64) > MAX_ENTRY_UNCOMPRESSED_BYTES {
-                if idx == entry_index {
-                    return Err(sevenz_rust2::Error::Other(
-                        "archive entry actual decompressed size exceeds limit".into(),
-                    ));
-                }
-                cacheable = false;
-                cached_entries.clear();
-                return Ok(true);
-            }
+    if let Err(err) = iter_res {
+        let msg = err.to_string();
+        if !msg.contains(EARLY_STOP_SENTINEL) {
+            return Err(format!("failed to decompress 7z entry: {msg}"));
+        }
+    }
 
-            if idx == entry_index {
-                target_bytes = Some(buf.clone());
-            }
-
-            if cacheable && is_supported_image {
-                let next_total = cached_total_bytes.saturating_add(buf.len());
-                if next_total <= SOLID_CACHE_MAX_BYTES {
-                    cached_entries.insert(idx, buf);
-                    cached_total_bytes = next_total;
-                } else {
-                    cacheable = false;
-                    cached_entries.clear();
-                    cached_total_bytes = 0;
-                    if target_bytes.is_some() {
-                        // Stop early once we already have our target and cannot cache the whole solid archive.
-                        return Ok(false);
-                    }
-                }
-            }
-            Ok(true)
-        })
-        .map_err(|e| format!("failed to decompress 7z entry: {e}"))?;
-
-    if cacheable
-        && !cached_entries.is_empty()
+    if !window_entries.is_empty()
         && let Some(key) = cache_key
         && let Ok(mut guard) = solid_cache().lock()
     {
-        guard.insert(key, cached_entries, cached_total_bytes);
+        guard.insert(key, window_entries, window_total_bytes);
     }
 
     target_bytes.ok_or_else(|| "archive entry not found".to_string())
@@ -699,5 +787,72 @@ mod tests {
         let p10 = read_archive_entry_bytes(&archive_path, entries[2].entry_index)
             .expect("read 7z page 10 (solid cache hit)");
         assert_eq!(p10, b"sevenz-png-10");
+    }
+
+    #[test]
+    fn rejects_7z_archive_with_high_compression_ratio() {
+        let dir = tempdir().expect("tempdir");
+        let bomb_path = dir.path().join("bomb.7z");
+        // 2 MiB of zeros compresses to a few hundred bytes (> 100x ratio)
+        let zeros = vec![0u8; 2 * 1024 * 1024];
+        {
+            let mut writer =
+                sevenz_rust2::ArchiveWriter::create(&bomb_path).expect("create 7z bomb");
+            let mut entry = sevenz_rust2::ArchiveEntry::new_file("01.png");
+            entry.size = zeros.len() as u64;
+            writer
+                .push_archive_entry(entry, Some(std::io::Cursor::new(zeros.as_slice())))
+                .expect("push bomb entry");
+            writer.finish().expect("finish 7z bomb");
+        }
+
+        let err = inspect_archive(&bomb_path).expect_err("must reject high-ratio 7z bomb");
+        assert!(
+            err.contains("compression ratio"),
+            "unexpected error for 7z bomb: {err}"
+        );
+    }
+
+    #[test]
+    fn sliding_window_caches_pages_beyond_budget_without_re_decompressing_each_page() {
+        let dir = tempdir().expect("tempdir");
+        let archive_path = dir.path().join("LargeVolume.7z");
+
+        // 6 incompressible-ish pages of 32 KiB each (192 KiB total > 100 KiB test budget)
+        let payloads: Vec<Vec<u8>> = (0..6u8)
+            .map(|p| {
+                (0usize..(32 * 1024))
+                    .map(|i| ((i.wrapping_mul(31) ^ (usize::from(p) * 97)) & 0xff) as u8)
+                    .collect()
+            })
+            .collect();
+        {
+            let mut writer = sevenz_rust2::ArchiveWriter::create(&archive_path).expect("create 7z");
+            for (i, payload) in payloads.iter().enumerate() {
+                let mut entry = sevenz_rust2::ArchiveEntry::new_file(&format!("page_{i:02}.png"));
+                entry.size = payload.len() as u64;
+                writer
+                    .push_archive_entry(entry, Some(std::io::Cursor::new(payload.as_slice())))
+                    .expect("push page");
+            }
+            writer.finish().expect("finish");
+        }
+
+        let entries = inspect_archive(&archive_path).expect("inspect large 7z");
+        assert_eq!(entries.len(), 6);
+
+        let before_passes = SEVENZ_DECOMPRESS_PASSES.load(Ordering::Relaxed);
+        let budget = 100 * 1024; // Fits 3 pages (96 KiB) per sliding window
+        for (i, entry) in entries.iter().enumerate() {
+            let bytes = read_7z_entry_bytes_with_budget(&archive_path, entry.entry_index, budget)
+                .expect("read page");
+            assert_eq!(bytes, payloads[i]);
+        }
+        let passes = SEVENZ_DECOMPRESS_PASSES.load(Ordering::Relaxed) - before_passes;
+        // 6 pages with 3-page sliding window -> only 2 decompression passes (not 6!)
+        assert!(
+            passes <= 2,
+            "expected at most 2 sliding-window decompression passes for 6 pages, got {passes}"
+        );
     }
 }
