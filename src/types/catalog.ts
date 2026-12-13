@@ -205,3 +205,15 @@ export interface BackupSummary {
   bookmarkCount: number;
   exportedAtMs: number;
 }
+
+export interface ComicInfo {
+  series?: string;
+  number?: string;
+  title?: string;
+  writer?: string;
+  summary?: string;
+  manga?: string;
+  readingDirection?: "rtl" | "ltr";
+  year?: number;
+  genre?: string;
+}

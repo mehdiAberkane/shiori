@@ -1,16 +1,18 @@
 import { useState } from "react";
-import { Plus, Star, Tag, X } from "lucide-react";
+import { BookOpen, Plus, Star, Tag, X } from "lucide-react";
 import {
   TAG_COLOR_OPTIONS,
   type TagColorKey,
   getTagBadgeClass,
 } from "../lib/folderTags";
+import type { ComicInfo } from "../types/catalog";
 
 interface FolderMetadataBarProps {
   folderName: string;
   rating: number | undefined;
   tags: readonly string[];
   tagColors: Readonly<Record<string, string>>;
+  comicInfo?: ComicInfo | null;
   onChangeRating: (rating: number | null) => void;
   onAddTag: (tag: string, color: TagColorKey) => void;
   onRemoveTag: (tag: string) => void;
@@ -21,6 +23,7 @@ export function FolderMetadataBar({
   rating,
   tags,
   tagColors,
+  comicInfo,
   onChangeRating,
   onAddTag,
   onRemoveTag,
@@ -53,7 +56,8 @@ export function FolderMetadataBar({
   };
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/70 bg-zinc-900/30 px-6 py-2">
+    <div className="flex flex-col border-b border-zinc-800/70 bg-zinc-900/30 px-6 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-2">
         <span className="text-[11px] font-medium text-zinc-400">Note :</span>
         <div
@@ -164,6 +168,39 @@ export function FolderMetadataBar({
           </button>
         </div>
       </div>
+      </div>
+
+      {comicInfo && (
+        <div
+          aria-label="Métadonnées ComicInfo"
+          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-zinc-800/60 pt-2 text-[11px] text-zinc-300"
+        >
+          <span className="inline-flex items-center gap-1 font-medium text-indigo-300">
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            {comicInfo.series ?? folderName}
+            {comicInfo.number ? ` #${comicInfo.number}` : ""}
+          </span>
+          {comicInfo.title && (
+            <span className="text-zinc-200">{comicInfo.title}</span>
+          )}
+          {comicInfo.writer && (
+            <span className="text-zinc-400">Par {comicInfo.writer}</span>
+          )}
+          {comicInfo.year && (
+            <span className="text-zinc-500">({comicInfo.year})</span>
+          )}
+          {comicInfo.readingDirection === "rtl" && (
+            <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+              Manga (droite → gauche)
+            </span>
+          )}
+          {comicInfo.summary && (
+            <p className="w-full truncate text-zinc-400" title={comicInfo.summary}>
+              {comicInfo.summary}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

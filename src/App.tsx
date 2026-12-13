@@ -99,6 +99,7 @@ import {
   exportFolderViaDialog,
   exportReadingDataViaDialog,
   getAppInfo,
+  getFolderComicInfo,
   getAppSettings,
   getQuickCopyDestination,
   getThumbnailCacheStats,
@@ -138,6 +139,7 @@ import {
 } from "./services/backend";
 import {
   DEFAULT_APP_SETTINGS,
+  type ComicInfo,
   type DefaultReadingMode,
   type ExternalOpenEvent,
   type FolderClipboard,
@@ -214,6 +216,9 @@ export function App() {
     loadSavedFilters,
   );
   const [activeSavedFilterId, setActiveSavedFilterId] = useState<string | null>(
+    null,
+  );
+  const [currentComicInfo, setCurrentComicInfo] = useState<ComicInfo | null>(
     null,
   );
   const [newFolderIdsByLibrary, setNewFolderIdsByLibrary] = useState<
@@ -2101,6 +2106,29 @@ export function App() {
     }
   }, []);
 
+  useEffect(() => {
+    const folderId = currentFolder?.id ?? null;
+    if (!folderId) {
+      setCurrentComicInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void getFolderComicInfo(folderId)
+      .then((info) => {
+        if (!cancelled) {
+          setCurrentComicInfo(info);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCurrentComicInfo(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFolder?.id]);
+
   const handleCombinedFilterChange = useCallback(
     (next: FolderFilterCriteria) => {
       setCombinedFilter(next);
@@ -2405,6 +2433,7 @@ export function App() {
             rating={metadataByFolder[currentFolder.id]?.rating}
             tags={metadataByFolder[currentFolder.id]?.tags ?? []}
             tagColors={tagColors}
+            comicInfo={currentComicInfo}
             onChangeRating={(r) => void handleSetCurrentFolderRating(r)}
             onAddTag={(tag, color) => void handleAddCurrentFolderTag(tag, color)}
             onRemoveTag={(tag) => void handleRemoveCurrentFolderTag(tag)}
@@ -2664,7 +2693,10 @@ export function App() {
           images={images}
           initialIndex={viewerPageIndex}
           defaultReadingMode={appSettings.defaultReadingMode}
-          defaultReadingDirection={appSettings.defaultReadingDirection}
+          defaultReadingDirection={
+            currentComicInfo?.readingDirection ??
+            appSettings.defaultReadingDirection
+          }
           defaultFitMode={appSettings.defaultFitMode}
           defaultIsolateCover={appSettings.isolateCover}
           defaultOpenFullscreen={appSettings.openViewerFullscreen}
