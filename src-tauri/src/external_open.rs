@@ -51,6 +51,14 @@ fn is_unc_or_device_path(raw: &str) -> bool {
     raw.starts_with(r"\\") || raw.starts_with("//")
 }
 
+/// Checks whether a canonicalized path resolved to a UNC network share (for example,
+/// a mapped Windows network drive `Z:\...` canonicalizes to `\\?\UNC\server\share\...`).
+#[must_use]
+pub fn is_canonical_unc_path(canonical: &Path) -> bool {
+    let raw = canonical.to_string_lossy();
+    raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\?\unc\")
+}
+
 /// Extracts the first positional CLI argument (skipping `argv[0]`), ignoring empty entries.
 #[must_use]
 pub fn extract_first_cli_arg<I, S>(args: I) -> Option<String>
@@ -99,6 +107,9 @@ pub fn validate_external_open_arg(raw: &str) -> Result<ValidatedExternalTarget, 
     if sym_meta.is_dir() {
         let canonical = fs::canonicalize(path)
             .map_err(|e| format!("failed to canonicalize external folder: {e}"))?;
+        if is_canonical_unc_path(&canonical) {
+            return Err("network share paths (including mapped drives) are rejected".to_string());
+        }
         if is_filesystem_root(&canonical) {
             return Err("cannot open an entire drive root".to_string());
         }
@@ -138,6 +149,9 @@ pub fn validate_external_open_arg(raw: &str) -> Result<ValidatedExternalTarget, 
         }
         let canonical_parent = fs::canonicalize(parent)
             .map_err(|e| format!("failed to canonicalize parent directory: {e}"))?;
+        if is_canonical_unc_path(&canonical_parent) {
+            return Err("network share paths (including mapped drives) are rejected".to_string());
+        }
         if is_filesystem_root(&canonical_parent) {
             return Err("cannot open a file located directly at a drive root".to_string());
         }
@@ -168,6 +182,10 @@ mod tests {
         assert!(validate_external_open_arg("-v").is_err());
         assert!(validate_external_open_arg(r"\\fileserver\share\manga").is_err());
         assert!(validate_external_open_arg("//fileserver/share/manga").is_err());
+        assert!(is_canonical_unc_path(Path::new(
+            r"\\?\UNC\fileserver\share\manga"
+        )));
+        assert!(!is_canonical_unc_path(Path::new(r"\\?\C:\Users\manga")));
         assert!(validate_external_open_arg(r"\\?\C:\Temp").is_err());
 
         let drive_root = if cfg!(windows) { r"C:\" } else { "/" };
