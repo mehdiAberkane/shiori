@@ -1521,7 +1521,10 @@ impl CatalogService {
                 if lib_id == TEMP_SESSION_LIBRARY_ID {
                     continue;
                 }
-                let lib_name = lib_names.get(lib_id.as_str()).copied().unwrap_or("Bibliothèque");
+                let lib_name = lib_names
+                    .get(lib_id.as_str())
+                    .copied()
+                    .unwrap_or("Bibliothèque");
                 for folder in folders.iter() {
                     if folder.parent_id.is_none() || folder.image_count == 0 {
                         continue;
