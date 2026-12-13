@@ -6,9 +6,13 @@ import type { FolderEntry } from "../types/catalog";
 interface FolderTreeProps {
   index: FolderIndex;
   currentFolderId: string | null;
+  selectedFolderIds?: ReadonlySet<string>;
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
-  onSelectFolder: (folder: FolderEntry) => void;
+  onSelectFolder: (
+    folder: FolderEntry,
+    event?: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
   onFolderContextMenu?: (
     folder: FolderEntry,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -22,9 +26,13 @@ interface TreeBranchProps {
   depth: number;
   index: FolderIndex;
   currentFolderId: string | null;
+  selectedFolderIds?: ReadonlySet<string>;
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
-  onSelectFolder: (folder: FolderEntry) => void;
+  onSelectFolder: (
+    folder: FolderEntry,
+    event?: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
   onFolderContextMenu?: (
     folder: FolderEntry,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -36,6 +44,7 @@ const TreeBranch = memo(function TreeBranch({
   depth,
   index,
   currentFolderId,
+  selectedFolderIds,
   expandedIds,
   onToggleExpand,
   onSelectFolder,
@@ -46,6 +55,7 @@ const TreeBranch = memo(function TreeBranch({
   const hasChildren = children.length > 0;
   const isExpanded = expandedIds.has(folder.id);
   const isCurrent = folder.id === currentFolderId;
+  const isSelected = selectedFolderIds?.has(folder.id) ?? false;
   const shownChildren = isExpanded ? children.slice(0, visibleLimit) : [];
   const remaining = children.length - shownChildren.length;
 
@@ -53,9 +63,11 @@ const TreeBranch = memo(function TreeBranch({
     <li>
       <div
         className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs transition ${
-          isCurrent
-            ? "bg-rose-500/15 font-medium text-rose-200"
-            : "text-zinc-300 hover:bg-zinc-800/70 hover:text-white"
+          isSelected
+            ? "bg-rose-500/20 font-medium text-rose-100 ring-1 ring-rose-500/50"
+            : isCurrent
+              ? "bg-rose-500/15 font-medium text-rose-200"
+              : "text-zinc-300 hover:bg-zinc-800/70 hover:text-white"
         }`}
         style={{ paddingLeft: `${depth * 12 + 6}px` }}
       >
@@ -80,7 +92,8 @@ const TreeBranch = memo(function TreeBranch({
 
         <button
           type="button"
-          onClick={() => onSelectFolder(folder)}
+          aria-selected={isSelected}
+          onClick={(e) => onSelectFolder(folder, e)}
           onContextMenu={
             onFolderContextMenu
               ? (e) => {
@@ -118,6 +131,7 @@ const TreeBranch = memo(function TreeBranch({
               depth={depth + 1}
               index={index}
               currentFolderId={currentFolderId}
+              selectedFolderIds={selectedFolderIds}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}
@@ -144,6 +158,7 @@ const TreeBranch = memo(function TreeBranch({
 export const FolderTree = memo(function FolderTree({
   index,
   currentFolderId,
+  selectedFolderIds,
   expandedIds,
   onToggleExpand,
   onSelectFolder,
@@ -164,6 +179,7 @@ export const FolderTree = memo(function FolderTree({
           depth={0}
           index={index}
           currentFolderId={currentFolderId}
+          selectedFolderIds={selectedFolderIds}
           expandedIds={expandedIds}
           onToggleExpand={onToggleExpand}
           onSelectFolder={onSelectFolder}

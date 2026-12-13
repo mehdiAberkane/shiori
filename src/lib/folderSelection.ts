@@ -1,3 +1,5 @@
+import type { FolderIndex } from "./explorer";
+
 export interface FolderSelectionState {
   selectedIds: Set<string>;
   anchorId: string | null;
@@ -90,4 +92,30 @@ export function pruneFolderSelection(
     return state;
   }
   return { selectedIds: next, anchorId: nextAnchor };
+}
+
+/**
+ * Returns the ordered list of currently visible (expanded) folder IDs in the sidebar tree
+ * so `Shift+click` range selection follows the exact visual top-to-bottom order (SHI-78).
+ */
+export function collectVisibleTreeFolderIds(
+  index: FolderIndex,
+  expandedIds: ReadonlySet<string>,
+): string[] {
+  if (!index.rootFolder) {
+    return [];
+  }
+  const out: string[] = [];
+  const visit = (folderId: string) => {
+    out.push(folderId);
+    if (!expandedIds.has(folderId)) {
+      return;
+    }
+    const children = index.childrenByParent.get(folderId) ?? [];
+    for (const child of children) {
+      visit(child.id);
+    }
+  };
+  visit(index.rootFolder.id);
+  return out;
 }

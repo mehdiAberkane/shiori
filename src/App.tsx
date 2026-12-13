@@ -100,6 +100,7 @@ import {
 import {
   type FolderSelectionState,
   applyFolderSelectionClick,
+  collectVisibleTreeFolderIds,
   createEmptyFolderSelection,
   pruneFolderSelection,
   selectAllFolders,
@@ -1475,10 +1476,14 @@ export function App() {
     [visibleFolders],
   );
 
+  const visibleTreeFolderIds = useMemo(
+    () => collectVisibleTreeFolderIds(folderIndex, expandedIds),
+    [expandedIds, folderIndex],
+  );
+
   useEffect(() => {
-    const valid = new Set(visibleFolderIds);
-    setFolderSelection((prev) => pruneFolderSelection(prev, valid));
-  }, [visibleFolderIds]);
+    setFolderSelection((prev) => pruneFolderSelection(prev, validFolderIds));
+  }, [validFolderIds]);
 
   const handleSelectFolderCard = useCallback(
     (folder: FolderEntry, event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1523,9 +1528,13 @@ export function App() {
         folderSelection.selectedIds.has(clickedFolder.id) &&
         folderSelection.selectedIds.size > 1
       ) {
-        const targets = visibleFolders.filter(
-          (f) => f.parentId !== null && folderSelection.selectedIds.has(f.id),
-        );
+        const targets: FolderEntry[] = [];
+        for (const id of folderSelection.selectedIds) {
+          const entry = folderIndex.byId.get(id);
+          if (entry && entry.parentId !== null) {
+            targets.push(entry);
+          }
+        }
         if (targets.length > 0) {
           setTrashTargets(targets);
           return;
@@ -1535,7 +1544,7 @@ export function App() {
         setTrashTargets([clickedFolder]);
       }
     },
-    [folderSelection.selectedIds, visibleFolders],
+    [folderIndex, folderSelection.selectedIds],
   );
 
   const handleConfirmRename = useCallback(
@@ -1632,9 +1641,13 @@ export function App() {
         return;
       }
       if (event.key === "Delete" && folderSelection.selectedIds.size > 0) {
-        const targets = visibleFolders.filter(
-          (f) => f.parentId !== null && folderSelection.selectedIds.has(f.id),
-        );
+        const targets: FolderEntry[] = [];
+        for (const id of folderSelection.selectedIds) {
+          const entry = folderIndex.byId.get(id);
+          if (entry && entry.parentId !== null) {
+            targets.push(entry);
+          }
+        }
         if (targets.length > 0) {
           event.preventDefault();
           setTrashTargets(targets);
@@ -1657,7 +1670,7 @@ export function App() {
     trashTargets.length,
     viewerPageIndex,
     visibleFolderIds,
-    visibleFolders,
+    folderIndex,
   ]);
 
   const handleExportFolder = useCallback(async (folder: FolderEntry) => {
@@ -2419,14 +2432,29 @@ export function App() {
     [handleSelectLibrary],
   );
   const onSidebarSelectFolder = useCallback(
-    (folder: FolderEntry) => {
+    (folder: FolderEntry, event?: React.MouseEvent<HTMLButtonElement>) => {
+      if (event && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+        setFolderSelection((prev) =>
+          applyFolderSelectionClick(prev, visibleTreeFolderIds, folder.id, {
+            shiftKey: event.shiftKey,
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+          }),
+        );
+        return;
+      }
       setHomeOpen(false);
       setSeriesOpen(false);
       setStatsOpen(false);
       setDuplicatesOpen(false);
+      setFolderSelection(
+        folder.parentId !== null
+          ? { selectedIds: new Set<string>([folder.id]), anchorId: folder.id }
+          : createEmptyFolderSelection(),
+      );
       handleOpenFolder(folder);
     },
-    [handleOpenFolder],
+    [handleOpenFolder, visibleTreeFolderIds],
   );
   const onToggleHomeClick = useCallback(() => {
     setSeriesOpen(false);
@@ -2763,6 +2791,7 @@ export function App() {
         busy={busy}
         folderIndex={folderIndex}
         currentFolderId={currentFolder?.id ?? null}
+        selectedFolderIds={folderSelection.selectedIds}
         expandedIds={expandedIds}
         onAddLibrary={onAddLibraryClick}
         onSelectLibrary={onSelectLibraryClick}

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { buildFolderIndex } from "./explorer";
 import {
   applyFolderSelectionClick,
+  collectVisibleTreeFolderIds,
   createEmptyFolderSelection,
   pruneFolderSelection,
   selectAllFolders,
@@ -40,5 +42,26 @@ describe("folderSelection (SHI-74)", () => {
     const pruned = pruneFolderSelection(state, new Set(["f2", "f4"]));
     expect(Array.from(pruned.selectedIds).sort()).toEqual(["f2", "f4"]);
     expect(pruned.anchorId).toBeNull();
+  });
+
+  it("collects visible tree folder IDs in visual pre-order respecting expandedIds (SHI-78)", () => {
+    const folders = [
+      { id: "root", libraryId: "l", parentId: null, name: "Root", relativePath: "", imageCount: 0, totalImageCount: 0, subfolderCount: 2, coverImageId: null },
+      { id: "a", libraryId: "l", parentId: "root", name: "A", relativePath: "A", imageCount: 0, totalImageCount: 0, subfolderCount: 1, coverImageId: null },
+      { id: "a1", libraryId: "l", parentId: "a", name: "A1", relativePath: "A/A1", imageCount: 2, totalImageCount: 2, subfolderCount: 0, coverImageId: null },
+      { id: "b", libraryId: "l", parentId: "root", name: "B", relativePath: "B", imageCount: 2, totalImageCount: 2, subfolderCount: 0, coverImageId: null },
+    ];
+    const index = buildFolderIndex(folders);
+    expect(collectVisibleTreeFolderIds(index, new Set(["root"]))).toEqual([
+      "root",
+      "a",
+      "b",
+    ]);
+    expect(collectVisibleTreeFolderIds(index, new Set(["root", "a"]))).toEqual([
+      "root",
+      "a",
+      "a1",
+      "b",
+    ]);
   });
 });
