@@ -303,7 +303,7 @@ fn fetch_official_latest_release_json(current_version: &str) -> Result<String, S
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let output = Command::new("powershell")
+        let output = Command::new(crate::folder_ops::resolve_windows_powershell_path())
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
@@ -341,7 +341,7 @@ fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         let dest_str = dest.to_string_lossy();
-        let output = Command::new("powershell")
+        let output = Command::new(crate::folder_ops::resolve_windows_powershell_path())
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",

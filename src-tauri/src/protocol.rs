@@ -7,7 +7,8 @@ use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
     generate_view_variant_from_bytes, get_or_create_thumbnail_from_bytes,
-    get_or_create_thumbnail_sized, library_cache_dir, try_read_cached_thumbnail,
+    get_or_create_thumbnail_sized, library_cache_dir, safe_image_dimensions,
+    try_read_cached_thumbnail,
 };
 use crate::view_cache::select_view_width_tier;
 
@@ -250,9 +251,7 @@ pub fn handle_protocol_request_with_headers(
             // to header-only `image_dimensions` only when not yet indexed.
             let known_orig_width = record.width.or_else(|| {
                 if record.archive_entry_index.is_none() {
-                    image::image_dimensions(&record.absolute_path)
-                        .ok()
-                        .map(|(w, _)| w)
+                    safe_image_dimensions(&record.absolute_path).map(|(w, _)| w)
                 } else {
                     None
                 }

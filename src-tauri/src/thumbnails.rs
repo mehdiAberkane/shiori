@@ -652,7 +652,19 @@ fn encode_avif_placeholder_jpeg(max_dim: u32) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
-fn build_decoder_limits() -> Limits {
+/// Safely reads image dimensions from file headers under `catch_unwind` so malformed
+/// headers can never panic worker threads (SHI-59).
+#[must_use]
+pub fn safe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let owned = path.to_path_buf();
+    catch_unwind(AssertUnwindSafe(move || {
+        image::image_dimensions(&owned).ok()
+    }))
+    .ok()
+    .flatten()
+}
+
+pub fn build_decoder_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DECODE_DIMENSION);
     limits.max_image_height = Some(MAX_DECODE_DIMENSION);
