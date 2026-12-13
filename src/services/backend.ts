@@ -51,6 +51,7 @@ import type { MarginCropRect } from "../lib/readingComfort";
 import type {
   AppInfo,
   AppSettings,
+  BackupSummary,
   ConflictPolicy,
   ExternalOpenEvent,
   FolderEntry,
@@ -582,6 +583,20 @@ export async function cancelPendingViews(
     return 0;
   }
   return invoke<number>("cancel_pending_views", { keepImageIds });
+}
+
+export async function exportReadingDataViaDialog(): Promise<BackupSummary | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<BackupSummary | null>("export_reading_data_via_dialog");
+}
+
+export async function importReadingDataViaDialog(): Promise<BackupSummary | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<BackupSummary | null>("import_reading_data_via_dialog");
 }
 
 export async function subscribeExternalOpenEvents(

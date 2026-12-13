@@ -87,10 +87,12 @@ import {
   copyOrMoveFolder,
   dismissTemporarySession,
   exportFolderViaDialog,
+  exportReadingDataViaDialog,
   getAppInfo,
   getAppSettings,
   getQuickCopyDestination,
   getThumbnailCacheStats,
+  importReadingDataViaDialog,
   installLatestUpdate,
   listBookmarks,
   listFavoriteFolders,
@@ -193,6 +195,7 @@ export function App() {
   const [seriesOpen, setSeriesOpen] = useState(false);
   const [seriesUndoBatch, setSeriesUndoBatch] =
     useState<ReadStatusUndoBatch | null>(null);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
   const [newFolderIdsByLibrary, setNewFolderIdsByLibrary] = useState<
     Record<string, string[]>
   >({});
@@ -2026,6 +2029,47 @@ export function App() {
     setSeriesOpen(false);
     setHomeOpen((prev) => !prev);
   }, []);
+  const handleExportReadingData = useCallback(async () => {
+    setBackupFeedback(null);
+    setErrorMessage(null);
+    try {
+      const summary = await exportReadingDataViaDialog();
+      if (summary) {
+        setBackupFeedback(
+          `Sauvegarde exportée (${summary.folderCount} dossiers, ${summary.bookmarkCount} marque-pages).`,
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    }
+  }, []);
+
+  const handleImportReadingData = useCallback(async () => {
+    setBackupFeedback(null);
+    setErrorMessage(null);
+    try {
+      const summary = await importReadingDataViaDialog();
+      if (summary) {
+        const [nextProgress, nextMeta, nextBookmarks, nextColors] =
+          await Promise.all([
+            listReadingProgress(),
+            listFolderMetadata(),
+            listBookmarks(),
+            listTagColors(),
+          ]);
+        setProgressByFolder(nextProgress);
+        setMetadataByFolder(nextMeta);
+        setBookmarks(nextBookmarks);
+        setTagColors(nextColors);
+        setBackupFeedback(
+          `Sauvegarde restaurée (${summary.folderCount} dossiers, ${summary.bookmarkCount} marque-pages).`,
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    }
+  }, []);
+
   const onToggleSeriesClick = useCallback(() => {
     setHomeOpen(false);
     setSeriesOpen((prev) => !prev);
@@ -2513,6 +2557,9 @@ export function App() {
         onCheckUpdate={onCheckUpdateClick}
         onPickQuickCopyDestination={handlePickQuickCopyDestination}
         onClearQuickCopyDestination={handleClearQuickCopyDestination}
+        onExportReadingData={() => void handleExportReadingData()}
+        onImportReadingData={() => void handleImportReadingData()}
+        backupFeedback={backupFeedback}
       />
 
       {bookmarksOpen && (
