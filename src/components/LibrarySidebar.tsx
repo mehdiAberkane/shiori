@@ -71,6 +71,7 @@ interface LibrarySidebarProps {
   folderIndex: FolderIndex;
   currentFolderId: string | null;
   selectedFolderIds?: ReadonlySet<string>;
+  recentlyOpenedIds?: ReadonlySet<string>;
   expandedIds: Set<string>;
   onAddLibrary: () => void;
   onSelectLibrary: (libraryId: string) => void;
@@ -113,6 +114,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   folderIndex,
   currentFolderId,
   selectedFolderIds,
+  recentlyOpenedIds,
   expandedIds,
   onAddLibrary,
   onSelectLibrary,
@@ -347,6 +349,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
               index={folderIndex}
               currentFolderId={currentFolderId}
               selectedFolderIds={selectedFolderIds}
+              recentlyOpenedIds={recentlyOpenedIds}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}

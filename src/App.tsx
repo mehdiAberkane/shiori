@@ -105,6 +105,13 @@ import {
   pruneFolderSelection,
   selectAllFolders,
 } from "./lib/folderSelection";
+import {
+  type RecentlyOpenedMap,
+  getRecentlyOpenedFolderIds,
+  loadRecentlyOpenedFolders,
+  markFolderRecentlyOpened,
+  saveRecentlyOpenedFolders,
+} from "./lib/recentlyOpenedFolders";
 import { readScrollPosition, recordScrollPosition } from "./lib/scrollMemory";
 import {
   type AppInfo,
@@ -242,6 +249,9 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [globalFolders, setGlobalFolders] = useState<GlobalFolderItem[]>([]);
   const [recentFolderIds, setRecentFolderIds] = useState<string[]>([]);
+  const [recentlyOpenedMap, setRecentlyOpenedMap] = useState<RecentlyOpenedMap>(
+    () => loadRecentlyOpenedFolders(),
+  );
   const [cacheStats, setCacheStats] = useState<ThumbnailCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [quickCopyDestination, setQuickCopyDestination] = useState<string | null>(
@@ -720,6 +730,18 @@ export function App() {
     }
   }, [currentFolder, currentFolderStatus, flushPendingProgress, images.length]);
 
+  const recentlyOpenedIds = useMemo(
+    () => getRecentlyOpenedFolderIds(recentlyOpenedMap),
+    [recentlyOpenedMap],
+  );
+
+  const recordFolderOpened = useCallback((folder: FolderEntry) => {
+    if (folder.parentId === null) return;
+    setRecentlyOpenedMap((prev) =>
+      saveRecentlyOpenedFolders(markFolderRecentlyOpened(prev, folder.id)),
+    );
+  }, []);
+
   const openChapterInViewer = useCallback(
     async (targetFolder: FolderEntry, startAtEnd = false) => {
       flushPendingProgress();
@@ -732,6 +754,7 @@ export function App() {
           return;
         }
         setCurrentFolderId(targetFolder.id);
+        recordFolderOpened(targetFolder);
         commitFolderHistory(
           pushFolderHistory(folderHistoryRef.current, targetFolder.id),
         );
@@ -764,7 +787,13 @@ export function App() {
         setViewerPageIndex(null);
       }
     },
-    [commitFolderHistory, flushPendingProgress, folderIndex, progressByFolder],
+    [
+      commitFolderHistory,
+      flushPendingProgress,
+      folderIndex,
+      progressByFolder,
+      recordFolderOpened,
+    ],
   );
 
   const openFolderById = useCallback(
@@ -776,6 +805,7 @@ export function App() {
       const requestSeq = ++folderRequestSeqRef.current;
       setErrorMessage(null);
       setCurrentFolderId(folder.id);
+      recordFolderOpened(folder);
       setRecentFolderIds((prev) => [
         folder.id,
         ...prev.filter((id) => id !== folder.id),
@@ -831,7 +861,7 @@ export function App() {
         setFolderLoadState(null);
       }
     },
-    [commitFolderHistory, folderIndex],
+    [commitFolderHistory, folderIndex, recordFolderOpened],
   );
 
   const handleHistoryBack = useCallback(() => {
@@ -1055,6 +1085,7 @@ export function App() {
           null;
         if (targetFolder) {
           setCurrentFolderId(targetFolder.id);
+        recordFolderOpened(targetFolder);
           commitFolderHistory(createFolderHistory(targetFolder.id));
           setExpandedIds(new Set([targetFolder.id]));
           const nextImages = await listFolderImages(targetFolder.id);
@@ -1080,7 +1111,7 @@ export function App() {
         );
       }
     },
-    [commitFolderHistory],
+    [commitFolderHistory, recordFolderOpened],
   );
 
   const handlePromoteTemporarySession = useCallback(async () => {
@@ -2792,6 +2823,7 @@ export function App() {
         folderIndex={folderIndex}
         currentFolderId={currentFolder?.id ?? null}
         selectedFolderIds={folderSelection.selectedIds}
+        recentlyOpenedIds={recentlyOpenedIds}
         expandedIds={expandedIds}
         onAddLibrary={onAddLibraryClick}
         onSelectLibrary={onSelectLibraryClick}

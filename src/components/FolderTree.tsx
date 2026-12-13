@@ -7,6 +7,7 @@ interface FolderTreeProps {
   index: FolderIndex;
   currentFolderId: string | null;
   selectedFolderIds?: ReadonlySet<string>;
+  recentlyOpenedIds?: ReadonlySet<string>;
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (
@@ -27,6 +28,7 @@ interface TreeBranchProps {
   index: FolderIndex;
   currentFolderId: string | null;
   selectedFolderIds?: ReadonlySet<string>;
+  recentlyOpenedIds?: ReadonlySet<string>;
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (
@@ -45,6 +47,7 @@ const TreeBranch = memo(function TreeBranch({
   index,
   currentFolderId,
   selectedFolderIds,
+  recentlyOpenedIds,
   expandedIds,
   onToggleExpand,
   onSelectFolder,
@@ -56,6 +59,8 @@ const TreeBranch = memo(function TreeBranch({
   const isExpanded = expandedIds.has(folder.id);
   const isCurrent = folder.id === currentFolderId;
   const isSelected = selectedFolderIds?.has(folder.id) ?? false;
+  const isRecentlyOpened =
+    folder.parentId !== null && (recentlyOpenedIds?.has(folder.id) ?? false);
   const shownChildren = isExpanded ? children.slice(0, visibleLimit) : [];
   const remaining = children.length - shownChildren.length;
 
@@ -116,6 +121,14 @@ const TreeBranch = memo(function TreeBranch({
             />
           )}
           <span className="truncate">{folder.name}</span>{" "}
+          {isRecentlyOpened && (
+            <span
+              data-testid="tree-recently-opened-dot"
+              title="Ouvert au cours des dernières 24 heures"
+              aria-label="Ouvert récemment"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+            />
+          )}
           <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
             {folder.totalImageCount}
           </span>
@@ -132,6 +145,7 @@ const TreeBranch = memo(function TreeBranch({
               index={index}
               currentFolderId={currentFolderId}
               selectedFolderIds={selectedFolderIds}
+              recentlyOpenedIds={recentlyOpenedIds}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}
@@ -159,6 +173,7 @@ export const FolderTree = memo(function FolderTree({
   index,
   currentFolderId,
   selectedFolderIds,
+  recentlyOpenedIds,
   expandedIds,
   onToggleExpand,
   onSelectFolder,
@@ -180,6 +195,7 @@ export const FolderTree = memo(function FolderTree({
           index={index}
           currentFolderId={currentFolderId}
           selectedFolderIds={selectedFolderIds}
+          recentlyOpenedIds={recentlyOpenedIds}
           expandedIds={expandedIds}
           onToggleExpand={onToggleExpand}
           onSelectFolder={onSelectFolder}
