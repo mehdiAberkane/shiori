@@ -70,13 +70,17 @@ interface LibrarySidebarProps {
   busy: boolean;
   folderIndex: FolderIndex;
   currentFolderId: string | null;
+  selectedFolderIds?: ReadonlySet<string>;
   expandedIds: Set<string>;
   onAddLibrary: () => void;
   onSelectLibrary: (libraryId: string) => void;
   onRescanLibrary: (libraryId: string) => void;
   onRemoveLibrary: (libraryId: string) => void;
   onToggleExpand: (folderId: string) => void;
-  onSelectFolder: (folder: FolderEntry) => void;
+  onSelectFolder: (
+    folder: FolderEntry,
+    event?: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
   onFolderContextMenu?: (
     folder: FolderEntry,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -108,6 +112,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   busy,
   folderIndex,
   currentFolderId,
+  selectedFolderIds,
   expandedIds,
   onAddLibrary,
   onSelectLibrary,
@@ -341,6 +346,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
             <FolderTree
               index={folderIndex}
               currentFolderId={currentFolderId}
+              selectedFolderIds={selectedFolderIds}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}
