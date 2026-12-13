@@ -11,6 +11,7 @@ import {
   getViewImageUrl,
   importReadingDataViaDialog,
   selectViewWidthTier,
+  setFolderCustomCover,
 } from "./backend";
 
 describe("backend protocol URLs", () => {
@@ -78,6 +79,9 @@ describe("backend protocol URLs", () => {
     expect(await findDuplicateFolders()).toEqual([]);
     expect(await convertFolderToCbzViaDialog("fld_1")).toBeNull();
     expect(await extractArchiveFolderViaDialog("fld_1")).toBeNull();
+    expect(
+      (await setFolderCustomCover("fld_1", "img_9")).customCoverImageId,
+    ).toBe("img_9");
     expect(await getFolderComicInfo("fld_1")).toBeNull();
     expect(await exportReadingDataViaDialog()).toBeNull();
     expect(await importReadingDataViaDialog()).toBeNull();

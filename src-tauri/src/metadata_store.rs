@@ -74,6 +74,8 @@ pub struct FolderMetadata {
     pub rating: Option<u8>,
     #[serde(default)]
     pub bookmarks: Vec<PageBookmark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_cover_image_id: Option<String>,
     #[serde(default)]
     pub updated_at_ms: u64,
 }
@@ -88,6 +90,7 @@ impl FolderMetadata {
             tags: Vec::new(),
             rating: None,
             bookmarks: Vec::new(),
+            custom_cover_image_id: None,
             updated_at_ms: now_ms,
         }
     }
@@ -98,6 +101,7 @@ impl FolderMetadata {
             || !self.tags.is_empty()
             || self.rating.is_some()
             || !self.bookmarks.is_empty()
+            || self.custom_cover_image_id.is_some()
     }
 }
 
@@ -565,6 +569,41 @@ impl MetadataStore {
             record.rating = rating;
             record.updated_at_ms = now;
             record.clone()
+        };
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(updated)
+    }
+
+    /// Sets or clears a custom cover image identifier for `folder_id` and persists immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is empty or persistence fails.
+    pub fn set_custom_cover(
+        &self,
+        folder_id: &str,
+        image_id: Option<String>,
+    ) -> Result<FolderMetadata, String> {
+        if folder_id.is_empty() {
+            return Err("folder identifier cannot be empty".to_string());
+        }
+        let now = now_epoch_ms();
+        let cleaned = image_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        let updated = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard
+                .folders
+                .entry(folder_id.to_string())
+                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            record.custom_cover_image_id = cleaned;
+            record.updated_at_ms = now;
+            let snapshot = record.clone();
+            if !record.is_meaningful() {
+                guard.folders.remove(folder_id);
+            }
+            snapshot
         };
         self.mark_dirty_and_maybe_flush(true)?;
         Ok(updated)
@@ -1043,6 +1082,7 @@ fn load_or_migrate(
                     tags: Vec::new(),
                     rating: None,
                     bookmarks: Vec::new(),
+                    custom_cover_image_id: None,
                     updated_at_ms: updated_at,
                 },
             );

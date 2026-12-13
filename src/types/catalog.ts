@@ -98,6 +98,7 @@ export interface FolderMetadata {
   tags: string[];
   rating?: number;
   bookmarks?: PageBookmark[];
+  customCoverImageId?: string | null;
   updatedAtMs: number;
 }
 

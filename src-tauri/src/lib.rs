@@ -277,6 +277,15 @@ fn set_folder_rating(
 }
 
 #[tauri::command]
+fn set_folder_custom_cover(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_id: String,
+    image_id: Option<String>,
+) -> Result<FolderMetadata, String> {
+    metadata.set_custom_cover(&folder_id, image_id)
+}
+
+#[tauri::command]
 fn list_tag_colors(metadata: State<'_, Arc<MetadataStore>>) -> HashMap<String, String> {
     metadata
         .get_preference("tagColors")
@@ -1005,6 +1014,7 @@ pub fn run() {
             list_folder_metadata,
             set_folder_tags,
             set_folder_rating,
+            set_folder_custom_cover,
             list_tag_colors,
             set_tag_color,
             detect_image_margins,

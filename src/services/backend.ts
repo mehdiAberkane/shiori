@@ -632,6 +632,25 @@ export async function convertFolderToCbzViaDialog(
   });
 }
 
+export async function setFolderCustomCover(
+  folderId: string,
+  imageId: string | null,
+): Promise<FolderMetadata> {
+  if (!isTauri()) {
+    return {
+      folderId,
+      favorite: false,
+      tags: [],
+      customCoverImageId: imageId,
+      updatedAtMs: Date.now(),
+    };
+  }
+  return invoke<FolderMetadata>("set_folder_custom_cover", {
+    folderId,
+    imageId,
+  });
+}
+
 export async function extractArchiveFolderViaDialog(
   folderId: string,
 ): Promise<FolderOpResult | null> {

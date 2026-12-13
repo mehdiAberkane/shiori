@@ -199,6 +199,9 @@ export function ImageViewer({
     DEFAULT_AUTOSCROLL_SPEED,
   );
   const [webtoonAutoAdvance, setWebtoonAutoAdvance] = useState(false);
+  const [holdLoupeActive, setHoldLoupeActive] = useState(false);
+  const loupeOverlayRef = useRef<HTMLDivElement | null>(null);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [noteDraft, setNoteDraft] = useState("");
   const [comfort, setComfort] = useState<ReadingComfortSettings>(() =>
     loadReadingComfort(folderName),
@@ -514,6 +517,67 @@ export function ImageViewer({
     };
   }, []);
 
+  // Hold-key magnifying glass (L): zooms the area under the cursor without altering page zoom (SHI-73)
+  useEffect(() => {
+    const onKeyDownLoupe = (event: KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (event.key === "l" || event.key === "L") {
+        setHoldLoupeActive(true);
+      }
+    };
+    const onKeyUpLoupe = (event: KeyboardEvent) => {
+      if (event.key === "l" || event.key === "L") {
+        setHoldLoupeActive(false);
+      }
+    };
+    const onBlur = () => setHoldLoupeActive(false);
+    window.addEventListener("keydown", onKeyDownLoupe);
+    window.addEventListener("keyup", onKeyUpLoupe);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDownLoupe);
+      window.removeEventListener("keyup", onKeyUpLoupe);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  const updateHoldLoupeVisual = useCallback(
+    (clientX: number, clientY: number) => {
+      const overlay = loupeOverlayRef.current;
+      const stage = stageRef.current;
+      if (!overlay || !stage) return;
+      const stageRect = stage.getBoundingClientRect();
+      const localX = clientX - stageRect.left;
+      const localY = clientY - stageRect.top;
+      const lensSize = 220;
+      const half = lensSize / 2;
+      overlay.style.transform = `translate3d(${Math.round(localX - half)}px, ${Math.round(localY - half)}px, 0)`;
+
+      const imgEl = stage.querySelector("img");
+      const imgRect = imgEl?.getBoundingClientRect();
+      if (imgRect && imgRect.width > 0 && imgRect.height > 0) {
+        const loupeScale = 2.5;
+        const relX = (clientX - imgRect.left) / imgRect.width;
+        const relY = (clientY - imgRect.top) / imgRect.height;
+        const bgW = imgRect.width * loupeScale;
+        const bgH = imgRect.height * loupeScale;
+        const bgX = half - relX * bgW;
+        const bgY = half - relY * bgH;
+        overlay.style.backgroundSize = `${Math.round(bgW)}px ${Math.round(bgH)}px`;
+        overlay.style.backgroundPosition = `${Math.round(bgX)}px ${Math.round(bgY)}px`;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!holdLoupeActive) return;
+    updateHoldLoupeVisual(pointerPosRef.current.x, pointerPosRef.current.y);
+  }, [holdLoupeActive, updateHoldLoupeVisual, pageIndex]);
+
   useEffect(() => {
     if (readingMode !== "webtoon" && webtoonAutoScrollActive) {
       setWebtoonAutoScrollActive(false);
@@ -756,6 +820,10 @@ export function ImageViewer({
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    pointerPosRef.current = { x: event.clientX, y: event.clientY };
+    if (holdLoupeActive) {
+      updateHoldLoupeVisual(event.clientX, event.clientY);
+    }
     if (!isPanning || !panOriginRef.current) return;
     const dx = event.clientX - panOriginRef.current.x;
     const dy = event.clientY - panOriginRef.current.y;
@@ -1423,6 +1491,22 @@ export function ImageViewer({
               )
             ) : null}
           </div>
+
+          {holdLoupeActive && renderedImage && !renderedImage.isAnimatedGif && (
+            <div
+              ref={loupeOverlayRef}
+              data-testid="hold-loupe-lens"
+              aria-label="Loupe active"
+              style={{
+                width: "220px",
+                height: "220px",
+                backgroundImage: `url("${resolveDisplayUrl(renderedImage)}")`,
+                backgroundRepeat: "no-repeat",
+                willChange: "transform, background-position",
+              }}
+              className="pointer-events-none absolute top-0 left-0 z-30 rounded-full border-2 border-rose-400/90 bg-black shadow-2xl ring-2 ring-black/60"
+            />
+          )}
 
           {hasAnimatedGifOnScreen && readingMode === "single" && (
             <div
