@@ -29,6 +29,7 @@ import {
   TrashConfirmDialog,
 } from "./components/FolderActionDialogs";
 import { ImageViewer } from "./components/ImageViewer";
+import { DuplicatesView } from "./components/DuplicatesView";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { SeriesView } from "./components/SeriesView";
 import { StatsView } from "./components/StatsView";
@@ -109,6 +110,7 @@ import {
   dismissTemporarySession,
   exportFolderViaDialog,
   exportReadingDataViaDialog,
+  findDuplicateFolders,
   getAppInfo,
   getFolderComicInfo,
   getAppSettings,
@@ -152,6 +154,8 @@ import {
   DEFAULT_APP_SETTINGS,
   type ComicInfo,
   type DefaultReadingMode,
+  type DuplicateGroup,
+  type DuplicateItem,
   type ExternalOpenEvent,
   type FolderClipboard,
   type FolderMetadata,
@@ -217,6 +221,10 @@ export function App() {
   const [homeOpen, setHomeOpen] = useState(false);
   const [seriesOpen, setSeriesOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [duplicatesScanning, setDuplicatesScanning] = useState(false);
+  const [duplicatesAllLibs, setDuplicatesAllLibs] = useState(false);
   const [readingLog, setReadingLog] = useState<ReadingLogEntry[]>(loadReadingLog);
   const [seriesUndoBatch, setSeriesUndoBatch] =
     useState<ReadStatusUndoBatch | null>(null);
@@ -2175,6 +2183,7 @@ export function App() {
       setHomeOpen(false);
       setSeriesOpen(false);
       setStatsOpen(false);
+      setDuplicatesOpen(false);
       void handleSelectLibrary(libraryId);
     },
     [handleSelectLibrary],
@@ -2184,6 +2193,7 @@ export function App() {
       setHomeOpen(false);
       setSeriesOpen(false);
       setStatsOpen(false);
+      setDuplicatesOpen(false);
       handleOpenFolder(folder);
     },
     [handleOpenFolder],
@@ -2191,6 +2201,7 @@ export function App() {
   const onToggleHomeClick = useCallback(() => {
     setSeriesOpen(false);
     setStatsOpen(false);
+    setDuplicatesOpen(false);
     setHomeOpen((prev) => !prev);
   }, []);
   const handleExportReadingData = useCallback(async () => {
@@ -2305,14 +2316,85 @@ export function App() {
   const onToggleSeriesClick = useCallback(() => {
     setHomeOpen(false);
     setStatsOpen(false);
+    setDuplicatesOpen(false);
     setSeriesOpen((prev) => !prev);
   }, []);
   const onToggleStatsClick = useCallback(() => {
     flushReadingLog(true);
     setHomeOpen(false);
     setSeriesOpen(false);
+    setDuplicatesOpen(false);
     setStatsOpen((prev) => !prev);
   }, [flushReadingLog]);
+  const runDuplicateScan = useCallback(
+    async (allLibraries: boolean) => {
+      setDuplicatesScanning(true);
+      setErrorMessage(null);
+      try {
+        const groups = await findDuplicateFolders(
+          allLibraries ? null : selectedLibraryIdRef.current,
+        );
+        setDuplicateGroups(groups);
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      } finally {
+        setDuplicatesScanning(false);
+      }
+    },
+    [],
+  );
+  const onToggleDuplicatesClick = useCallback(() => {
+    setHomeOpen(false);
+    setSeriesOpen(false);
+    setStatsOpen(false);
+    setDuplicatesOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        void runDuplicateScan(duplicatesAllLibs);
+      }
+      return next;
+    });
+  }, [duplicatesAllLibs, runDuplicateScan]);
+  const handleToggleDuplicatesScope = useCallback(
+    (allLibraries: boolean) => {
+      setDuplicatesAllLibs(allLibraries);
+      void runDuplicateScan(allLibraries);
+    },
+    [runDuplicateScan],
+  );
+  const handleOpenDuplicateItem = useCallback(
+    (item: DuplicateItem) => {
+      setDuplicatesOpen(false);
+      const existing = folderIndex.byId.get(item.folderId);
+      if (existing) {
+        handleOpenFolder(existing);
+        return;
+      }
+      void handleSelectLibrary(item.libraryId);
+    },
+    [folderIndex, handleOpenFolder, handleSelectLibrary],
+  );
+  const handleTrashDuplicateItem = useCallback(async (item: DuplicateItem) => {
+    setErrorMessage(null);
+    try {
+      await trashFolder(item.folderId);
+      setDuplicateGroups((prev) =>
+        prev
+          .map((g) => ({
+            ...g,
+            items: g.items.filter((entry) => entry.folderId !== item.folderId),
+          }))
+          .filter((g) => g.items.length >= 2),
+      );
+      setStatusBanner(`« ${item.name} » envoyé à la corbeille.`);
+      const activeLibId = selectedLibraryIdRef.current;
+      if (activeLibId === item.libraryId) {
+        await loadLibraryDetails(activeLibId);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    }
+  }, [loadLibraryDetails]);
   const handleClearReadingStats = useCallback(() => {
     clearReadingLog();
     readingLogRef.current = [];
@@ -2383,6 +2465,8 @@ export function App() {
         onToggleSeries={onToggleSeriesClick}
         statsOpen={statsOpen}
         onToggleStats={onToggleStatsClick}
+        duplicatesOpen={duplicatesOpen}
+        onToggleDuplicates={onToggleDuplicatesClick}
         savedFilters={savedFilters}
         activeSavedFilterId={activeSavedFilterId}
         onApplySavedFilter={handleApplySavedFilter}
@@ -2538,7 +2622,7 @@ export function App() {
           </div>
         )}
 
-        {!homeOpen && !seriesOpen && !statsOpen && folders.length > 0 && (
+        {!homeOpen && !seriesOpen && !statsOpen && !duplicatesOpen && folders.length > 0 && (
           <ExplorerToolbar
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -2575,7 +2659,7 @@ export function App() {
           />
         )}
 
-        {!homeOpen && !seriesOpen && !statsOpen && currentFolder && currentFolder.parentId !== null && (
+        {!homeOpen && !seriesOpen && !statsOpen && !duplicatesOpen && currentFolder && currentFolder.parentId !== null && (
           <FolderMetadataBar
             folderName={currentFolder.name}
             rating={metadataByFolder[currentFolder.id]?.rating}
@@ -2607,6 +2691,17 @@ export function App() {
               undoBatch={seriesUndoBatch}
               onUndoReadStatus={() => void handleUndoReadStatus()}
               onDismissUndo={() => setSeriesUndoBatch(null)}
+            />
+          ) : duplicatesOpen ? (
+            <DuplicatesView
+              groups={duplicateGroups}
+              scanning={duplicatesScanning}
+              scopeAllLibraries={duplicatesAllLibs}
+              onToggleScope={handleToggleDuplicatesScope}
+              onRescan={() => void runDuplicateScan(duplicatesAllLibs)}
+              onOpenItem={handleOpenDuplicateItem}
+              onConfirmTrashItem={(item) => void handleTrashDuplicateItem(item)}
+              onClose={() => setDuplicatesOpen(false)}
             />
           ) : statsOpen && readingStats ? (
             <StatsView

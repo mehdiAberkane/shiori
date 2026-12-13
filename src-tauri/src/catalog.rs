@@ -27,8 +27,8 @@ use crate::metadata_store::{
     ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
 use crate::models::{
-    FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary, LibrarySummary,
-    SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent, ScanProgressEvent,
+    DuplicateGroup, DuplicateItem, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary,
+    LibrarySummary, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent, ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
@@ -1490,6 +1490,138 @@ impl CatalogService {
         };
         verify_regular_file_under_root(&archive_path, &library_root).ok()?;
         read_comic_info_from_archive(&archive_path)
+    }
+
+    /// Detects duplicate readable folders and archives (same image content under different names
+    /// or folder vs. CBZ/CB7). Uses a fast pre-filter on `(image_count, sorted_image_sizes)` under
+    /// a short read lock, then verifies exact SHA-256 content hashes off-lock.
+    #[must_use]
+    pub fn find_duplicate_folders(&self, library_id: Option<&str>) -> Vec<DuplicateGroup> {
+        struct Candidate {
+            item: DuplicateItem,
+            disk_meta: FolderDiskMeta,
+            images: Arc<Vec<StoredImage>>,
+        }
+
+        let buckets: Vec<Vec<Candidate>> = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let lib_names: HashMap<&str, &str> = guard
+                .libraries
+                .iter()
+                .map(|l| (l.id.as_str(), l.name.as_str()))
+                .collect();
+
+            let mut pre_buckets: HashMap<(usize, Vec<u64>), Vec<Candidate>> = HashMap::new();
+            for (lib_id, folders) in &guard.folders_by_library {
+                if let Some(filter_id) = library_id
+                    && lib_id != filter_id
+                {
+                    continue;
+                }
+                if lib_id == TEMP_SESSION_LIBRARY_ID {
+                    continue;
+                }
+                let lib_name = lib_names
+                    .get(lib_id.as_str())
+                    .copied()
+                    .unwrap_or("Bibliothèque");
+                for folder in folders.iter() {
+                    if folder.parent_id.is_none() || folder.image_count == 0 {
+                        continue;
+                    }
+                    let Some(images) = guard.images_by_folder.get(&folder.id) else {
+                        continue;
+                    };
+                    let Some(disk_meta) = guard.folder_disk_meta.get(&folder.id) else {
+                        continue;
+                    };
+                    if images.is_empty() {
+                        continue;
+                    }
+                    let mut sorted_sizes: Vec<u64> = images.iter().map(|i| i.size_bytes).collect();
+                    sorted_sizes.sort_unstable();
+                    let is_archive = images[0].archive_entry_index.is_some();
+                    let total_bytes: u64 = images
+                        .iter()
+                        .fold(0u64, |acc, img| acc.saturating_add(img.size_bytes));
+                    let candidate = Candidate {
+                        item: DuplicateItem {
+                            folder_id: folder.id.clone(),
+                            library_id: lib_id.clone(),
+                            library_name: lib_name.to_string(),
+                            name: folder.name.clone(),
+                            relative_path: folder.relative_path.clone(),
+                            image_count: images.len(),
+                            total_bytes,
+                            is_archive,
+                            cover_image_id: folder.cover_image_id.clone(),
+                        },
+                        disk_meta: disk_meta.clone(),
+                        images: Arc::clone(images),
+                    };
+                    pre_buckets
+                        .entry((images.len(), sorted_sizes))
+                        .or_default()
+                        .push(candidate);
+                }
+            }
+            pre_buckets
+                .into_values()
+                .filter(|group| group.len() >= 2)
+                .collect()
+        };
+
+        let mut by_content_hash: HashMap<String, Vec<DuplicateItem>> = HashMap::new();
+        for bucket in buckets {
+            for mut candidate in bucket {
+                let Some(content_hash) =
+                    compute_candidate_content_hash(&candidate.disk_meta, &candidate.images)
+                else {
+                    continue;
+                };
+                if candidate.item.is_archive {
+                    let archive_path = dir_abs_path(
+                        &candidate.disk_meta.library_root,
+                        &candidate.disk_meta.relative_path,
+                    );
+                    if let Ok(meta) = fs::metadata(&archive_path) {
+                        candidate.item.total_bytes = meta.len();
+                    }
+                }
+                by_content_hash
+                    .entry(content_hash)
+                    .or_default()
+                    .push(candidate.item);
+            }
+        }
+
+        let mut groups: Vec<DuplicateGroup> = by_content_hash
+            .into_iter()
+            .filter(|(_, items)| items.len() >= 2)
+            .map(|(content_hash, mut items)| {
+                items.sort_by(|a, b| {
+                    a.library_name
+                        .cmp(&b.library_name)
+                        .then_with(|| a.relative_path.cmp(&b.relative_path))
+                });
+                let image_count = items[0].image_count;
+                let total_bytes = items.iter().map(|i| i.total_bytes).max().unwrap_or(0);
+                DuplicateGroup {
+                    content_hash,
+                    image_count,
+                    total_bytes,
+                    items,
+                }
+            })
+            .collect();
+
+        groups.sort_by(|a, b| {
+            b.total_bytes
+                .cmp(&a.total_bytes)
+                .then_with(|| b.image_count.cmp(&a.image_count))
+                .then_with(|| a.content_hash.cmp(&b.content_hash))
+        });
+        groups
     }
 
     /// Lazily inspects a single GIF image (e.g. during thumbnail generation) and memoizes
@@ -3643,6 +3775,36 @@ fn resolve_unique_file_path(dest_dir: &Path, file_name: &str) -> PathBuf {
     direct
 }
 
+fn compute_candidate_content_hash(
+    disk_meta: &FolderDiskMeta,
+    images: &[StoredImage],
+) -> Option<String> {
+    let mut per_image_hashes: Vec<[u8; 32]> = Vec::with_capacity(images.len());
+    for img in images {
+        let abs_path = disk_meta.image_absolute_path(&img.name, img.archive_entry_index);
+        verify_regular_file_under_root(&abs_path, &disk_meta.library_root).ok()?;
+        let bytes = if let Some(entry_idx) = img.archive_entry_index {
+            read_archive_entry_bytes(&abs_path, entry_idx).ok()?
+        } else {
+            fs::read(&abs_path).ok()?
+        };
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        per_image_hashes.push(digest);
+    }
+    per_image_hashes.sort_unstable();
+    let mut folder_hasher = Sha256::new();
+    for h in &per_image_hashes {
+        folder_hasher.update(h);
+    }
+    let digest = folder_hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    Some(hex)
+}
+
 fn compute_dir_stats(root: &Path) -> ThumbnailCacheStats {
     let mut total_bytes: u64 = 0;
     let mut file_count: u64 = 0;
@@ -4956,5 +5118,69 @@ mod tests {
         // Level 0 is indexed, level 80 (> MAX_SCAN_DEPTH) is safely skipped without stack overflow
         assert!(summary.folders.len() <= MAX_SCAN_DEPTH);
         assert_eq!(summary.library.image_count, 1);
+    }
+
+    #[test]
+    fn find_duplicate_folders_matches_folder_and_cbz_and_ignores_same_size_different_content() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("DupLib");
+        let ch1 = lib_root.join("Chapter 1");
+        let ch1_copy = lib_root.join("Chapter 1 Copy");
+        let ch_diff = lib_root.join("Chapter Different");
+        fs::create_dir_all(&ch1).expect("ch1");
+        fs::create_dir_all(&ch1_copy).expect("ch1_copy");
+        fs::create_dir_all(&ch_diff).expect("ch_diff");
+
+        let p1 = ch1.join("001.png");
+        let p2 = ch1.join("002.png");
+        write_tiny_png(&p1);
+        write_tiny_png(&p2);
+        let p1_bytes = fs::read(&p1).expect("p1 bytes");
+        let p2_bytes = fs::read(&p2).expect("p2 bytes");
+
+        // Exact copy under another folder name
+        fs::write(ch1_copy.join("page_a.png"), &p1_bytes).expect("copy p1");
+        fs::write(ch1_copy.join("page_b.png"), &p2_bytes).expect("copy p2");
+
+        // Same content packaged as a CBZ archive
+        let cbz_path = lib_root.join("Chapter 1.cbz");
+        {
+            let file = fs::File::create(&cbz_path).expect("cbz");
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("001.png", opts).expect("entry1");
+            std::io::Write::write_all(&mut zip, &p1_bytes).expect("write1");
+            zip.start_file("002.png", opts).expect("entry2");
+            std::io::Write::write_all(&mut zip, &p2_bytes).expect("write2");
+            zip.finish().expect("finish zip");
+        }
+
+        // Different content with the exact same byte length (must NOT be flagged as duplicate)
+        let mut altered = p1_bytes.clone();
+        if let Some(last) = altered.last_mut() {
+            *last ^= 0xFF;
+        }
+        fs::write(ch_diff.join("001.png"), &altered).expect("diff p1");
+        fs::write(ch_diff.join("002.png"), &p2_bytes).expect("diff p2");
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(lib_root)])))
+                .expect("init");
+        let summary = service
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+
+        let groups = service.find_duplicate_folders(Some(&summary.library.id));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].image_count, 2);
+        assert_eq!(groups[0].items.len(), 3);
+        let names: Vec<&str> = groups[0].items.iter().map(|i| i.name.as_str()).collect();
+        assert!(names.contains(&"Chapter 1"));
+        assert!(names.contains(&"Chapter 1 Copy"));
+        assert!(names.contains(&"Chapter 1.cbz"));
+        assert!(groups[0].items.iter().any(|i| i.is_archive));
+        assert!(groups[0].items.iter().any(|i| !i.is_archive));
     }
 }

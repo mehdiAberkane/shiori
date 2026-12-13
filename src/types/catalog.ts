@@ -217,3 +217,22 @@ export interface ComicInfo {
   year?: number;
   genre?: string;
 }
+
+export interface DuplicateItem {
+  folderId: string;
+  libraryId: string;
+  libraryName: string;
+  name: string;
+  relativePath: string;
+  imageCount: number;
+  totalBytes: number;
+  isArchive: boolean;
+  coverImageId: string | null;
+}
+
+export interface DuplicateGroup {
+  contentHash: string;
+  imageCount: number;
+  totalBytes: number;
+  items: DuplicateItem[];
+}

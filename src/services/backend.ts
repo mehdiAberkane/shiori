@@ -54,6 +54,7 @@ import type {
   BackupSummary,
   ComicInfo,
   ConflictPolicy,
+  DuplicateGroup,
   ExternalOpenEvent,
   FolderEntry,
   FolderMetadata,
@@ -607,6 +608,17 @@ export async function getFolderComicInfo(
     return null;
   }
   return invoke<ComicInfo | null>("get_folder_comic_info", { folderId });
+}
+
+export async function findDuplicateFolders(
+  libraryId?: string | null,
+): Promise<DuplicateGroup[]> {
+  if (!isTauri()) {
+    return [];
+  }
+  return invoke<DuplicateGroup[]>("find_duplicate_folders", {
+    libraryId: libraryId ?? null,
+  });
 }
 
 export async function subscribeExternalOpenEvents(

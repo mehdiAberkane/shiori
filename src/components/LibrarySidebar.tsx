@@ -10,6 +10,7 @@ import {
 import {
   BarChart3,
   Bookmark,
+  Copy,
   Download,
   Filter,
   FolderPlus,
@@ -87,6 +88,8 @@ interface LibrarySidebarProps {
   onToggleSeries?: () => void;
   statsOpen?: boolean;
   onToggleStats?: () => void;
+  duplicatesOpen?: boolean;
+  onToggleDuplicates?: () => void;
   savedFilters?: readonly SavedFolderFilter[];
   activeSavedFilterId?: string | null;
   onApplySavedFilter?: (filter: SavedFolderFilter) => void;
@@ -119,6 +122,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onToggleSeries,
   statsOpen = false,
   onToggleStats,
+  duplicatesOpen = false,
+  onToggleDuplicates,
   savedFilters = [],
   activeSavedFilterId = null,
   onApplySavedFilter,
@@ -381,7 +386,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
         </div>
       )}
 
-      {(onToggleHome || onToggleSeries || onToggleStats || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
+      {(onToggleHome || onToggleSeries || onToggleStats || onToggleDuplicates || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
         <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5">
           {onToggleHome && (
             <button
@@ -429,6 +434,22 @@ export const LibrarySidebar = memo(function LibrarySidebar({
             >
               <BarChart3 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
               <span>Statistiques</span>
+            </button>
+          )}
+          {onToggleDuplicates && (
+            <button
+              type="button"
+              aria-pressed={duplicatesOpen}
+              onClick={onToggleDuplicates}
+              title="Détecter les doublons"
+              className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                duplicatesOpen
+                  ? "border-amber-500/60 bg-amber-500/15 font-medium text-amber-200"
+                  : "border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-amber-500/50 hover:text-white"
+              }`}
+            >
+              <Copy className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span>Doublons</span>
             </button>
           )}
           {onOpenBookmarks && (
