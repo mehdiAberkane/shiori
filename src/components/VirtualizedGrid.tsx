@@ -1,6 +1,7 @@
 import {
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,9 @@ export interface VirtualizedGridProps<T> {
   overscanRows?: number;
   testId?: string;
   className?: string;
+  scrollKey?: string | null;
+  initialScrollTop?: number;
+  onScrollTopChange?: (scrollTop: number) => void;
   renderItem: (item: T, index: number, cardHeight: number) => ReactNode;
 }
 
@@ -53,10 +57,17 @@ export function VirtualizedGrid<T>({
   overscanRows = 2,
   testId,
   className = "h-full overflow-y-auto px-6 py-4",
+  scrollKey = null,
+  initialScrollTop = 0,
+  onScrollTopChange,
   renderItem,
 }: VirtualizedGridProps<T>) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [firstVisibleRow, setFirstVisibleRow] = useState(0);
+  const onScrollTopChangeRef = useRef(onScrollTopChange);
+  onScrollTopChangeRef.current = onScrollTopChange;
+  const [firstVisibleRow, setFirstVisibleRow] = useState(() =>
+    Math.floor(Math.max(0, initialScrollTop) / rowHeight),
+  );
   const [viewport, setViewport] = useState({
     width: 0,
     height: defaultViewportHeight,
@@ -88,12 +99,24 @@ export function VirtualizedGrid<T>({
     return () => observer.disconnect();
   }, [defaultViewportHeight]);
 
+  // Restore exact scrollTop synchronously when mounting or switching scrollKey (SHI-75)
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const targetTop = Math.max(0, initialScrollTop);
+    el.scrollTop = targetTop;
+    const nextRow = Math.floor(targetTop / rowHeight);
+    setFirstVisibleRow((prev) => (prev === nextRow ? prev : nextRow));
+  }, [scrollKey, initialScrollTop, rowHeight]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
 
     const onScroll = () => {
-      const nextRow = Math.floor(Math.max(0, el.scrollTop) / rowHeight);
+      const currentTop = Math.max(0, el.scrollTop);
+      onScrollTopChangeRef.current?.(currentTop);
+      const nextRow = Math.floor(currentTop / rowHeight);
       setFirstVisibleRow((prev) => (prev === nextRow ? prev : nextRow));
     };
 

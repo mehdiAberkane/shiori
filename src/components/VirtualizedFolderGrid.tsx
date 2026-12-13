@@ -23,6 +23,9 @@ interface VirtualizedFolderGridProps {
   newFolderIds?: ReadonlySet<string>;
   gridDensity?: GridDensity;
   viewMode?: FolderViewMode;
+  scrollKey?: string | null;
+  initialScrollTop?: number;
+  onScrollTopChange?: (scrollTop: number) => void;
   onOpenFolder: (folder: FolderEntry) => void;
   onToggleFavorite?: (folder: FolderEntry) => void;
   onFolderContextMenu?: (
@@ -360,6 +363,9 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   newFolderIds,
   gridDensity = "normal",
   viewMode = "grid-md",
+  scrollKey = null,
+  initialScrollTop = 0,
+  onScrollTopChange,
   onOpenFolder,
   onToggleFavorite,
   onFolderContextMenu,
@@ -403,6 +409,9 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
       gap={metrics.gap}
       defaultColumns={metrics.defaultColumns}
       testId="virtualized-folder-grid"
+      scrollKey={scrollKey}
+      initialScrollTop={initialScrollTop}
+      onScrollTopChange={onScrollTopChange}
       renderItem={renderItem}
     />
   );
