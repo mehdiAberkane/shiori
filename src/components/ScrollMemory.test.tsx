@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../App";
 
@@ -32,7 +38,8 @@ describe("Folder listing scroll position persistence (SHI-75)", () => {
 
     // Navigate back -> scrollTop must be restored to 640
     fireEvent.click(backBtn);
-    const restoredGrid = await screen.findByTestId("virtualized-folder-grid");
-    expect(restoredGrid.scrollTop).toBe(640);
+    await waitFor(() => {
+      expect(screen.getByTestId("virtualized-folder-grid").scrollTop).toBe(640);
+    });
   });
 });

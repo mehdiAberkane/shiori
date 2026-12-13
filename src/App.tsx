@@ -534,8 +534,15 @@ export function App() {
     };
   }, []);
 
+  const prevSelectedLibForScrollRef = useRef<string | null>(null);
   useEffect(() => {
-    folderScrollMemoryRef.current.clear();
+    if (
+      prevSelectedLibForScrollRef.current !== null &&
+      prevSelectedLibForScrollRef.current !== selectedLibraryId
+    ) {
+      folderScrollMemoryRef.current.clear();
+    }
+    prevSelectedLibForScrollRef.current = selectedLibraryId;
   }, [selectedLibraryId]);
 
   const handleFolderGridScroll = useCallback((top: number) => {
@@ -2620,6 +2627,7 @@ export function App() {
         onRemoveLibrary={onRemoveLibraryClick}
         onToggleExpand={handleToggleExpand}
         onSelectFolder={onSidebarSelectFolder}
+        onFolderContextMenu={handleFolderContextMenu}
         checkingUpdate={checkingUpdate}
         homeOpen={homeOpen}
         onToggleHome={onToggleHomeClick}
