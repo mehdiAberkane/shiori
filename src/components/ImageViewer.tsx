@@ -37,6 +37,10 @@ import {
   findSpreadIndexForPage,
   orderSpreadForDisplay,
 } from "../lib/readingModes";
+import {
+  DEFAULT_SHORTCUTS,
+  type ShortcutMap,
+} from "../lib/customShortcuts";
 import { type FitMode, resolveViewerKeyAction } from "../lib/viewerKeys";
 import {
   DEFAULT_ZOOM_STATE,
@@ -103,6 +107,7 @@ interface ImageViewerProps {
     image: ImageEntry,
     note: string,
   ) => void;
+  customShortcuts?: Readonly<ShortcutMap>;
 }
 
 const FIT_OPTIONS: ReadonlyArray<{ mode: FitMode; label: string; keyHint: string }> = [
@@ -166,6 +171,7 @@ export function ImageViewer({
   bookmarks = [],
   onToggleBookmark,
   onUpdateBookmarkNote,
+  customShortcuts = DEFAULT_SHORTCUTS,
 }: ImageViewerProps) {
   const safeInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
   const [pageIndex, setPageIndex] = useState(safeInitial);
@@ -551,14 +557,17 @@ export function ImageViewer({
           }
         }
       }
-      const action = resolveViewerKeyAction({
-        key: event.key,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-        metaKey: event.metaKey,
-        shiftKey: event.shiftKey,
-        targetTagName: target?.tagName,
-      });
+      const action = resolveViewerKeyAction(
+        {
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          targetTagName: target?.tagName,
+        },
+        customShortcuts,
+      );
       if (!action) return;
 
       event.preventDefault();
@@ -581,12 +590,28 @@ export function ImageViewer({
         case "last":
           goToPage(totalPages - 1);
           break;
+        case "zoom-in":
+          setZoomState((prev) => zoomAtPoint(prev, prev.scale * 1.25, 0, 0, 1280, 720));
+          break;
+        case "zoom-out":
+          setZoomState((prev) => zoomAtPoint(prev, prev.scale / 1.25, 0, 0, 1280, 720));
+          break;
         case "toggle-fullscreen":
           void toggleFullscreen();
+          break;
+        case "cycle-reading-mode":
+          setReadingMode((prev) =>
+            prev === "single" ? "double" : prev === "double" ? "webtoon" : "single",
+          );
           break;
         case "toggle-bookmark":
           if (currentImage && onToggleBookmark) {
             onToggleBookmark(pageIndex, currentImage);
+          }
+          break;
+        case "quick-copy":
+          if (currentImage && onQuickCopyImage) {
+            onQuickCopyImage(currentImage);
           }
           break;
         case "toggle-comfort-panel":
@@ -643,6 +668,8 @@ export function ImageViewer({
     updateComfort,
     webtoonAutoScrollActive,
     adjustWebtoonSpeed,
+    customShortcuts,
+    onQuickCopyImage,
   ]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {

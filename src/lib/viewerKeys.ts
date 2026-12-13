@@ -1,3 +1,10 @@
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_DEFINITIONS,
+  type ShortcutMap,
+  normalizeShortcutKey,
+} from "./customShortcuts";
+
 export type FitMode = "contain" | "width" | "height" | "actual";
 
 export type ViewerKeyAction =
@@ -5,8 +12,12 @@ export type ViewerKeyAction =
   | "prev"
   | "first"
   | "last"
+  | "zoom-in"
+  | "zoom-out"
   | "toggle-fullscreen"
+  | "cycle-reading-mode"
   | "toggle-bookmark"
+  | "quick-copy"
   | "toggle-comfort-panel"
   | "toggle-margin-crop"
   | "toggle-night-mode"
@@ -26,7 +37,10 @@ export interface KeyLikeEvent {
   targetTagName?: string;
 }
 
-export function resolveViewerKeyAction(event: KeyLikeEvent): ViewerKeyAction {
+export function resolveViewerKeyAction(
+  event: KeyLikeEvent,
+  customShortcuts: Readonly<ShortcutMap> = DEFAULT_SHORTCUTS,
+): ViewerKeyAction {
   const tag = event.targetTagName?.toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
     return event.key === "Escape" ? "escape" : null;
@@ -36,14 +50,22 @@ export function resolveViewerKeyAction(event: KeyLikeEvent): ViewerKeyAction {
     return null;
   }
 
+  const normalizedKey = normalizeShortcutKey(event.key);
+
+  // Check user-configured shortcuts first so rebindings always take precedence
+  for (const def of SHORTCUT_DEFINITIONS) {
+    if (normalizeShortcutKey(customShortcuts[def.action]) === normalizedKey) {
+      return def.action;
+    }
+  }
+
+  // Secondary / built-in shortcuts that were not rebound to another custom action
   switch (event.key) {
-    case "ArrowRight":
     case "PageDown":
     case " ":
     case "d":
     case "D":
       return "next";
-    case "ArrowLeft":
     case "PageUp":
     case "a":
     case "A":
@@ -55,12 +77,7 @@ export function resolveViewerKeyAction(event: KeyLikeEvent): ViewerKeyAction {
     case "End":
       return "last";
     case "F11":
-    case "f":
-    case "F":
       return "toggle-fullscreen";
-    case "b":
-    case "B":
-      return "toggle-bookmark";
     case "c":
     case "C":
       return "toggle-comfort-panel";

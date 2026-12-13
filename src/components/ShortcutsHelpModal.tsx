@@ -1,12 +1,19 @@
 import { useEffect } from "react";
 import { HelpCircle, X } from "lucide-react";
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_DEFINITIONS,
+  type ShortcutMap,
+  formatShortcutKey,
+} from "../lib/customShortcuts";
 
 interface ShortcutsHelpModalProps {
   open: boolean;
   onClose: () => void;
+  customShortcuts?: Readonly<ShortcutMap>;
 }
 
-const SHORTCUT_GROUPS: ReadonlyArray<{
+const STATIC_SHORTCUT_GROUPS: ReadonlyArray<{
   title: string;
   items: ReadonlyArray<{ keys: string; label: string }>;
 }> = [
@@ -28,19 +35,26 @@ const SHORTCUT_GROUPS: ReadonlyArray<{
       { keys: "Clic droit", label: "Menu contextuel du dossier (renommer, exporter, corbeille)" },
     ],
   },
-  {
-    title: "Visionneuse",
-    items: [
-      { keys: "← / → ou Espace", label: "Page précédente / suivante" },
-      { keys: "1 / 2 / 3 / 4", label: "Ajuster : Écran, Largeur, Hauteur, 1:1" },
-      { keys: "Ctrl + Molette", label: "Zoom libre centré sur le pointeur" },
-      { keys: "F11 / Double-clic", label: "Basculer le plein écran" },
-      { keys: "Échap", label: "Quitter le plein écran puis fermer la visionneuse" },
-    ],
-  },
 ];
 
-export function ShortcutsHelpModal({ open, onClose }: ShortcutsHelpModalProps) {
+export function ShortcutsHelpModal({
+  open,
+  onClose,
+  customShortcuts = DEFAULT_SHORTCUTS,
+}: ShortcutsHelpModalProps) {
+  const viewerItems = [
+    ...SHORTCUT_DEFINITIONS.map((def) => ({
+      keys: formatShortcutKey(customShortcuts[def.action]),
+      label: def.label,
+    })),
+    { keys: "1 / 2 / 3 / 4", label: "Ajuster : Écran, Largeur, Hauteur, 1:1" },
+    { keys: "Ctrl + Molette", label: "Zoom libre centré sur le pointeur" },
+    { keys: "Échap", label: "Quitter le plein écran puis fermer la visionneuse" },
+  ];
+  const groups = [
+    ...STATIC_SHORTCUT_GROUPS,
+    { title: "Visionneuse", items: viewerItems },
+  ];
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -84,7 +98,7 @@ export function ShortcutsHelpModal({ open, onClose }: ShortcutsHelpModalProps) {
         </div>
 
         <div className="space-y-5 p-5">
-          {SHORTCUT_GROUPS.map((group) => (
+          {groups.map((group) => (
             <section key={group.title} className="space-y-2">
               <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
                 {group.title}
@@ -92,7 +106,7 @@ export function ShortcutsHelpModal({ open, onClose }: ShortcutsHelpModalProps) {
               <ul className="space-y-1.5">
                 {group.items.map((item) => (
                   <li
-                    key={item.keys}
+                    key={`${group.title}-${item.label}`}
                     className="flex items-center justify-between gap-3 text-xs"
                   >
                     <span className="text-zinc-300">{item.label}</span>

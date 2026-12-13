@@ -3,12 +3,22 @@ import {
   BookOpen,
   Download,
   HardDrive,
+  Keyboard,
   Palette,
   RotateCcw,
   Settings,
   Trash2,
   X,
 } from "lucide-react";
+import {
+  type CustomizableShortcutAction,
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_DEFINITIONS,
+  type ShortcutMap,
+  assignShortcut,
+  formatShortcutKey,
+  resetCustomShortcuts,
+} from "../lib/customShortcuts";
 import type {
   AccentColor,
   AppInfo,
@@ -39,9 +49,16 @@ interface SettingsModalProps {
   onExportReadingData?: () => void;
   onImportReadingData?: () => void;
   backupFeedback?: string | null;
+  customShortcuts?: ShortcutMap;
+  onUpdateCustomShortcuts?: (next: ShortcutMap) => void;
 }
 
-type SettingsTab = "appearance" | "reading" | "performance" | "application";
+type SettingsTab =
+  | "appearance"
+  | "reading"
+  | "shortcuts"
+  | "performance"
+  | "application";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`;
@@ -129,12 +146,35 @@ export function SettingsModal({
   onExportReadingData,
   onImportReadingData,
   backupFeedback,
+  customShortcuts = DEFAULT_SHORTCUTS,
+  onUpdateCustomShortcuts,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
+  const [capturingAction, setCapturingAction] =
+    useState<CustomizableShortcutAction | null>(null);
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (capturingAction) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          setCapturingAction(null);
+          setShortcutError(null);
+          return;
+        }
+        const result = assignShortcut(customShortcuts, capturingAction, event.key);
+        if (result.ok) {
+          onUpdateCustomShortcuts?.(result.shortcuts);
+          setCapturingAction(null);
+          setShortcutError(null);
+        } else {
+          setShortcutError(result.reason);
+        }
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
@@ -142,7 +182,7 @@ export function SettingsModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, capturingAction, customShortcuts, onUpdateCustomShortcuts]);
 
   if (!open) return null;
 
@@ -184,6 +224,7 @@ export function SettingsModal({
               [
                 { id: "appearance", label: "Apparence", icon: Palette },
                 { id: "reading", label: "Lecture", icon: BookOpen },
+                { id: "shortcuts", label: "Raccourcis", icon: Keyboard },
                 { id: "performance", label: "Cache & Perf.", icon: HardDrive },
                 { id: "application", label: "Application", icon: Download },
               ] as const
@@ -477,6 +518,74 @@ export function SettingsModal({
                   </div>
                 </section>
               </>
+            )}
+
+            {activeTab === "shortcuts" && (
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-zinc-100">
+                      Raccourcis de la visionneuse
+                    </p>
+                    <p className="mt-0.5 text-xs text-zinc-400">
+                      Clique sur un raccourci puis appuie sur la nouvelle touche
+                      (Échap pour annuler).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCapturingAction(null);
+                      setShortcutError(null);
+                      onUpdateCustomShortcuts?.(resetCustomShortcuts());
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:text-white"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Par défaut
+                  </button>
+                </div>
+
+                {shortcutError && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                  >
+                    {shortcutError}
+                  </p>
+                )}
+
+                <ul className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-950/60">
+                  {SHORTCUT_DEFINITIONS.map((def) => {
+                    const isCapturing = capturingAction === def.action;
+                    return (
+                      <li
+                        key={def.action}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                      >
+                        <span className="text-zinc-200">{def.label}</span>
+                        <button
+                          type="button"
+                          aria-label={`Modifier le raccourci ${def.label}`}
+                          onClick={() => {
+                            setShortcutError(null);
+                            setCapturingAction(isCapturing ? null : def.action);
+                          }}
+                          className={`min-w-[84px] rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                            isCapturing
+                              ? "border-rose-500 bg-rose-500/20 text-rose-200"
+                              : "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500 hover:text-white"
+                          }`}
+                        >
+                          {isCapturing
+                            ? "Appuyer…"
+                            : formatShortcutKey(customShortcuts[def.action])}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             )}
 
             {activeTab === "application" && (
