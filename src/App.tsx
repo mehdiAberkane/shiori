@@ -27,6 +27,7 @@ import {
   FolderContextMenu,
   type FolderContextMenuState,
   RenameFolderDialog,
+  QuickCopyConflictDialog,
   TrashConfirmDialog,
 } from "./components/FolderActionDialogs";
 import { ImageViewer } from "./components/ImageViewer";
@@ -233,6 +234,10 @@ export function App() {
   const [contextMenu, setContextMenu] = useState<FolderContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<FolderEntry | null>(null);
   const [trashTargets, setTrashTargets] = useState<FolderEntry[]>([]);
+  const [quickCopyConflict, setQuickCopyConflict] = useState<{
+    folder: FolderEntry;
+    existingName: string;
+  } | null>(null);
   const [folderSelection, setFolderSelection] = useState<FolderSelectionState>(
     createEmptyFolderSelection,
   );
@@ -1647,6 +1652,7 @@ export function App() {
         bookmarksOpen ||
         renameTarget !== null ||
         trashTargets.length > 0 ||
+        quickCopyConflict !== null ||
         homeOpen ||
         seriesOpen ||
         statsOpen ||
@@ -1699,6 +1705,7 @@ export function App() {
     shortcutsOpen,
     statsOpen,
     trashTargets.length,
+    quickCopyConflict,
     viewerPageIndex,
     visibleFolderIds,
     folderIndex,
@@ -2157,30 +2164,44 @@ export function App() {
       });
   }, []);
 
-  const handleQuickCopyFolder = useCallback(async (folder: FolderEntry) => {
-    setBusy(true);
-    setErrorMessage(null);
-    try {
-      const res = await quickCopyFolder(folder.id);
-      if (res.affectedLibraryIds.length > 0) {
-        const libs = await listLibraries();
-        setLibraries(libs);
-        if (
-          selectedLibraryIdRef.current &&
-          res.affectedLibraryIds.includes(selectedLibraryIdRef.current)
-        ) {
-          await loadLibraryDetails(selectedLibraryIdRef.current);
+  const handleQuickCopyFolder = useCallback(
+    async (folder: FolderEntry, allowDuplicate = false) => {
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const res = await quickCopyFolder(folder.id, allowDuplicate);
+        if (res.skipped) {
+          setQuickCopyConflict({ folder, existingName: res.finalName });
+          return;
         }
+        if (res.affectedLibraryIds.length > 0) {
+          const libs = await listLibraries();
+          setLibraries(libs);
+          if (
+            selectedLibraryIdRef.current &&
+            res.affectedLibraryIds.includes(selectedLibraryIdRef.current)
+          ) {
+            await loadLibraryDetails(selectedLibraryIdRef.current);
+          }
+        }
+        setStatusBanner(
+          `Copie rapide réussie : « ${res.finalName} » (${res.filesProcessed} fichiers).`,
+        );
+      } catch (err: unknown) {
+        setErrorMessage(String(err));
+      } finally {
+        setBusy(false);
       }
-      setStatusBanner(
-        `Copie rapide réussie : « ${res.finalName} » (${res.filesProcessed} fichiers).`,
-      );
-    } catch (err: unknown) {
-      setErrorMessage(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [loadLibraryDetails]);
+    },
+    [loadLibraryDetails],
+  );
+
+  const handleConfirmQuickCopyDuplicate = useCallback(async () => {
+    if (!quickCopyConflict) return;
+    const { folder } = quickCopyConflict;
+    setQuickCopyConflict(null);
+    await handleQuickCopyFolder(folder, true);
+  }, [handleQuickCopyFolder, quickCopyConflict]);
 
   const handleQuickCopyImage = useCallback(async (image: ImageEntry) => {
     setErrorMessage(null);
@@ -3329,6 +3350,14 @@ export function App() {
           extraFolders={trashTargets.slice(1)}
           onCancel={() => setTrashTargets([])}
           onConfirm={() => void handleConfirmTrash()}
+        />
+      )}
+
+      {quickCopyConflict && (
+        <QuickCopyConflictDialog
+          existingName={quickCopyConflict.existingName}
+          onCancel={() => setQuickCopyConflict(null)}
+          onConfirm={() => void handleConfirmQuickCopyDuplicate()}
         />
       )}
 

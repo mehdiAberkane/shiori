@@ -391,3 +391,67 @@ export function TrashConfirmDialog({
     </div>
   );
 }
+
+interface QuickCopyConflictDialogProps {
+  existingName: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function QuickCopyConflictDialog({
+  existingName,
+  onCancel,
+  onConfirm,
+}: QuickCopyConflictDialogProps) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Confirmer la copie rapide de ${existingName}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">
+            Dossier déjà présent dans la cible
+          </h2>
+          <button
+            type="button"
+            aria-label="Fermer"
+            onClick={onCancel}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <p className="mt-3 text-xs leading-relaxed text-zinc-300">
+          <strong className="text-white">« {existingName} »</strong> existe déjà
+          dans le dossier de copie rapide. Veux-tu quand même créer une copie
+          supplémentaire (renommée automatiquement) ?
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-xl border border-zinc-700 px-3.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+          >
+            Annuler
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-500"
+          >
+            Copier quand même
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
