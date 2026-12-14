@@ -142,7 +142,7 @@ pub struct FolderOpProgressEvent {
 }
 
 /// Abstraction over OS recycle bin / trash so destructive tests never touch the user's Recycle Bin
-/// and production code never permanently deletes user folders (`remove_dir_all`).
+/// and production code never permanently deletes user folders or archives (`remove_dir_all`/`remove_file`).
 pub trait TrashHandler: Send + Sync {
     /// Moves `dir` to the OS recycle bin / trash.
     ///
@@ -150,41 +150,61 @@ pub trait TrashHandler: Send + Sync {
     ///
     /// Returns an error string if the directory cannot be moved to the trash.
     fn trash_dir(&self, dir: &Path) -> Result<(), String>;
+
+    /// Moves a regular `file` (e.g. `.cbz`/`.7z`/`.zip`/`.pdf` archive) to the OS recycle bin / trash.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the file cannot be moved to the trash.
+    fn trash_file(&self, file: &Path) -> Result<(), String>;
 }
 
 /// Native Windows Recycle Bin implementation using `Microsoft.VisualBasic.FileIO.FileSystem`
 /// with the path passed strictly via environment variable (zero shell interpolation / injection).
 pub struct NativeTrashHandler;
 
-impl TrashHandler for NativeTrashHandler {
-    fn trash_dir(&self, dir: &Path) -> Result<(), String> {
+impl NativeTrashHandler {
+    fn invoke_windows_recycle_bin(target: &Path, is_dir: bool) -> Result<(), String> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             use std::process::Command;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let clean = strip_windows_verbatim_prefix(dir);
+            const DELETE_DIR_SCRIPT: &str = "Add-Type -AssemblyName Microsoft.VisualBasic; \
+                 $t = $env:SHIORI_TRASH_TARGET; \
+                 $ui = 'OnlyErrorDialogs'; \
+                 try { \
+                   $root = [System.IO.Path]::GetPathRoot($t); \
+                   if ($root -and ($root.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed))) { \
+                     $ui = 'AllDialogs' \
+                   } \
+                 } catch { $ui = 'AllDialogs' }; \
+                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\
+                 $t, $ui, 'SendToRecycleBin')";
+            const DELETE_FILE_SCRIPT: &str = "Add-Type -AssemblyName Microsoft.VisualBasic; \
+                 $t = $env:SHIORI_TRASH_TARGET; \
+                 $ui = 'OnlyErrorDialogs'; \
+                 try { \
+                   $root = [System.IO.Path]::GetPathRoot($t); \
+                   if ($root -and ($root.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed))) { \
+                     $ui = 'AllDialogs' \
+                   } \
+                 } catch { $ui = 'AllDialogs' }; \
+                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(\
+                 $t, $ui, 'SendToRecycleBin')";
+
+            let clean = strip_windows_verbatim_prefix(target);
             // On removable/network volumes without a Windows Recycle Bin, `'OnlyErrorDialogs'`
             // silently deletes permanently. Use `'AllDialogs'` when DriveType is not `Fixed`
             // so Windows prompts for explicit confirmation before permanent deletion (SHI-58).
+            let script = if is_dir {
+                DELETE_DIR_SCRIPT
+            } else {
+                DELETE_FILE_SCRIPT
+            };
             let output = Command::new(resolve_windows_powershell_path())
                 .creation_flags(CREATE_NO_WINDOW)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Add-Type -AssemblyName Microsoft.VisualBasic; \
-                     $t = $env:SHIORI_TRASH_TARGET; \
-                     $ui = 'OnlyErrorDialogs'; \
-                     try { \
-                       $root = [System.IO.Path]::GetPathRoot($t); \
-                       if ($root -and ($root.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed))) { \
-                         $ui = 'AllDialogs' \
-                       } \
-                     } catch { $ui = 'AllDialogs' }; \
-                     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\
-                     $t, $ui, 'SendToRecycleBin')",
-                ])
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
                 .env("SHIORI_TRASH_TARGET", &clean)
                 .output()
                 .map_err(|e| format!("failed to invoke Windows Recycle Bin: {e}"))?;
@@ -196,9 +216,19 @@ impl TrashHandler for NativeTrashHandler {
         }
         #[cfg(not(windows))]
         {
-            let _ = dir;
+            let _ = (target, is_dir);
             Err("native trash is only implemented on Windows".to_string())
         }
+    }
+}
+
+impl TrashHandler for NativeTrashHandler {
+    fn trash_dir(&self, dir: &Path) -> Result<(), String> {
+        Self::invoke_windows_recycle_bin(dir, true)
+    }
+
+    fn trash_file(&self, file: &Path) -> Result<(), String> {
+        Self::invoke_windows_recycle_bin(file, false)
     }
 }
 
@@ -480,6 +510,11 @@ mod tests {
         fn trash_dir(&self, dir: &Path) -> Result<(), String> {
             self.0.lock().expect("lock").push(dir.to_path_buf());
             fs::remove_dir_all(dir).map_err(|e| e.to_string())
+        }
+
+        fn trash_file(&self, file: &Path) -> Result<(), String> {
+            self.0.lock().expect("lock").push(file.to_path_buf());
+            fs::remove_file(file).map_err(|e| e.to_string())
         }
     }
 

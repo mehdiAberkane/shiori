@@ -2191,7 +2191,8 @@ impl CatalogService {
         })
     }
 
-    /// Moves a non-root folder to the OS recycle bin / trash (never permanent deletion).
+    /// Moves a non-root folder or archive entry (`.cbz`/`.zip`/`.7z`/`.cb7`/`.pdf`) to the OS
+    /// recycle bin / trash (never permanent deletion).
     ///
     /// # Errors
     ///
@@ -2201,21 +2202,29 @@ impl CatalogService {
         if rel_path.is_empty() {
             return Err("cannot delete the root folder of a library".to_string());
         }
-        verify_regular_dir_under_root(&abs_dir, &lib_root)?;
+        let is_dir = verify_regular_entry_under_root(&abs_dir, &lib_root)?;
 
         let folder_name = abs_dir
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
-        let files_count = count_regular_files_no_symlinks(&abs_dir);
+        let files_count = if is_dir {
+            count_regular_files_no_symlinks(&abs_dir)
+        } else {
+            1
+        };
 
         {
             let _warmup_guard = self
                 .cache_purge_lock
                 .write()
                 .expect("cache purge lock poisoned");
-            self.trash.trash_dir(&abs_dir)?;
+            if is_dir {
+                self.trash.trash_dir(&abs_dir)?;
+            } else {
+                self.trash.trash_file(&abs_dir)?;
+            }
         }
         let _ = self.rescan_library(&lib_id);
 
@@ -4604,6 +4613,11 @@ mod tests {
                 self.0.lock().expect("lock").push(dir.to_path_buf());
                 fs::remove_dir_all(dir).map_err(|e| e.to_string())
             }
+
+            fn trash_file(&self, file: &Path) -> Result<(), String> {
+                self.0.lock().expect("lock").push(file.to_path_buf());
+                fs::remove_file(file).map_err(|e| e.to_string())
+            }
         }
 
         let workspace = tempdir().expect("workspace");
@@ -4719,6 +4733,88 @@ mod tests {
             .expect("trash");
         assert_eq!(trashed.operation, "trash");
         assert!(!series_a.join("Chapitre 01").exists());
+    }
+
+    #[test]
+    fn trashes_archive_entry_via_trash_file() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct ArchiveMockTrash(Arc<Mutex<Vec<(String, PathBuf)>>>);
+        impl TrashHandler for ArchiveMockTrash {
+            fn trash_dir(&self, dir: &Path) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .expect("lock")
+                    .push(("dir".to_string(), dir.to_path_buf()));
+                fs::remove_dir_all(dir).map_err(|e| e.to_string())
+            }
+
+            fn trash_file(&self, file: &Path) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .expect("lock")
+                    .push(("file".to_string(), file.to_path_buf()));
+                fs::remove_file(file).map_err(|e| e.to_string())
+            }
+        }
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("MangaArchives");
+        fs::create_dir_all(&lib_root).expect("lib_root");
+
+        let cbz_path = lib_root.join("Chapitre 1.cbz");
+        let png_bytes = {
+            let tmp_png = workspace.path().join("tmp.png");
+            write_tiny_png(&tmp_png);
+            fs::read(&tmp_png).expect("read png")
+        };
+        {
+            let f = fs::File::create(&cbz_path).expect("create cbz");
+            let mut writer = zip::ZipWriter::new(f);
+            writer
+                .start_file("01.png", SimpleFileOptions::default())
+                .expect("start_file");
+            writer.write_all(&png_bytes).expect("write_all");
+            writer.finish().expect("finish");
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+        )
+        .expect("init")
+        .with_trash_handler(Box::new(ArchiveMockTrash(Arc::clone(&calls))));
+
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let cbz_folder = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Chapitre 1.cbz")
+            .expect("cbz virtual folder");
+
+        let trashed = service
+            .trash_folder(&cbz_folder.id)
+            .expect("trash archive folder");
+        assert_eq!(trashed.operation, "trash");
+        assert_eq!(trashed.final_name, "Chapitre 1.cbz");
+        assert_eq!(trashed.files_processed, 1);
+        assert!(!cbz_path.exists());
+
+        let recorded = calls.lock().expect("lock");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "file");
+        assert_eq!(
+            recorded[0].1,
+            fs::canonicalize(&lib_root)
+                .expect("canonical root")
+                .join("Chapitre 1.cbz")
+        );
     }
 
     #[test]
