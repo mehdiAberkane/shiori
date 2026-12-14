@@ -453,15 +453,19 @@ async fn quick_copy_folder(
     catalog: State<'_, Arc<CatalogService>>,
     settings: State<'_, Arc<SettingsStore>>,
     folder_id: String,
+    allow_duplicate: Option<bool>,
 ) -> Result<FolderOpResult, String> {
     let dest = settings.quick_copy_destination().ok_or_else(|| {
         "Aucun dossier de copie rapide configuré. Définis-en un dans Paramètres → Application."
             .to_string()
     })?;
     let service = Arc::clone(&catalog);
-    tauri::async_runtime::spawn_blocking(move || service.quick_copy_folder(&folder_id, &dest))
-        .await
-        .map_err(|e| format!("quick copy folder task failed: {e}"))?
+    let allow_dup = allow_duplicate.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.quick_copy_folder_with_options(&folder_id, &dest, allow_dup)
+    })
+    .await
+    .map_err(|e| format!("quick copy folder task failed: {e}"))?
 }
 
 #[tauri::command]

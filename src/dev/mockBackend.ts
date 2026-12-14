@@ -317,6 +317,7 @@ let dynamicCounter = 1;
 let mockProgressByFolder: Record<string, ReadingProgress> = {};
 let mockAppSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
 let mockQuickCopyDest: string | null = null;
+const mockQuickCopiedFolders = new Set<string>();
 let mockBookmarks: PageBookmark[] = [];
 let mockThumbCacheStats: ThumbnailCacheStats = {
   totalBytes: 24 * 1024 * 1024,
@@ -329,6 +330,7 @@ export function resetMockBackend(empty = false): void {
   mockProgressByFolder = {};
   mockAppSettings = { ...DEFAULT_APP_SETTINGS };
   mockQuickCopyDest = null;
+  mockQuickCopiedFolders.clear();
   mockBookmarks = [];
   for (const key of Object.keys(mockMetadataByFolder)) {
     delete mockMetadataByFolder[key];
@@ -952,14 +954,19 @@ export function mockGetQuickCopyDestination(): string | null {
 
 export function mockPickQuickCopyDestination(): string | null {
   mockQuickCopyDest = "D:\\CopieRapide";
+  mockQuickCopiedFolders.clear();
   return mockQuickCopyDest;
 }
 
 export function mockClearQuickCopyDestination(): void {
   mockQuickCopyDest = null;
+  mockQuickCopiedFolders.clear();
 }
 
-export function mockQuickCopyFolder(folderId: string): FolderOpResult {
+export function mockQuickCopyFolder(
+  folderId: string,
+  allowDuplicate = false,
+): FolderOpResult {
   if (!mockQuickCopyDest) {
     throw new Error(
       "Aucun dossier de copie rapide configuré. Définis-en un dans Paramètres → Application.",
@@ -968,13 +975,32 @@ export function mockQuickCopyFolder(folderId: string): FolderOpResult {
   for (const folders of Object.values(state.foldersByLibrary)) {
     const found = folders.find((f) => f.id === folderId);
     if (found) {
+      if (!allowDuplicate && mockQuickCopiedFolders.has(found.name)) {
+        return {
+          operation: "quick_copy_folder",
+          sourceFolderId: folderId,
+          affectedLibraryIds: [],
+          filesProcessed: 0,
+          skipped: true,
+          finalName: found.name,
+        };
+      }
+      let finalName = found.name;
+      if (mockQuickCopiedFolders.has(finalName)) {
+        let suffix = 2;
+        while (mockQuickCopiedFolders.has(`${found.name} (${suffix})`)) {
+          suffix += 1;
+        }
+        finalName = `${found.name} (${suffix})`;
+      }
+      mockQuickCopiedFolders.add(finalName);
       return {
         operation: "quick_copy_folder",
         sourceFolderId: folderId,
         affectedLibraryIds: [],
         filesProcessed: found.totalImageCount,
         skipped: false,
-        finalName: found.name,
+        finalName,
       };
     }
   }

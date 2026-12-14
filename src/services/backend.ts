@@ -495,11 +495,15 @@ export async function clearQuickCopyDestination(): Promise<void> {
 
 export async function quickCopyFolder(
   folderId: string,
+  allowDuplicate = false,
 ): Promise<FolderOpResult> {
   if (!isTauri()) {
-    return mockQuickCopyFolder(folderId);
+    return mockQuickCopyFolder(folderId, allowDuplicate);
   }
-  return invoke<FolderOpResult>("quick_copy_folder", { folderId });
+  return invoke<FolderOpResult>("quick_copy_folder", {
+    folderId,
+    allowDuplicate,
+  });
 }
 
 export async function quickCopyImage(

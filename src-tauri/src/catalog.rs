@@ -591,6 +591,25 @@ impl CatalogService {
         folder_id: &str,
         dest_dir: &Path,
     ) -> Result<FolderOpResult, String> {
+        self.quick_copy_folder_with_options(folder_id, dest_dir, true)
+    }
+
+    /// Copies a folder (or archive virtual folder) directly into `dest_dir`.
+    ///
+    /// When `allow_duplicate` is `false` and an entry with the same name already exists in
+    /// `dest_dir`, no copy is performed and `FolderOpResult { skipped: true, final_name: src_name, .. }`
+    /// is returned so the caller can ask the user for confirmation before creating a duplicate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source folder is unknown, the destination is invalid or
+    /// inside the source directory, or the filesystem copy fails.
+    pub fn quick_copy_folder_with_options(
+        &self,
+        folder_id: &str,
+        dest_dir: &Path,
+        allow_duplicate: bool,
+    ) -> Result<FolderOpResult, String> {
         let canonical_dest = fs::canonicalize(dest_dir)
             .map_err(|e| format!("quick-copy destination is unavailable: {e}"))?;
         if !canonical_dest.is_dir() {
@@ -621,10 +640,22 @@ impl CatalogService {
         let verified_src = fs::canonicalize(&src_abs)
             .map_err(|e| format!("failed to canonicalize source folder: {e}"))?;
 
+        if is_dir && canonical_dest.starts_with(&verified_src) {
+            return Err("cannot copy a folder into itself or a subfolder".to_string());
+        }
+
+        if !allow_duplicate && canonical_dest.join(&src_name).exists() {
+            return Ok(FolderOpResult {
+                operation: "quick_copy_folder".to_string(),
+                source_folder_id: folder_id.to_string(),
+                affected_library_ids: Vec::new(),
+                files_processed: 0,
+                skipped: true,
+                final_name: src_name,
+            });
+        }
+
         let (final_name, files_processed) = if is_dir {
-            if canonical_dest.starts_with(&verified_src) {
-                return Err("cannot copy a folder into itself or a subfolder".to_string());
-            }
             let Some((final_dest, resolved_name)) =
                 resolve_destination_path(&canonical_dest, &src_name, ConflictPolicy::Rename)?
             else {
@@ -4873,17 +4904,28 @@ mod tests {
             .find(|f| f.name == "Chapitre 1")
             .expect("ch1 entry");
 
-        // Quick-copy folder twice -> second copy renamed to "Chapitre 1 (2)"
+        // Quick-copy folder twice -> without allow_duplicate it reports skipped=true,
+        // then with allow_duplicate=true it renames to "Chapitre 1 (2)"
         let r1 = service
-            .quick_copy_folder(&folder.id, &quick_dest)
+            .quick_copy_folder_with_options(&folder.id, &quick_dest, false)
             .expect("quick copy folder 1");
+        assert!(!r1.skipped);
         assert_eq!(r1.final_name, "Chapitre 1");
         assert_eq!(r1.files_processed, 2);
         assert!(quick_dest.join("Chapitre 1").join("01.png").exists());
 
+        let r_conflict = service
+            .quick_copy_folder_with_options(&folder.id, &quick_dest, false)
+            .expect("quick copy conflict check");
+        assert!(r_conflict.skipped);
+        assert_eq!(r_conflict.final_name, "Chapitre 1");
+        assert_eq!(r_conflict.files_processed, 0);
+        assert!(!quick_dest.join("Chapitre 1 (2)").exists());
+
         let r2 = service
             .quick_copy_folder(&folder.id, &quick_dest)
             .expect("quick copy folder 2");
+        assert!(!r2.skipped);
         assert_eq!(r2.final_name, "Chapitre 1 (2)");
 
         // Quick-copy single image twice -> second copy renamed to "01 (2).png"
@@ -4944,16 +4986,26 @@ mod tests {
 
         // Quick-copy the .cbz virtual folder -> copies the .cbz archive file cleanly
         let r1 = service
-            .quick_copy_folder(&cbz_folder.id, &quick_dest)
+            .quick_copy_folder_with_options(&cbz_folder.id, &quick_dest, false)
             .expect("quick copy archive folder");
+        assert!(!r1.skipped);
         assert_eq!(r1.final_name, "Tome 1.cbz");
         assert_eq!(r1.files_processed, 1);
         assert!(quick_dest.join("Tome 1.cbz").is_file());
 
-        // Second quick-copy renames to "Tome 1 (2).cbz"
+        // Without allow_duplicate, existing archive triggers skipped=true without duplicating
+        let r_conflict = service
+            .quick_copy_folder_with_options(&cbz_folder.id, &quick_dest, false)
+            .expect("quick copy archive conflict");
+        assert!(r_conflict.skipped);
+        assert_eq!(r_conflict.final_name, "Tome 1.cbz");
+        assert!(!quick_dest.join("Tome 1 (2).cbz").exists());
+
+        // Second quick-copy with allow_duplicate renames to "Tome 1 (2).cbz"
         let r2 = service
             .quick_copy_folder(&cbz_folder.id, &quick_dest)
             .expect("quick copy archive folder 2");
+        assert!(!r2.skipped);
         assert_eq!(r2.final_name, "Tome 1 (2).cbz");
         assert!(quick_dest.join("Tome 1 (2).cbz").is_file());
 
