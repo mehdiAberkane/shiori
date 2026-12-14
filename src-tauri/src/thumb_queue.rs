@@ -2,13 +2,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use crate::cpu_budget::{
+    BackgroundThreadPriorityGuard, WorkerPriority, default_decode_concurrency,
+};
+
 pub type ThumbResult = Result<(Vec<u8>, &'static str), String>;
 
 /// Default global memory budget across concurrent thumbnail decodes (512 MiB).
 pub const DEFAULT_MAX_DECODE_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const MIN_ESTIMATED_DECODE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ESTIMATED_DECODE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_DEFAULT_CONCURRENCY: usize = 16;
 
 /// Cooperative cancellation token checked before a queued thumbnail starts decoding.
 #[derive(Debug, Default, Clone)]
@@ -79,8 +82,9 @@ struct SchedulerState {
 
 /// Bounded, deduplicated, LIFO-prioritized thumbnail generation coordinator.
 ///
-/// - Enforces both a concurrency cap (`available_parallelism() - 1`) and a global
-///   estimated decode memory ceiling (`DEFAULT_MAX_DECODE_MEMORY_BYTES`).
+/// - Enforces both a concurrency cap (`default_decode_concurrency()`, leaving >= 50% CPU
+///   headroom for the OS and real-time audio threads) and a global estimated decode memory
+///   ceiling (`DEFAULT_MAX_DECODE_MEMORY_BYTES`).
 /// - Deduplicates concurrent misses for the same cache key so only one decode runs.
 /// - Serves waiting requests in LIFO order (latest requested = visible = highest priority).
 /// - Skips cancelled requests before acquiring decode resources.
@@ -121,14 +125,15 @@ impl Default for ThumbnailQueue {
 }
 
 impl ThumbnailQueue {
-    /// Creates a queue sized to `available_parallelism() - 1` (clamped to `1..=16`)
+    /// Creates a queue sized to `default_decode_concurrency()` (at most half the logical
+    /// cores, clamped to `1..=4`, leaving CPU headroom for the OS and real-time audio)
     /// and a 512 MiB global decode memory budget.
     #[must_use]
     pub fn new() -> Self {
-        let workers = std::thread::available_parallelism()
-            .map_or(2, |n| n.get().saturating_sub(1).max(1))
-            .min(MAX_DEFAULT_CONCURRENCY);
-        Self::with_limits(workers, DEFAULT_MAX_DECODE_MEMORY_BYTES)
+        Self::with_limits(
+            default_decode_concurrency(),
+            DEFAULT_MAX_DECODE_MEMORY_BYTES,
+        )
     }
 
     #[must_use]
@@ -252,6 +257,7 @@ impl ThumbnailQueue {
 
         let outcome = match self.acquire_permit(estimated_bytes, cancel) {
             Some(permit) => {
+                let _prio_guard = BackgroundThreadPriorityGuard::enter(WorkerPriority::BelowNormal);
                 let res = generate();
                 drop(permit);
                 res
@@ -642,5 +648,13 @@ mod tests {
         assert!(!tok_keep.is_cancelled());
         assert!(tok_drop_1.is_cancelled());
         assert!(!tok_drop_2.is_cancelled());
+    }
+
+    #[test]
+    fn default_queue_respects_cpu_headroom_budget() {
+        let queue = ThumbnailQueue::new();
+        assert_eq!(queue.max_concurrency(), default_decode_concurrency());
+        assert!(queue.max_concurrency() >= 1);
+        assert!(queue.max_concurrency() <= crate::cpu_budget::MAX_DEFAULT_DECODE_CONCURRENCY);
     }
 }
