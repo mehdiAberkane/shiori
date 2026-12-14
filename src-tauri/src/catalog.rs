@@ -1457,6 +1457,9 @@ impl CatalogService {
                 });
             }
 
+            let _prio_guard = crate::cpu_budget::BackgroundThreadPriorityGuard::enter(
+                crate::cpu_budget::WorkerPriority::BelowNormal,
+            );
             let updates: HashMap<CompactImageId, LazyImageUpdate> = work_items
                 .par_iter()
                 .filter_map(|item| {
@@ -2663,6 +2666,9 @@ impl CatalogService {
             let _ = std::thread::Builder::new()
                 .name("shiori-cover-warmup".to_string())
                 .spawn(move || {
+                    let _ = crate::cpu_budget::lower_current_thread_priority(
+                        crate::cpu_budget::WorkerPriority::Lowest,
+                    );
                     let is_still_registered = || {
                         state_ref
                             .read()

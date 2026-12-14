@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod catalog_index;
 pub mod comic_info;
 mod command_rules;
+pub mod cpu_budget;
 pub mod external_open;
 pub mod folder_ops;
 pub mod margin_crop;
@@ -799,6 +800,7 @@ fn dispatch_external_open_arg(app: &AppHandle, raw_arg: String) {
 /// Panics if the Tauri context, local data directory, or window runtime fails to initialize.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    cpu_budget::init_background_rayon_pool();
     let context = tauri::generate_context!();
 
     tauri::Builder::default()
