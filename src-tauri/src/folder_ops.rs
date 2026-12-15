@@ -159,64 +159,33 @@ pub trait TrashHandler: Send + Sync {
     fn trash_file(&self, file: &Path) -> Result<(), String>;
 }
 
-/// Native Windows Recycle Bin implementation using `Microsoft.VisualBasic.FileIO.FileSystem`
-/// with the path passed strictly via environment variable (zero shell interpolation / injection).
+/// Native Windows Recycle Bin implementation using the modern COM `IFileOperation` API
+/// (via the `trash` crate): zero PowerShell process spawning, native Unicode & long-path
+/// support, works for both directories and archive files, and never permanently deletes
+/// files silently (`FOFX_RECYCLEONDELETE` + `FOF_WANTNUKEWARNING`).
 pub struct NativeTrashHandler;
 
 impl NativeTrashHandler {
-    fn invoke_windows_recycle_bin(target: &Path, is_dir: bool) -> Result<(), String> {
+    fn invoke_windows_recycle_bin(target: &Path) -> Result<(), String> {
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            use std::process::Command;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const DELETE_DIR_SCRIPT: &str = "Add-Type -AssemblyName Microsoft.VisualBasic; \
-                 $t = $env:SHIORI_TRASH_TARGET; \
-                 $ui = 'OnlyErrorDialogs'; \
-                 try { \
-                   $root = [System.IO.Path]::GetPathRoot($t); \
-                   if ($root -and ($root.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed))) { \
-                     $ui = 'AllDialogs' \
-                   } \
-                 } catch { $ui = 'AllDialogs' }; \
-                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\
-                 $t, $ui, 'SendToRecycleBin')";
-            const DELETE_FILE_SCRIPT: &str = "Add-Type -AssemblyName Microsoft.VisualBasic; \
-                 $t = $env:SHIORI_TRASH_TARGET; \
-                 $ui = 'OnlyErrorDialogs'; \
-                 try { \
-                   $root = [System.IO.Path]::GetPathRoot($t); \
-                   if ($root -and ($root.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed))) { \
-                     $ui = 'AllDialogs' \
-                   } \
-                 } catch { $ui = 'AllDialogs' }; \
-                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(\
-                 $t, $ui, 'SendToRecycleBin')";
-
             let clean = strip_windows_verbatim_prefix(target);
-            // On removable/network volumes without a Windows Recycle Bin, `'OnlyErrorDialogs'`
-            // silently deletes permanently. Use `'AllDialogs'` when DriveType is not `Fixed`
-            // so Windows prompts for explicit confirmation before permanent deletion (SHI-58).
-            let script = if is_dir {
-                DELETE_DIR_SCRIPT
-            } else {
-                DELETE_FILE_SCRIPT
-            };
-            let output = Command::new(resolve_windows_powershell_path())
-                .creation_flags(CREATE_NO_WINDOW)
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                .env("SHIORI_TRASH_TARGET", &clean)
-                .output()
-                .map_err(|e| format!("failed to invoke Windows Recycle Bin: {e}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("Recycle Bin error: {}", stderr.trim()));
+            let clean_path = Path::new(&clean);
+            match trash::delete(clean_path) {
+                Ok(()) => Ok(()),
+                Err(first_err) => {
+                    // For paths exceeding MAX_PATH (260 chars), retry with the original
+                    // verbatim `\\?\` path if it differs from the stripped path.
+                    if target != clean_path && trash::delete(target).is_ok() {
+                        return Ok(());
+                    }
+                    Err(format!("Recycle Bin error (IFileOperation): {first_err}"))
+                }
             }
-            Ok(())
         }
         #[cfg(not(windows))]
         {
-            let _ = (target, is_dir);
+            let _ = target;
             Err("native trash is only implemented on Windows".to_string())
         }
     }
@@ -224,11 +193,11 @@ impl NativeTrashHandler {
 
 impl TrashHandler for NativeTrashHandler {
     fn trash_dir(&self, dir: &Path) -> Result<(), String> {
-        Self::invoke_windows_recycle_bin(dir, true)
+        Self::invoke_windows_recycle_bin(dir)
     }
 
     fn trash_file(&self, file: &Path) -> Result<(), String> {
-        Self::invoke_windows_recycle_bin(file, false)
+        Self::invoke_windows_recycle_bin(file)
     }
 }
 
