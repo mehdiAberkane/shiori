@@ -74,7 +74,13 @@ jobs:
         shell: bash
         env:
           SHIORI_UPDATER_PUBLIC_KEY: ${{ vars.SHIORI_UPDATER_PUBLIC_KEY }}
-        run: npm run tauri build -- --bundles nsis,msi --config src-tauri/tauri.unsigned.conf.json -- --locked
+        run: |
+          set -euo pipefail
+          if [ -z "${SHIORI_UPDATER_PUBLIC_KEY:-}" ]; then
+            echo "::error::SHIORI_UPDATER_PUBLIC_KEY repository variable is not set."
+            exit 1
+          fi
+          npm run tauri build -- --bundles nsis,msi --config src-tauri/tauri.unsigned.conf.json -- --locked
 
       - name: Prepare installers and SHA256SUMS.txt
         shell: bash
@@ -138,6 +144,35 @@ jobs:
             release-assets/*.msi
             release-assets/Shiori_*_sbom.cdx.json
 
+      - name: Sign SHA256SUMS.txt with minisign
+        shell: bash
+        env:
+          SHIORI_UPDATER_MINISIGN_KEY: ${{ secrets.SHIORI_UPDATER_MINISIGN_KEY }}
+          SHIORI_UPDATER_PUBLIC_KEY: ${{ vars.SHIORI_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SHIORI_UPDATER_MINISIGN_KEY:-}" ] || [ -z "${SHIORI_UPDATER_PUBLIC_KEY:-}" ]; then
+            echo "::error::Missing SHIORI_UPDATER_MINISIGN_KEY secret or SHIORI_UPDATER_PUBLIC_KEY variable."
+            exit 1
+          fi
+          WORK_DIR=$(mktemp -d)
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          curl -fsSL -o "$WORK_DIR/minisign.tar.gz" \
+            "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz"
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $WORK_DIR/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$WORK_DIR/minisign.tar.gz" -C "$WORK_DIR" "minisign-linux/x86_64/minisign"
+          MINISIGN="$WORK_DIR/minisign-linux/x86_64/minisign"
+          chmod +x "$MINISIGN"
+          KEY_FILE="$WORK_DIR/shiori.key"
+          umask 077
+          printf '%s\n' "$SHIORI_UPDATER_MINISIGN_KEY" > "$KEY_FILE"
+          "$MINISIGN" -S -s "$KEY_FILE" \
+            -m release-assets/SHA256SUMS.txt \
+            -x release-assets/SHA256SUMS.txt.minisig
+          "$MINISIGN" -V -P "$SHIORI_UPDATER_PUBLIC_KEY" \
+            -m release-assets/SHA256SUMS.txt \
+            -x release-assets/SHA256SUMS.txt.minisig
+
       - name: Create draft release with all assets and publish atomically
         shell: bash
         env:
@@ -150,6 +185,7 @@ jobs:
             release-assets/*.exe \
             release-assets/*.msi \
             release-assets/SHA256SUMS.txt \
+            release-assets/SHA256SUMS.txt.minisig \
             release-assets/Shiori_*_sbom.cdx.json \
             --draft \
             --title "Shiori $TAG_NAME" \
