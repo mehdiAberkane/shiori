@@ -117,7 +117,7 @@ describe("ImageViewer", () => {
     });
     expect(onClose).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

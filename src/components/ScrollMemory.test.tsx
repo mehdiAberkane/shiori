@@ -20,9 +20,10 @@ describe("Folder listing scroll position persistence (SHI-75)", () => {
     const grid = await screen.findByTestId("virtualized-folder-grid");
     expect(grid.scrollTop).toBe(0);
 
-    // Simulate scrolling halfway down the folder listing
+    // Simulate scrolling halfway down the folder listing and flush the rAF scroll handler
     grid.scrollTop = 640;
     fireEvent.scroll(grid);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect(grid.scrollTop).toBe(640);
 
     // Open a subfolder (e.g. "One Piece" or first folder card inside the grid)
