@@ -8,9 +8,7 @@ permissions: {}
 
 jobs:
   auto-merge:
-    if: >-
-      github.actor_id == '49699333' &&
-      github.event.pull_request.user.id == 49699333
+    if: github.event.pull_request.user.id == 49699333
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
