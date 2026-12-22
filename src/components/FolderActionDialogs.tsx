@@ -11,7 +11,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { FolderEntry } from "../types/catalog";
+import type { FolderEntry, ImageEntry } from "../types/catalog";
 
 export function isArchiveFolderName(name: string): boolean {
   return /\.(cbz|zip|cb7|7z)$/i.test(name.trim());
@@ -449,6 +449,100 @@ export function QuickCopyConflictDialog({
             className="rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-500"
           >
             Copier quand même
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface TrashImagesConfirmDialogProps {
+  images: readonly ImageEntry[];
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function TrashImagesConfirmDialog({
+  images,
+  onCancel,
+  onConfirm,
+}: TrashImagesConfirmDialogProps) {
+  if (images.length === 0) return null;
+  const isBatch = images.length > 1;
+  const first = images[0];
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={
+        isBatch
+          ? `Mettre ${images.length} images à la corbeille`
+          : `Mettre ${first.name} à la corbeille`
+      }
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">
+            {isBatch
+              ? `Envoyer ${images.length} images à la corbeille ?`
+              : "Envoyer l'image à la corbeille ?"}
+          </h2>
+          <button
+            type="button"
+            aria-label="Fermer"
+            onClick={onCancel}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        {isBatch ? (
+          <div className="mt-3 space-y-2 text-xs leading-relaxed text-zinc-300">
+            <p>
+              <strong className="text-white">{images.length} images</strong>{" "}
+              seront déplacées vers la corbeille Windows (récupérables).
+            </p>
+            <ul className="max-h-28 space-y-0.5 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 px-2.5 py-1.5 text-[11px] text-zinc-400">
+              {images.slice(0, 6).map((item) => (
+                <li key={item.id} className="truncate">
+                  • {item.name}
+                </li>
+              ))}
+              {images.length > 6 && (
+                <li className="text-zinc-500">
+                  … et {images.length - 6} autre(s)
+                </li>
+              )}
+            </ul>
+          </div>
+        ) : (
+          <p className="mt-3 text-xs leading-relaxed text-zinc-300">
+            L&apos;image <strong className="text-white">« {first.name} »</strong>{" "}
+            sera déplacée vers la corbeille Windows (récupérable).
+          </p>
+        )}
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-xl border border-zinc-700 px-3.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+          >
+            Annuler
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+          >
+            Mettre à la corbeille
           </button>
         </div>
       </div>

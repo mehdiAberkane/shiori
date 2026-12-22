@@ -16,6 +16,7 @@ import {
   Loader2,
   RefreshCw,
   Star,
+  Trash2,
   X,
 } from "lucide-react";
 import { BookmarksModal } from "./components/BookmarksModal";
@@ -26,9 +27,11 @@ import { HomeView } from "./components/HomeView";
 import {
   FolderContextMenu,
   type FolderContextMenuState,
+  isArchiveFolderName,
   RenameFolderDialog,
   QuickCopyConflictDialog,
   TrashConfirmDialog,
+  TrashImagesConfirmDialog,
 } from "./components/FolderActionDialogs";
 import { ImageViewer } from "./components/ImageViewer";
 import { DuplicatesView } from "./components/DuplicatesView";
@@ -173,6 +176,7 @@ import {
   subscribeScanEvents,
   takePendingExternalOpen,
   trashFolder,
+  trashImages,
   updateAppSettings,
   updateReadingProgress,
   upsertBookmark,
@@ -234,11 +238,15 @@ export function App() {
   const [contextMenu, setContextMenu] = useState<FolderContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<FolderEntry | null>(null);
   const [trashTargets, setTrashTargets] = useState<FolderEntry[]>([]);
+  const [trashImageTargets, setTrashImageTargets] = useState<ImageEntry[]>([]);
   const [quickCopyConflict, setQuickCopyConflict] = useState<{
     folder: FolderEntry;
     existingName: string;
   } | null>(null);
   const [folderSelection, setFolderSelection] = useState<FolderSelectionState>(
+    createEmptyFolderSelection,
+  );
+  const [imageSelection, setImageSelection] = useState<FolderSelectionState>(
     createEmptyFolderSelection,
   );
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
@@ -1521,8 +1529,23 @@ export function App() {
     setFolderSelection((prev) => pruneFolderSelection(prev, validFolderIds));
   }, [validFolderIds]);
 
+  const visibleImageIds = useMemo(() => images.map((img) => img.id), [images]);
+  const validImageIds = useMemo(
+    () => new Set<string>(visibleImageIds),
+    [visibleImageIds],
+  );
+
+  useEffect(() => {
+    setImageSelection((prev) => pruneFolderSelection(prev, validImageIds));
+  }, [validImageIds]);
+
   const handleSelectFolderCard = useCallback(
     (folder: FolderEntry, event: React.MouseEvent<HTMLButtonElement>) => {
+      setImageSelection((prev) =>
+        prev.selectedIds.size === 0 && prev.anchorId === null
+          ? prev
+          : createEmptyFolderSelection(),
+      );
       setFolderSelection((prev) =>
         applyFolderSelectionClick(prev, visibleFolderIds, folder.id, {
           shiftKey: event.shiftKey,
@@ -1533,6 +1556,88 @@ export function App() {
     },
     [visibleFolderIds],
   );
+
+  const handleSelectImageCard = useCallback(
+    (image: ImageEntry, event: React.MouseEvent<HTMLButtonElement>) => {
+      setFolderSelection((prev) =>
+        prev.selectedIds.size === 0 && prev.anchorId === null
+          ? prev
+          : createEmptyFolderSelection(),
+      );
+      setImageSelection((prev) =>
+        applyFolderSelectionClick(prev, visibleImageIds, image.id, {
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+        }),
+      );
+    },
+    [visibleImageIds],
+  );
+
+  const handleClearImageSelection = useCallback(() => {
+    setImageSelection((prev) =>
+      prev.selectedIds.size === 0 && prev.anchorId === null
+        ? prev
+        : createEmptyFolderSelection(),
+    );
+  }, []);
+
+  const canTrashCurrentImages = Boolean(
+    currentFolder &&
+      !isArchiveFolderName(currentFolder.name) &&
+      !temporarySession,
+  );
+
+  const handleRequestTrashImages = useCallback(
+    (clickedImage: ImageEntry) => {
+      if (!canTrashCurrentImages) return;
+      if (
+        imageSelection.selectedIds.has(clickedImage.id) &&
+        imageSelection.selectedIds.size > 1
+      ) {
+        const selected = images.filter((img) =>
+          imageSelection.selectedIds.has(img.id),
+        );
+        if (selected.length > 0) {
+          setTrashImageTargets(selected);
+          return;
+        }
+      }
+      setTrashImageTargets([clickedImage]);
+    },
+    [canTrashCurrentImages, imageSelection.selectedIds, images],
+  );
+
+  const handleConfirmTrashImages = useCallback(async () => {
+    if (trashImageTargets.length === 0) return;
+    const targets = trashImageTargets;
+    setTrashImageTargets([]);
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const res = await trashImages(targets.map((img) => img.id));
+      setImageSelection(createEmptyFolderSelection());
+      const libs = await listLibraries();
+      setLibraries(libs);
+      if (selectedLibraryIdRef.current) {
+        await loadLibraryDetails(selectedLibraryIdRef.current);
+      }
+      if (currentFolderIdRef.current) {
+        const refreshed = await listFolderImages(currentFolderIdRef.current);
+        setImages(refreshed);
+      }
+      setStatusBanner(
+        res.filesProcessed > 1
+          ? `${res.filesProcessed} images envoyées à la corbeille Windows.`
+          : `« ${res.finalName} » envoyée à la corbeille Windows.`,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [loadLibraryDetails, trashImageTargets]);
 
   const handleClearFolderSelection = useCallback(() => {
     setFolderSelection((prev) =>
@@ -1652,6 +1757,7 @@ export function App() {
         bookmarksOpen ||
         renameTarget !== null ||
         trashTargets.length > 0 ||
+        trashImageTargets.length > 0 ||
         quickCopyConflict !== null ||
         homeOpen ||
         seriesOpen ||
@@ -1666,28 +1772,63 @@ export function App() {
         return;
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-        if (visibleFolderIds.length > 0) {
+        if (
+          visibleImageIds.length > 0 &&
+          (visibleFolderIds.length === 0 || imageSelection.selectedIds.size > 0)
+        ) {
           event.preventDefault();
+          setFolderSelection(createEmptyFolderSelection());
+          setImageSelection(selectAllFolders(visibleImageIds));
+        } else if (visibleFolderIds.length > 0) {
+          event.preventDefault();
+          setImageSelection(createEmptyFolderSelection());
           setFolderSelection(selectAllFolders(visibleFolderIds));
         }
         return;
       }
-      if (event.key === "Escape" && folderSelection.selectedIds.size > 0) {
-        event.preventDefault();
-        setFolderSelection(createEmptyFolderSelection());
+      if (event.key === "Escape") {
+        if (
+          folderSelection.selectedIds.size > 0 ||
+          imageSelection.selectedIds.size > 0
+        ) {
+          event.preventDefault();
+          setFolderSelection(createEmptyFolderSelection());
+          setImageSelection(createEmptyFolderSelection());
+        }
         return;
       }
-      if (event.key === "Delete" && folderSelection.selectedIds.size > 0) {
-        const targets: FolderEntry[] = [];
-        for (const id of folderSelection.selectedIds) {
-          const entry = folderIndex.byId.get(id);
-          if (entry && entry.parentId !== null) {
-            targets.push(entry);
-          }
-        }
-        if (targets.length > 0) {
+      if (event.key === "Enter" && imageSelection.selectedIds.size === 1) {
+        const [onlyId] = Array.from(imageSelection.selectedIds);
+        const idx = images.findIndex((img) => img.id === onlyId);
+        if (idx !== -1) {
           event.preventDefault();
-          setTrashTargets(targets);
+          setViewerPageIndex(idx);
+        }
+        return;
+      }
+      if (event.key === "Delete") {
+        if (imageSelection.selectedIds.size > 0 && canTrashCurrentImages) {
+          const targets = images.filter((img) =>
+            imageSelection.selectedIds.has(img.id),
+          );
+          if (targets.length > 0) {
+            event.preventDefault();
+            setTrashImageTargets(targets);
+          }
+          return;
+        }
+        if (folderSelection.selectedIds.size > 0) {
+          const targets: FolderEntry[] = [];
+          for (const id of folderSelection.selectedIds) {
+            const entry = folderIndex.byId.get(id);
+            if (entry && entry.parentId !== null) {
+              targets.push(entry);
+            }
+          }
+          if (targets.length > 0) {
+            event.preventDefault();
+            setTrashTargets(targets);
+          }
         }
       }
     };
@@ -1695,19 +1836,24 @@ export function App() {
     return () => window.removeEventListener("keydown", onSelectionKeyDown);
   }, [
     bookmarksOpen,
+    canTrashCurrentImages,
     duplicatesOpen,
     folderSelection.selectedIds,
     homeOpen,
+    imageSelection.selectedIds,
+    images,
     paletteOpen,
     renameTarget,
     seriesOpen,
     settingsOpen,
     shortcutsOpen,
     statsOpen,
+    trashImageTargets.length,
     trashTargets.length,
     quickCopyConflict,
     viewerPageIndex,
     visibleFolderIds,
+    visibleImageIds,
     folderIndex,
   ]);
 
@@ -3267,6 +3413,23 @@ export function App() {
                           </>
                         )}
                       </button>
+                      {imageSelection.selectedIds.size > 0 && canTrashCurrentImages && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const selected = images.filter((img) =>
+                              imageSelection.selectedIds.has(img.id),
+                            );
+                            if (selected.length > 0) {
+                              setTrashImageTargets(selected);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Supprimer ({imageSelection.selectedIds.size})
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setViewerPageIndex(currentResumeIndex)}
@@ -3286,6 +3449,9 @@ export function App() {
                       images={images}
                       gridDensity={appSettings.gridDensity}
                       bookmarkedPageIndices={currentBookmarkedPageIndices}
+                      selectedImageIds={imageSelection.selectedIds}
+                      onSelectImage={handleSelectImageCard}
+                      onClearSelection={handleClearImageSelection}
                       onOpenPage={setViewerPageIndex}
                       onQuickCopyImage={onQuickCopyImageClick}
                       onSetFolderCover={(img) =>
@@ -3303,6 +3469,11 @@ export function App() {
                                 img,
                                 `la série « ${parentFolder.name} »`,
                               )
+                          : undefined
+                      }
+                      onTrashImages={
+                        canTrashCurrentImages
+                          ? handleRequestTrashImages
                           : undefined
                       }
                     />
@@ -3350,6 +3521,14 @@ export function App() {
           extraFolders={trashTargets.slice(1)}
           onCancel={() => setTrashTargets([])}
           onConfirm={() => void handleConfirmTrash()}
+        />
+      )}
+
+      {trashImageTargets.length > 0 && (
+        <TrashImagesConfirmDialog
+          images={trashImageTargets}
+          onCancel={() => setTrashImageTargets([])}
+          onConfirm={() => void handleConfirmTrashImages()}
         />
       )}
 

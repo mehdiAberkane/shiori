@@ -2272,6 +2272,95 @@ impl CatalogService {
         })
     }
 
+    /// Moves one or more indexed regular image files (never archive entries or temporary
+    /// session files) to the OS recycle bin / trash, then rescans affected libraries once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the list is empty, any image is unknown, belongs to a temporary
+    /// session or archive, fails confinement/symlink checks, or cannot be moved to the trash.
+    pub fn trash_images(&self, image_ids: &[String]) -> Result<FolderOpResult, String> {
+        if image_ids.is_empty() {
+            return Err("no images specified".to_string());
+        }
+
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(image_ids.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(image_ids.len());
+        for id in image_ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
+
+        let mut targets: Vec<(String, PathBuf, String)> = Vec::with_capacity(unique_ids.len());
+        for image_id in &unique_ids {
+            let rec = self
+                .resolve_verified_image(image_id)
+                .map_err(|_| "unknown or inaccessible image identifier".to_string())?;
+            if rec.library_id.as_ref() == TEMP_SESSION_LIBRARY_ID {
+                return Err("write operations are forbidden in a temporary session".to_string());
+            }
+            if rec.archive_entry_index.is_some() {
+                return Err("cannot delete an individual image inside an archive".to_string());
+            }
+            let lib_root = {
+                let guard = self.state.read().expect("catalog state poisoned");
+                guard
+                    .libraries
+                    .iter()
+                    .find(|l| l.id == rec.library_id.as_ref())
+                    .map(|l| l.canonical_root.clone())
+                    .ok_or_else(|| "unknown library for image".to_string())?
+            };
+            let is_dir = verify_regular_entry_under_root(&rec.absolute_path, &lib_root)?;
+            if is_dir {
+                return Err("target path is not a regular image file".to_string());
+            }
+            let file_name = rec
+                .absolute_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            targets.push((rec.library_id.to_string(), rec.absolute_path, file_name));
+        }
+
+        {
+            let _warmup_guard = self
+                .cache_purge_lock
+                .write()
+                .expect("cache purge lock poisoned");
+            for (_, abs_path, _) in &targets {
+                self.trash.trash_file(abs_path)?;
+            }
+        }
+
+        let mut affected_library_ids: Vec<String> = Vec::new();
+        for (lib_id, _, _) in &targets {
+            if !affected_library_ids.contains(lib_id) {
+                affected_library_ids.push(lib_id.clone());
+            }
+        }
+        for lib_id in &affected_library_ids {
+            let _ = self.rescan_library(lib_id);
+        }
+
+        let final_name = if targets.len() == 1 {
+            targets[0].2.clone()
+        } else {
+            format!("{} images", targets.len())
+        };
+
+        Ok(FolderOpResult {
+            operation: "trash_images".to_string(),
+            source_folder_id: unique_ids[0].to_string(),
+            affected_library_ids,
+            files_processed: targets.len(),
+            skipped: false,
+            final_name,
+        })
+    }
+
     /// Copies or moves an indexed folder into another indexed folder, handling name conflicts,
     /// reporting file progress, and preserving metadata on moves.
     ///
@@ -4852,6 +4941,98 @@ mod tests {
                 .expect("canonical root")
                 .join("Chapitre 1.cbz")
         );
+    }
+
+    #[test]
+    fn trashes_selected_images_and_rejects_archive_images() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct ImageMockTrash(Arc<Mutex<Vec<PathBuf>>>);
+        impl TrashHandler for ImageMockTrash {
+            fn trash_dir(&self, dir: &Path) -> Result<(), String> {
+                self.0.lock().expect("lock").push(dir.to_path_buf());
+                fs::remove_dir_all(dir).map_err(|e| e.to_string())
+            }
+
+            fn trash_file(&self, file: &Path) -> Result<(), String> {
+                self.0.lock().expect("lock").push(file.to_path_buf());
+                fs::remove_file(file).map_err(|e| e.to_string())
+            }
+        }
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("MangaImages");
+        let chapter = lib_root.join("Ch1");
+        fs::create_dir_all(&chapter).expect("chapter");
+        write_tiny_png(&chapter.join("01.png"));
+        write_tiny_png(&chapter.join("02.png"));
+        write_tiny_png(&chapter.join("03.png"));
+
+        let cbz_path = lib_root.join("Archive.cbz");
+        let png_bytes = fs::read(chapter.join("01.png")).expect("read png");
+        {
+            let f = fs::File::create(&cbz_path).expect("create cbz");
+            let mut writer = zip::ZipWriter::new(f);
+            writer
+                .start_file("01.png", SimpleFileOptions::default())
+                .expect("start_file");
+            writer.write_all(&png_bytes).expect("write_all");
+            writer.finish().expect("finish");
+        }
+
+        let trashed_paths = Arc::new(Mutex::new(Vec::new()));
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+        )
+        .expect("init")
+        .with_trash_handler(Box::new(ImageMockTrash(Arc::clone(&trashed_paths))));
+
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let ch1 = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Ch1")
+            .expect("ch1");
+        let cbz = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Archive.cbz")
+            .expect("cbz");
+
+        let ch1_imgs = service.list_folder_images(&ch1.id).expect("ch1 imgs");
+        assert_eq!(ch1_imgs.len(), 3);
+
+        // Trash 2 images at once (with a duplicate id to verify deduplication)
+        let res = service
+            .trash_images(&[
+                ch1_imgs[0].id.clone(),
+                ch1_imgs[2].id.clone(),
+                ch1_imgs[0].id.clone(),
+            ])
+            .expect("trash 2 images");
+        assert_eq!(res.operation, "trash_images");
+        assert_eq!(res.files_processed, 2);
+        assert!(!chapter.join("01.png").exists());
+        assert!(chapter.join("02.png").exists());
+        assert!(!chapter.join("03.png").exists());
+        assert_eq!(trashed_paths.lock().expect("lock").len(), 2);
+
+        let remaining = service.list_folder_images(&ch1.id).expect("remaining");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "02.png");
+
+        // Deleting an individual image inside an archive must be rejected cleanly
+        let cbz_imgs = service.list_folder_images(&cbz.id).expect("cbz imgs");
+        let err = service
+            .trash_images(&[cbz_imgs[0].id.clone()])
+            .expect_err("archive image delete must fail");
+        assert!(err.contains("archive"));
     }
 
     #[test]

@@ -5,7 +5,14 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { Bookmark, Film, Image as ImageIcon, Layers, Zap } from "lucide-react";
+import {
+  Bookmark,
+  Film,
+  Image as ImageIcon,
+  Layers,
+  Trash2,
+  Zap,
+} from "lucide-react";
 import { getThumbnailUrl } from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
@@ -14,10 +21,17 @@ interface VirtualizedImageGridProps {
   images: readonly ImageEntry[];
   gridDensity?: GridDensity;
   bookmarkedPageIndices?: ReadonlySet<number>;
+  selectedImageIds?: ReadonlySet<string>;
+  onSelectImage?: (
+    image: ImageEntry,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
+  onClearSelection?: () => void;
   onOpenPage: (index: number) => void;
   onQuickCopyImage?: (image: ImageEntry) => void;
   onSetFolderCover?: (image: ImageEntry) => void;
   onSetSeriesCover?: (image: ImageEntry) => void;
+  onTrashImages?: (clickedImage: ImageEntry) => void;
 }
 
 const IMAGE_GRID_METRICS: Record<
@@ -34,6 +48,11 @@ interface ImageCardProps {
   index: number;
   cardHeight: number;
   bookmarked: boolean;
+  isSelected: boolean;
+  onSelectImage?: (
+    image: ImageEntry,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
   onOpenPage: (index: number) => void;
   onQuickCopyImage?: (image: ImageEntry) => void;
   onContextMenu?: (
@@ -47,6 +66,8 @@ const ImageCard = memo(function ImageCard({
   index,
   cardHeight,
   bookmarked,
+  isSelected,
+  onSelectImage,
   onOpenPage,
   onQuickCopyImage,
   onContextMenu,
@@ -58,11 +79,30 @@ const ImageCard = memo(function ImageCard({
         contain: "layout style paint",
       }}
       onContextMenu={onContextMenu ? (e) => onContextMenu(e, img) : undefined}
-      className="group relative flex flex-col overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/60 transition-colors hover:border-rose-500/60"
+      className={`group relative flex flex-col overflow-hidden rounded-lg border transition-colors ${
+        isSelected
+          ? "border-rose-500 bg-rose-500/15 ring-2 ring-rose-500/40"
+          : "border-zinc-800/80 bg-zinc-900/60 hover:border-rose-500/60"
+      }`}
     >
       <button
         type="button"
-        onClick={() => onOpenPage(index)}
+        aria-pressed={isSelected}
+        data-selected={isSelected ? "true" : "false"}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectImage?.(img, e);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onOpenPage(index);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            onOpenPage(index);
+          }
+        }}
         className="flex h-full w-full flex-col text-left"
       >
         <div className="w-full flex-1 overflow-hidden bg-zinc-950">
@@ -115,10 +155,14 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   images,
   gridDensity = "normal",
   bookmarkedPageIndices,
+  selectedImageIds,
+  onSelectImage,
+  onClearSelection,
   onOpenPage,
   onQuickCopyImage,
   onSetFolderCover,
   onSetSeriesCover,
+  onTrashImages,
 }: VirtualizedImageGridProps) {
   const [pageMenu, setPageMenu] = useState<{
     image: ImageEntry;
@@ -140,13 +184,30 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
     };
   }, [pageMenu]);
 
+  const hasContextMenu = Boolean(
+    onSetFolderCover || onSetSeriesCover || onTrashImages,
+  );
+
   const handleCardContextMenu = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>, img: ImageEntry) => {
-      if (!onSetFolderCover && !onSetSeriesCover) return;
+      if (!hasContextMenu) return;
       event.preventDefault();
+      if (
+        onSelectImage &&
+        !(
+          selectedImageIds &&
+          selectedImageIds.has(img.id) &&
+          selectedImageIds.size > 1
+        )
+      ) {
+        onSelectImage(
+          img,
+          event as unknown as ReactMouseEvent<HTMLButtonElement>,
+        );
+      }
       setPageMenu({ image: img, x: event.clientX, y: event.clientY });
     },
-    [onSetFolderCover, onSetSeriesCover],
+    [hasContextMenu, onSelectImage, selectedImageIds],
   );
 
   const metrics = IMAGE_GRID_METRICS[gridDensity];
@@ -158,25 +219,38 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         index={idx}
         cardHeight={cardHeight}
         bookmarked={bookmarkedPageIndices?.has(idx) ?? false}
+        isSelected={selectedImageIds?.has(img.id) ?? false}
+        onSelectImage={onSelectImage}
         onOpenPage={onOpenPage}
         onQuickCopyImage={onQuickCopyImage}
-        onContextMenu={
-          onSetFolderCover || onSetSeriesCover ? handleCardContextMenu : undefined
-        }
+        onContextMenu={hasContextMenu ? handleCardContextMenu : undefined}
       />
     ),
     [
       bookmarkedPageIndices,
       handleCardContextMenu,
+      hasContextMenu,
       onOpenPage,
       onQuickCopyImage,
-      onSetFolderCover,
-      onSetSeriesCover,
+      onSelectImage,
+      selectedImageIds,
     ],
   );
 
+  const menuSelectedCount =
+    pageMenu && selectedImageIds?.has(pageMenu.image.id)
+      ? Math.max(1, selectedImageIds.size)
+      : 1;
+
   return (
-    <>
+    <div
+      className="h-full"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClearSelection?.();
+        }
+      }}
+    >
       <VirtualizedGrid
         items={images}
         minCardWidth={metrics.minCardWidth}
@@ -197,9 +271,11 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
           onClick={(e) => e.stopPropagation()}
         >
           <div className="truncate border-b border-zinc-800 px-2.5 py-1.5 font-semibold text-zinc-400">
-            {pageMenu.image.name}
+            {menuSelectedCount > 1
+              ? `${menuSelectedCount} images sélectionnées`
+              : pageMenu.image.name}
           </div>
-          {onSetFolderCover && (
+          {onSetFolderCover && menuSelectedCount === 1 && (
             <button
               type="button"
               role="menuitem"
@@ -213,7 +289,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
               Utiliser comme couverture
             </button>
           )}
-          {onSetSeriesCover && (
+          {onSetSeriesCover && menuSelectedCount === 1 && (
             <button
               type="button"
               role="menuitem"
@@ -227,8 +303,24 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
               Utiliser comme couverture de la série
             </button>
           )}
+          {onTrashImages && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onTrashImages(pageMenu.image);
+                setPageMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-300 transition-colors hover:bg-rose-500/15 hover:text-rose-200"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {menuSelectedCount > 1
+                ? `Mettre ${menuSelectedCount} images à la corbeille`
+                : "Mettre à la corbeille"}
+            </button>
+          )}
         </div>
       )}
-    </>
+    </div>
   );
 });

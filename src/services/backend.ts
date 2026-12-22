@@ -40,6 +40,7 @@ import {
   mockSvgCoverDataUri,
   mockTakePendingExternalOpen,
   mockTrashFolder,
+  mockTrashImages,
   mockUpdateAppSettings,
   mockUpdateReadingProgress,
   mockUpsertBookmark,
@@ -273,6 +274,13 @@ export async function trashFolder(folderId: string): Promise<FolderOpResult> {
     return mockTrashFolder(folderId);
   }
   return invoke<FolderOpResult>("trash_folder", { folderId });
+}
+
+export async function trashImages(imageIds: string[]): Promise<FolderOpResult> {
+  if (!isTauri()) {
+    return mockTrashImages(imageIds);
+  }
+  return invoke<FolderOpResult>("trash_images", { imageIds });
 }
 
 export async function copyOrMoveFolder(

@@ -761,6 +761,54 @@ export function mockTrashFolder(folderId: string): FolderOpResult {
   throw new Error("unknown folder identifier");
 }
 
+export function mockTrashImages(imageIds: string[]): FolderOpResult {
+  if (imageIds.length === 0) {
+    throw new Error("no images specified");
+  }
+  const idSet = new Set(imageIds);
+  const removedNames: string[] = [];
+  const affectedLibSet = new Set<string>();
+
+  for (const [folderId, imgs] of Object.entries(state.imagesByFolder)) {
+    const before = imgs.length;
+    const kept = imgs.filter((img) => {
+      if (idSet.has(img.id)) {
+        removedNames.push(img.name);
+        return false;
+      }
+      return true;
+    });
+    if (kept.length !== before) {
+      state.imagesByFolder[folderId] = kept;
+      for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+        const folder = folders.find((f) => f.id === folderId);
+        if (folder) {
+          const delta = before - kept.length;
+          folder.imageCount = Math.max(0, folder.imageCount - delta);
+          folder.totalImageCount = Math.max(0, folder.totalImageCount - delta);
+          affectedLibSet.add(libId);
+        }
+      }
+    }
+  }
+
+  if (removedNames.length === 0) {
+    throw new Error("unknown or inaccessible image identifier");
+  }
+
+  return {
+    operation: "trash_images",
+    sourceFolderId: imageIds[0],
+    affectedLibraryIds: Array.from(affectedLibSet),
+    filesProcessed: removedNames.length,
+    skipped: false,
+    finalName:
+      removedNames.length === 1
+        ? removedNames[0]
+        : `${removedNames.length} images`,
+  };
+}
+
 export function mockCopyOrMoveFolder(
   sourceFolderId: string,
   targetFolderId: string,
