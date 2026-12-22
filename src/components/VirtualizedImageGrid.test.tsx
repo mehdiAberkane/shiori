@@ -31,6 +31,9 @@ describe("VirtualizedImageGrid", () => {
     expect(screen.getByText("GIF")).toBeTruthy();
 
     fireEvent.click(buttons[1]);
+    expect(onOpenPage).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(buttons[1]);
     expect(onOpenPage).toHaveBeenCalledWith(1);
   });
 });

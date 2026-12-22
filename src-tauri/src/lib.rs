@@ -377,6 +377,17 @@ async fn trash_folder(
 }
 
 #[tauri::command]
+async fn trash_images(
+    catalog: State<'_, Arc<CatalogService>>,
+    image_ids: Vec<String>,
+) -> Result<FolderOpResult, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.trash_images(&image_ids))
+        .await
+        .map_err(|e| format!("trash images task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn copy_or_move_folder(
     app: AppHandle,
     catalog: State<'_, Arc<CatalogService>>,
@@ -1034,6 +1045,7 @@ pub fn run() {
             remove_bookmark,
             rename_folder,
             trash_folder,
+            trash_images,
             copy_or_move_folder,
             export_folder_via_dialog,
             get_quick_copy_destination,
