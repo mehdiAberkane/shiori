@@ -463,6 +463,7 @@ impl CatalogService {
                     image_count: committed.summary.image_count,
                     scan_duration_ms: elapsed_ms,
                     changed: true,
+                    migrated_metadata_count: 0,
                 });
             }
         }
@@ -993,9 +994,12 @@ impl CatalogService {
 
         // Only persist the binary index immediately if this initial batch already covered
         // the entire library; otherwise the background full rescan will persist it.
-        if !has_more {
-            let _ = self.rescan_library_with_progress(&stored.id, |_| {});
-        }
+        let migrated_metadata_count = if !has_more {
+            self.rescan_library_with_progress(&stored.id, |_| {})
+                .map_or(0, |(s, _)| s.migrated_metadata_count)
+        } else {
+            0
+        };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok((
@@ -1004,6 +1008,7 @@ impl CatalogService {
                 folders: folder_entries,
                 scan_duration_ms: elapsed_ms,
                 thumbnails_warmed: 0,
+                migrated_metadata_count,
             },
             has_more,
         ))
@@ -1117,6 +1122,7 @@ impl CatalogService {
                         image_count: summary.library.image_count,
                         scan_duration_ms: summary.scan_duration_ms,
                         changed,
+                        migrated_metadata_count: summary.migrated_metadata_count,
                     });
                 }
                 Err(_) => {
@@ -1134,6 +1140,7 @@ impl CatalogService {
                         image_count,
                         scan_duration_ms: 0,
                         changed: false,
+                        migrated_metadata_count: 0,
                     });
                 }
             }
@@ -2894,6 +2901,7 @@ impl CatalogService {
                         folders: folder_entries.to_vec(),
                         scan_duration_ms: elapsed_ms,
                         thumbnails_warmed: 0,
+                        migrated_metadata_count: 0,
                     },
                     false,
                 ));
@@ -2966,9 +2974,9 @@ impl CatalogService {
         let folder_entries = committed.folders;
         let cover_targets = committed.cover_targets;
 
-        if let Some(ref store) = self.metadata_store {
-            let _ = store.reconcile_folders(&fingerprints, &all_active_ids);
-        }
+        let migrated_metadata_count = self.metadata_store.as_ref().map_or(0, |store| {
+            store.reconcile_folders(&fingerprints, &all_active_ids)
+        });
 
         if let Some(ref index) = persisted_index
             && save_library_index_atomic(&self.data_dir, index).is_ok()
@@ -3049,6 +3057,7 @@ impl CatalogService {
                 folders: folder_entries,
                 scan_duration_ms: elapsed_ms,
                 thumbnails_warmed: 0,
+                migrated_metadata_count,
             },
             changed,
         ))

@@ -57,6 +57,7 @@ pub struct LibraryScanSummary {
     pub folders: Vec<FolderEntry>,
     pub scan_duration_ms: u64,
     pub thumbnails_warmed: usize,
+    pub migrated_metadata_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,6 +87,7 @@ pub struct ScanDoneEvent {
     pub image_count: usize,
     pub scan_duration_ms: u64,
     pub changed: bool,
+    pub migrated_metadata_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
