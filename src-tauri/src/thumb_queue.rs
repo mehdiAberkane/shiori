@@ -235,42 +235,85 @@ impl ThumbnailQueue {
     where
         F: FnOnce() -> ThumbResult,
     {
-        if cancel.is_cancelled() {
-            return Err("thumbnail request cancelled".to_string());
+        const CANCELLED_ERR: &str = "thumbnail request cancelled";
+
+        struct InFlightOwnerGuard<'a> {
+            queue: &'a ThumbnailQueue,
+            key: String,
+            slot: Arc<InFlightSlot>,
+            completed: bool,
         }
 
-        // Deduplicate concurrent requests for the same key
-        let (slot, is_owner) = {
-            let mut map = self.in_flight.lock().expect("in-flight map poisoned");
-            if let Some(existing) = map.get(key) {
-                (Arc::clone(existing), false)
-            } else {
-                let created = Arc::new(InFlightSlot::new());
-                map.insert(key.to_string(), Arc::clone(&created));
-                (created, true)
+        impl Drop for InFlightOwnerGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    if let Ok(mut map) = self.queue.in_flight.lock() {
+                        map.remove(&self.key);
+                    }
+                    self.slot
+                        .complete(Err("thumbnail generation panicked".to_string()));
+                }
             }
-        };
-
-        if !is_owner {
-            return slot.wait();
         }
 
-        let outcome = match self.acquire_permit(estimated_bytes, cancel) {
-            Some(permit) => {
-                let _prio_guard = BackgroundThreadPriorityGuard::enter(WorkerPriority::BelowNormal);
-                let res = generate();
-                drop(permit);
-                res
+        let mut generator = Some(generate);
+
+        loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED_ERR.to_string());
             }
-            None => Err("thumbnail request cancelled".to_string()),
-        };
 
-        {
-            let mut map = self.in_flight.lock().expect("in-flight map poisoned");
-            map.remove(key);
+            // Deduplicate concurrent requests for the same key
+            let (slot, is_owner) = {
+                let mut map = self.in_flight.lock().expect("in-flight map poisoned");
+                if let Some(existing) = map.get(key) {
+                    (Arc::clone(existing), false)
+                } else {
+                    let created = Arc::new(InFlightSlot::new());
+                    map.insert(key.to_string(), Arc::clone(&created));
+                    (created, true)
+                }
+            };
+
+            if !is_owner {
+                let waited = slot.wait();
+                // If the owner was cancelled while our own request is still live, retry and
+                // take ownership instead of inheriting the owner's cancellation (SHI-101).
+                if waited.as_ref().is_err_and(|msg| msg == CANCELLED_ERR) && !cancel.is_cancelled()
+                {
+                    continue;
+                }
+                return waited;
+            }
+
+            let mut owner_guard = InFlightOwnerGuard {
+                queue: self,
+                key: key.to_string(),
+                slot: Arc::clone(&slot),
+                completed: false,
+            };
+
+            let outcome = match self.acquire_permit(estimated_bytes, cancel) {
+                Some(permit) => {
+                    let _prio_guard =
+                        BackgroundThreadPriorityGuard::enter(WorkerPriority::BelowNormal);
+                    let run_fn = generator.take().expect("generator consumed once");
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_fn))
+                        .unwrap_or_else(|_| Err("thumbnail generation panicked".to_string()));
+                    drop(permit);
+                    res
+                }
+                None => Err(CANCELLED_ERR.to_string()),
+            };
+
+            {
+                let mut map = self.in_flight.lock().expect("in-flight map poisoned");
+                map.remove(key);
+            }
+            owner_guard.completed = true;
+            slot.complete(outcome.clone());
+            return outcome;
         }
-        slot.complete(outcome.clone());
-        outcome
     }
 
     fn acquire_permit(
@@ -656,5 +699,97 @@ mod tests {
         assert_eq!(queue.max_concurrency(), default_decode_concurrency());
         assert!(queue.max_concurrency() >= 1);
         assert!(queue.max_concurrency() <= crate::cpu_budget::MAX_DEFAULT_DECODE_CONCURRENCY);
+    }
+
+    #[test]
+    fn panic_in_generator_never_deadlocks_waiters_or_future_requests() {
+        let queue = Arc::new(ThumbnailQueue::with_limits(2, 64 * 1024 * 1024));
+        let started = Arc::new(std::sync::Barrier::new(2));
+
+        let q1 = Arc::clone(&queue);
+        let b1 = Arc::clone(&started);
+        let owner = std::thread::spawn(move || {
+            let cancel = CancellationToken::new();
+            q1.run_deduplicated("panic_key", 1024, &cancel, move || {
+                b1.wait();
+                std::thread::sleep(Duration::from_millis(20));
+                panic!("simulated decoder crash");
+            })
+        });
+
+        started.wait();
+        let q2 = Arc::clone(&queue);
+        let follower = std::thread::spawn(move || {
+            let cancel = CancellationToken::new();
+            q2.run_deduplicated("panic_key", 1024, &cancel, || {
+                Ok((vec![9, 9], "image/webp"))
+            })
+        });
+
+        let owner_res = owner.join().expect("owner thread must not unwind");
+        let follower_res = follower.join().expect("follower must not deadlock");
+        assert!(owner_res.is_err());
+        assert!(follower_res.is_err());
+
+        // Subsequent request for the same key must succeed cleanly (key was evicted)
+        let cancel = CancellationToken::new();
+        let recovered =
+            queue.run_deduplicated("panic_key", 1024, &cancel, || Ok((vec![42], "image/webp")));
+        assert_eq!(recovered.expect("recovered").0, vec![42]);
+    }
+
+    #[test]
+    fn follower_retries_and_succeeds_when_owner_is_cancelled() {
+        // Concurrency = 1 so we can hold the single slot with a blocker while queuing owner + follower
+        let queue = Arc::new(ThumbnailQueue::with_limits(1, 64 * 1024 * 1024));
+        let blocker_entered = Arc::new(std::sync::Barrier::new(2));
+        let release_blocker = Arc::new(std::sync::Barrier::new(2));
+
+        let q_block = Arc::clone(&queue);
+        let be = Arc::clone(&blocker_entered);
+        let rb = Arc::clone(&release_blocker);
+        let blocker = std::thread::spawn(move || {
+            let cancel = CancellationToken::new();
+            q_block.run_deduplicated("blocker", 1024, &cancel, move || {
+                be.wait();
+                rb.wait();
+                Ok((vec![0], "image/webp"))
+            })
+        });
+        blocker_entered.wait();
+
+        let owner_cancel = CancellationToken::new();
+        let owner_cancel_clone = owner_cancel.clone();
+        let q_owner = Arc::clone(&queue);
+        let owner = std::thread::spawn(move || {
+            q_owner.run_deduplicated("shared_key", 1024, &owner_cancel_clone, || {
+                Ok((vec![1], "image/webp"))
+            })
+        });
+
+        // Give owner a moment to register in `in_flight` and queue for a permit
+        std::thread::sleep(Duration::from_millis(30));
+
+        let q_follower = Arc::clone(&queue);
+        let follower = std::thread::spawn(move || {
+            let live_cancel = CancellationToken::new();
+            q_follower.run_deduplicated("shared_key", 1024, &live_cancel, || {
+                Ok((vec![7, 7], "image/webp"))
+            })
+        });
+
+        std::thread::sleep(Duration::from_millis(30));
+        // Cancel the owner while it is waiting, then release the blocker
+        owner_cancel.cancel();
+        queue.scheduler_cv.notify_all();
+        release_blocker.wait();
+
+        blocker.join().expect("blocker").expect("blocker ok");
+        assert!(owner.join().expect("owner").is_err());
+        let (follower_bytes, _) = follower
+            .join()
+            .expect("follower")
+            .expect("live follower must retry and succeed");
+        assert_eq!(follower_bytes, vec![7, 7]);
     }
 }
