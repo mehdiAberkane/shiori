@@ -138,5 +138,28 @@ describe("Folder & chapter scroll position persistence (SHI-75)", () => {
       expect(cards[2].getAttribute("data-selected")).toBe("true");
       expect(cards[0].getAttribute("data-selected")).toBe("false");
     });
+
+    // Re-open page 1, navigate to page 2 (index 1), and close with mouse Back button (button === 3)
+    await user.dblClick(getImageCards()[0]);
+    expect(
+      await screen.findByRole("dialog", { name: /Visionneuse/i }),
+    ).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await waitFor(() => {
+      expect(screen.getByText(/2 \/ 3/)).toBeTruthy();
+    });
+
+    fireEvent.mouseUp(window, { button: 3 });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Visionneuse/i })).toBeNull();
+    });
+
+    // The 2nd image card (index 1) must be selected when exiting via mouse Back button
+    await waitFor(() => {
+      const cards = getImageCards();
+      expect(cards[1].getAttribute("data-selected")).toBe("true");
+      expect(cards[0].getAttribute("data-selected")).toBe("false");
+    });
   });
 });

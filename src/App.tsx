@@ -1512,7 +1512,7 @@ export function App() {
       if (event.button === 3) {
         event.preventDefault();
         if (viewerPageIndex !== null) {
-          setViewerPageIndex(null);
+          handleCloseViewer();
         } else {
           handleHistoryBack();
         }
@@ -1524,15 +1524,38 @@ export function App() {
       }
     };
 
+    const onBrowserNavKey = (event: KeyboardEvent) => {
+      if (event.key === "BrowserBack") {
+        event.preventDefault();
+        if (viewerPageIndex !== null) {
+          handleCloseViewer();
+        } else {
+          handleHistoryBack();
+        }
+      } else if (event.key === "BrowserForward") {
+        event.preventDefault();
+        if (viewerPageIndex === null) {
+          handleHistoryForward();
+        }
+      }
+    };
+
     window.addEventListener("mousedown", blockBrowserHistoryButtons);
     window.addEventListener("auxclick", blockBrowserHistoryButtons);
     window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("keydown", onBrowserNavKey);
     return () => {
       window.removeEventListener("mousedown", blockBrowserHistoryButtons);
       window.removeEventListener("auxclick", blockBrowserHistoryButtons);
       window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("keydown", onBrowserNavKey);
     };
-  }, [handleHistoryBack, handleHistoryForward, viewerPageIndex]);
+  }, [
+    handleCloseViewer,
+    handleHistoryBack,
+    handleHistoryForward,
+    viewerPageIndex,
+  ]);
 
   const handleSelectLibrary = useCallback(
     async (libraryId: string) => {
