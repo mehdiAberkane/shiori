@@ -81,6 +81,15 @@ import {
   clampAutoScrollSpeed,
 } from "./WebtoonStrip";
 
+export interface ViewerSessionState {
+  readingMode: ReadingMode;
+  readingDirection: ReadingDirection;
+  fitMode: FitMode;
+  webtoonAutoScrollActive: boolean;
+  webtoonAutoScrollSpeed: number;
+  webtoonAutoAdvance: boolean;
+}
+
 interface ImageViewerProps {
   folderName: string;
   images: ImageEntry[];
@@ -97,6 +106,10 @@ interface ImageViewerProps {
   defaultFitMode?: FitMode;
   defaultIsolateCover?: boolean;
   defaultOpenFullscreen?: boolean;
+  initialWebtoonAutoScrollActive?: boolean;
+  initialWebtoonAutoScrollSpeed?: number;
+  initialWebtoonAutoAdvance?: boolean;
+  onSessionChange?: (session: ViewerSessionState) => void;
   prefetchEnabled?: boolean;
   prefetchBudgetMb?: number;
   onQuickCopyImage?: (image: ImageEntry) => void;
@@ -165,6 +178,10 @@ export function ImageViewer({
   defaultFitMode = "contain",
   defaultIsolateCover = true,
   defaultOpenFullscreen = false,
+  initialWebtoonAutoScrollActive = false,
+  initialWebtoonAutoScrollSpeed = DEFAULT_AUTOSCROLL_SPEED,
+  initialWebtoonAutoAdvance = false,
+  onSessionChange,
   prefetchEnabled = true,
   prefetchBudgetMb,
   onQuickCopyImage,
@@ -196,11 +213,34 @@ export function ImageViewer({
   const [slideshowActive, setSlideshowActive] = useState(false);
   const [slideshowIntervalMs, setSlideshowIntervalMs] =
     useState<SlideshowIntervalMs>(3000);
-  const [webtoonAutoScrollActive, setWebtoonAutoScrollActive] = useState(false);
-  const [webtoonAutoScrollSpeed, setWebtoonAutoScrollSpeed] = useState(
-    DEFAULT_AUTOSCROLL_SPEED,
+  const [webtoonAutoScrollActive, setWebtoonAutoScrollActive] = useState(
+    initialWebtoonAutoScrollActive,
   );
-  const [webtoonAutoAdvance, setWebtoonAutoAdvance] = useState(false);
+  const [webtoonAutoScrollSpeed, setWebtoonAutoScrollSpeed] = useState(
+    initialWebtoonAutoScrollSpeed,
+  );
+  const [webtoonAutoAdvance, setWebtoonAutoAdvance] = useState(
+    initialWebtoonAutoAdvance,
+  );
+
+  useEffect(() => {
+    onSessionChange?.({
+      readingMode,
+      readingDirection,
+      fitMode,
+      webtoonAutoScrollActive,
+      webtoonAutoScrollSpeed,
+      webtoonAutoAdvance,
+    });
+  }, [
+    fitMode,
+    onSessionChange,
+    readingDirection,
+    readingMode,
+    webtoonAutoAdvance,
+    webtoonAutoScrollActive,
+    webtoonAutoScrollSpeed,
+  ]);
   const [holdLoupeActive, setHoldLoupeActive] = useState(false);
   const loupeOverlayRef = useRef<HTMLDivElement | null>(null);
   const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });

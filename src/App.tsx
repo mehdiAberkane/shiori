@@ -33,7 +33,10 @@ import {
   TrashConfirmDialog,
   TrashImagesConfirmDialog,
 } from "./components/FolderActionDialogs";
-import { ImageViewer } from "./components/ImageViewer";
+import {
+  ImageViewer,
+  type ViewerSessionState,
+} from "./components/ImageViewer";
 import { DuplicatesView } from "./components/DuplicatesView";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { SeriesView } from "./components/SeriesView";
@@ -214,6 +217,7 @@ export function App() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [images, setImages] = useState<ImageEntry[]>([]);
   const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
+  const viewerSessionRef = useRef<ViewerSessionState | null>(null);
   const [temporarySession, setTemporarySession] =
     useState<ExternalOpenEvent | null>(null);
   const [progressByFolder, setProgressByFolder] = useState<
@@ -764,6 +768,7 @@ export function App() {
         ? lastViewedPageRef.current.pageIndex
         : viewerPageIndex;
     readingSessionRef.current = null;
+    viewerSessionRef.current = null;
     setViewerPageIndex(null);
     if (stoppedPage !== null && stoppedPage >= 0 && images.length > 0) {
       const clamped = Math.min(images.length - 1, stoppedPage);
@@ -3969,14 +3974,32 @@ export function App() {
           folderName={currentFolder.name}
           images={images}
           initialIndex={viewerPageIndex}
-          defaultReadingMode={appSettings.defaultReadingMode}
+          defaultReadingMode={
+            viewerSessionRef.current?.readingMode ??
+            appSettings.defaultReadingMode
+          }
           defaultReadingDirection={
+            viewerSessionRef.current?.readingDirection ??
             currentComicInfo?.readingDirection ??
             appSettings.defaultReadingDirection
           }
-          defaultFitMode={appSettings.defaultFitMode}
+          defaultFitMode={
+            viewerSessionRef.current?.fitMode ?? appSettings.defaultFitMode
+          }
           defaultIsolateCover={appSettings.isolateCover}
           defaultOpenFullscreen={appSettings.openViewerFullscreen}
+          initialWebtoonAutoScrollActive={
+            viewerSessionRef.current?.webtoonAutoScrollActive ?? false
+          }
+          initialWebtoonAutoScrollSpeed={
+            viewerSessionRef.current?.webtoonAutoScrollSpeed
+          }
+          initialWebtoonAutoAdvance={
+            viewerSessionRef.current?.webtoonAutoAdvance ?? false
+          }
+          onSessionChange={(session) => {
+            viewerSessionRef.current = session;
+          }}
           prefetchEnabled={appSettings.prefetchEnabled}
           prefetchBudgetMb={appSettings.prefetchBudgetMb}
           onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
