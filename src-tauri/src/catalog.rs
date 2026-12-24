@@ -281,6 +281,7 @@ pub struct CatalogService {
     trash: Box<dyn TrashHandler>,
     startup_warnings: Vec<String>,
     state: Arc<RwLock<CatalogData>>,
+    scan_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     index_flusher: Arc<IndexFlushState>,
 }
 
@@ -398,8 +399,18 @@ impl CatalogService {
             trash: Box::new(NativeTrashHandler),
             startup_warnings: loaded.warnings,
             state,
+            scan_locks: Mutex::new(HashMap::new()),
             index_flusher,
         })
+    }
+
+    fn library_scan_lock(&self, library_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.scan_locks.lock().expect("scan_locks mutex poisoned");
+        Arc::clone(
+            guard
+                .entry(library_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     /// Loads persisted binary indexes for all registered libraries off the main thread,
@@ -423,6 +434,8 @@ impl CatalogService {
         };
 
         for lib in &libraries {
+            let scan_lock = self.library_scan_lock(&lib.id);
+            let _scan_guard = scan_lock.lock().expect("library scan lock poisoned");
             let started = Instant::now();
             if let Some(persisted) = load_library_index(&self.data_dir, &lib.id) {
                 let scanned_dirs = hydrated_dirs_from_persisted(lib, persisted);
@@ -434,6 +447,9 @@ impl CatalogService {
                 let prepared = prepare_scanned_library_state(lib, scanned_dirs, available);
                 let committed = {
                     let mut guard = self.state.write().expect("catalog state poisoned");
+                    if !guard.libraries.iter().any(|l| l.id == lib.id) {
+                        continue;
+                    }
                     commit_prepared_library_state(prepared, &mut guard)
                 };
                 drop(committed.old_images);
@@ -2652,11 +2668,27 @@ impl CatalogService {
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
     {
+        // Serialize concurrent scans for the same library so an older scan can never
+        // overwrite a newer state (SHI-94).
+        let scan_lock = self.library_scan_lock(&stored.id);
+        let _scan_guard = scan_lock.lock().expect("library scan lock poisoned");
+
+        // Abort early if the library was already removed before we acquired the scan lock.
+        {
+            let guard = self.state.read().expect("catalog state poisoned");
+            if !guard.libraries.iter().any(|l| l.id == stored.id) {
+                return Err("library was removed before scan".to_string());
+            }
+        }
+
         let started = Instant::now();
 
         let Ok(root_meta) = fs::symlink_metadata(&stored.canonical_root) else {
             // Keep any previously indexed folders/images in read-only mode when the root is offline
             let mut guard = self.state.write().expect("catalog state poisoned");
+            if !guard.libraries.iter().any(|l| l.id == stored.id) {
+                return Err("library was removed during scan".to_string());
+            }
             let prev = guard.summaries.get(&stored.id).cloned();
             let offline_summary = LibrarySummary {
                 id: stored.id.clone(),
@@ -2799,6 +2831,10 @@ impl CatalogService {
 
         let (committed, all_active_ids) = {
             let mut guard = self.state.write().expect("catalog state poisoned");
+            // Never resurrect a library that was removed while this scan was running (SHI-94).
+            if !guard.libraries.iter().any(|l| l.id == stored.id) {
+                return Err("library was removed during scan".to_string());
+            }
             let committed = commit_prepared_library_state(prepared, &mut guard);
             let active_ids: HashSet<String> = guard.folder_disk_meta.keys().cloned().collect();
             (committed, active_ids)
@@ -3129,9 +3165,13 @@ struct CommittedLibraryState {
 /// Swaps a pre-built library index into [`CatalogData`] under a minimal write lock,
 /// returning any replaced `Arc<Vec<StoredImage>>` so the caller can drop them outside the lock.
 fn commit_prepared_library_state(
-    prepared: PreparedLibraryState,
+    mut prepared: PreparedLibraryState,
     state: &mut CatalogData,
 ) -> CommittedLibraryState {
+    // Preserve any lazily computed dimensions / GIF animation flags populated while
+    // the scan was running outside the write lock (SHI-94).
+    type LazyImageMeta = (u64, u64, bool, bool, Option<u32>, Option<u32>);
+    let mut lazy_meta_by_id: HashMap<CompactImageId, LazyImageMeta> = HashMap::new();
     let mut old_images: Vec<Arc<Vec<StoredImage>>> = Vec::new();
     if let Some(old_folders) = state.folders_by_library.remove(&prepared.library_id) {
         old_images.reserve(old_folders.len());
@@ -3140,8 +3180,51 @@ fn commit_prepared_library_state(
             if let Some(old_imgs) = state.images_by_folder.remove(&old.id) {
                 for img in old_imgs.iter() {
                     state.images_by_id.remove(&img.id);
+                    if img.width.is_some() || (img.extension == "gif" && img.gif_checked) {
+                        lazy_meta_by_id.insert(
+                            img.id.clone(),
+                            (
+                                img.size_bytes,
+                                img.modified_ms,
+                                img.is_animated_gif,
+                                img.gif_checked,
+                                img.width,
+                                img.height,
+                            ),
+                        );
+                    }
                 }
                 old_images.push(old_imgs);
+            }
+        }
+    }
+
+    if !lazy_meta_by_id.is_empty() {
+        for (_, imgs_arc) in &mut prepared.images_by_folder {
+            let needs_merge = imgs_arc.iter().any(|img| {
+                (img.width.is_none() || (img.extension == "gif" && !img.gif_checked))
+                    && lazy_meta_by_id
+                        .get(&img.id)
+                        .is_some_and(|&(sz, mt, ..)| sz == img.size_bytes && mt == img.modified_ms)
+            });
+            if needs_merge {
+                let mut cloned = (**imgs_arc).clone();
+                for img in &mut cloned {
+                    if let Some(&(sz, mt, anim, checked, w, h)) = lazy_meta_by_id.get(&img.id)
+                        && sz == img.size_bytes
+                        && mt == img.modified_ms
+                    {
+                        if img.width.is_none() && w.is_some() {
+                            img.width = w;
+                            img.height = h;
+                        }
+                        if img.extension == "gif" && !img.gif_checked && checked {
+                            img.is_animated_gif = anim;
+                            img.gif_checked = true;
+                        }
+                    }
+                }
+                *imgs_arc = Arc::new(cloned);
             }
         }
     }
@@ -6306,5 +6389,62 @@ mod tests {
         let after = service.list_folder_images(&ch_folder.id).expect("after");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].size_bytes, expected_size);
+    }
+
+    #[test]
+    fn concurrent_scans_are_serialized_and_removed_library_is_never_resurrected() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("ConcurrentLib");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("001.png"));
+
+        let service = Arc::new(
+            CatalogService::new(
+                data_dir.clone(),
+                Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+            )
+            .expect("init"),
+        );
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let lib_id = added.library.id.clone();
+
+        // Add Chapitre 2 and launch two concurrent rescans -> both serialize cleanly
+        let ch2 = lib_root.join("Chapitre 2");
+        fs::create_dir_all(&ch2).expect("ch2");
+        write_tiny_png(&ch2.join("001.png"));
+
+        let s1 = Arc::clone(&service);
+        let id1 = lib_id.clone();
+        let h1 = std::thread::spawn(move || s1.rescan_library(&id1));
+        let s2 = Arc::clone(&service);
+        let id2 = lib_id.clone();
+        let h2 = std::thread::spawn(move || s2.rescan_library(&id2));
+        h1.join().expect("join 1").expect("scan 1");
+        h2.join().expect("join 2").expect("scan 2");
+
+        let folders = service.list_library_folders(&lib_id).expect("folders");
+        assert!(folders.iter().any(|f| f.name == "Chapitre 2"));
+
+        // Remove the library while a scan is about to commit -> must NOT resurrect ghost folders or index
+        let stored_snapshot = StoredLibrary {
+            id: lib_id.clone(),
+            name: added.library.name.clone(),
+            canonical_root: fs::canonicalize(&lib_root).expect("canon"),
+            display_root: lib_root.to_string_lossy().into_owned(),
+            added_at_ms: added.library.added_at_ms,
+        };
+        service.remove_library(&lib_id).expect("remove library");
+        assert!(
+            service
+                .scan_stored_library_with_progress(&stored_snapshot, false, &|_| {})
+                .is_err()
+        );
+        assert!(service.list_libraries().is_empty());
+        assert!(!library_index_path(&data_dir, &lib_id).exists());
     }
 }
