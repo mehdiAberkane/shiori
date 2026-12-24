@@ -165,4 +165,69 @@ describe("LibrarySidebar mouse resizing", () => {
     );
     expect(onDelete).toHaveBeenCalledWith("flt_1");
   });
+
+  it("displays per-library watcher sync status dot with last sync tooltip and F5 refresh button (SHI-120)", () => {
+    const onRescan = vi.fn();
+    render(
+      <LibrarySidebar
+        info={null}
+        libraries={[
+          {
+            id: "lib_1",
+            name: "Mangas",
+            rootDisplay: "D:\\Mangas",
+            available: true,
+            folderCount: 10,
+            imageCount: 120,
+            addedAtMs: 1_760_000_000_000,
+          },
+          {
+            id: "lib_2",
+            name: "Comics",
+            rootDisplay: "D:\\Comics",
+            available: true,
+            folderCount: 5,
+            imageCount: 60,
+            addedAtMs: 1_760_000_000_000,
+          },
+        ]}
+        selectedLibraryId="lib_1"
+        busy={false}
+        folderIndex={buildFolderIndex([])}
+        currentFolderId={null}
+        expandedIds={new Set()}
+        onAddLibrary={vi.fn()}
+        onSelectLibrary={vi.fn()}
+        onRescanLibrary={onRescan}
+        onRemoveLibrary={vi.fn()}
+        onToggleExpand={vi.fn()}
+        onSelectFolder={vi.fn()}
+        watchEnabled={true}
+        syncStatusByLibrary={{
+          lib_1: {
+            state: "watching",
+            lastSyncMs: new Date(2026, 11, 24, 10, 15, 30).getTime(),
+          },
+          lib_2: {
+            state: "error",
+            lastSyncMs: null,
+            message: "Accès refusé",
+          },
+        }}
+      />,
+    );
+
+    const dot1 = screen.getByTestId("library-sync-dot-lib_1");
+    expect(dot1.getAttribute("data-sync-state")).toBe("watching");
+    expect(dot1.getAttribute("title")).toMatch(/Dernière synchro à/i);
+
+    const dot2 = screen.getByTestId("library-sync-dot-lib_2");
+    expect(dot2.getAttribute("data-sync-state")).toBe("error");
+    expect(dot2.getAttribute("title")).toMatch(/Accès refusé/i);
+
+    const refreshBtn = screen.getByRole("button", { name: "Actualiser Mangas" });
+    expect(refreshBtn.getAttribute("title")).toMatch(/F5/);
+    fireEvent.click(refreshBtn);
+    expect(onRescan).toHaveBeenCalledWith("lib_1");
+  });
 });

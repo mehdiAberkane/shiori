@@ -39,7 +39,10 @@ import {
   type ViewerSessionState,
 } from "./components/ImageViewer";
 import { DuplicatesView } from "./components/DuplicatesView";
-import { LibrarySidebar } from "./components/LibrarySidebar";
+import {
+  LibrarySidebar,
+  type LibrarySyncStatus,
+} from "./components/LibrarySidebar";
 import { SeriesView } from "./components/SeriesView";
 import { StatsView } from "./components/StatsView";
 import {
@@ -321,6 +324,12 @@ export function App() {
   const [newFolderIdsByLibrary, setNewFolderIdsByLibrary] = useState<
     Record<string, string[]>
   >({});
+  const [syncStatusByLibrary, setSyncStatusByLibrary] = useState<
+    Record<string, LibrarySyncStatus>
+  >({});
+  const handleRescanRef = useRef<(libraryId: string) => Promise<void>>(
+    async () => {},
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
@@ -1301,6 +1310,14 @@ export function App() {
           return { ...prev, [event.libraryId]: merged };
         });
       }
+      setSyncStatusByLibrary((prev) => ({
+        ...prev,
+        [event.libraryId]: {
+          state: "watching",
+          lastSyncMs: Date.now(),
+          message: null,
+        },
+      }));
       void listLibraries().then((updatedLibs) => {
         if (active) setLibraries(updatedLibs);
       });
@@ -1480,6 +1497,14 @@ export function App() {
       onProgress: (event) => {
         if (active) {
           setScanProgress(event);
+          setSyncStatusByLibrary((prev) => ({
+            ...prev,
+            [event.libraryId]: {
+              state: "syncing",
+              lastSyncMs: prev[event.libraryId]?.lastSyncMs ?? null,
+              message: null,
+            },
+          }));
         }
       },
       onDone: (event) => {
@@ -1487,6 +1512,14 @@ export function App() {
         setScanProgress((prev) =>
           prev?.libraryId === event.libraryId ? null : prev,
         );
+        setSyncStatusByLibrary((prev) => ({
+          ...prev,
+          [event.libraryId]: {
+            state: event.available ? "watching" : "error",
+            lastSyncMs: Date.now(),
+            message: event.available ? null : "Dossier racine indisponible",
+          },
+        }));
 
         void listLibraries()
           .then(async (libs) => {
@@ -1647,6 +1680,14 @@ export function App() {
         event.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
+        return;
+      }
+
+      if (event.key === "F5") {
+        event.preventDefault();
+        if (selectedLibraryIdRef.current) {
+          void handleRescanRef.current(selectedLibraryIdRef.current);
+        }
         return;
       }
 
@@ -2898,6 +2939,14 @@ export function App() {
     async (libraryId: string) => {
       setBusy(true);
       setErrorMessage(null);
+      setSyncStatusByLibrary((prev) => ({
+        ...prev,
+        [libraryId]: {
+          state: "syncing",
+          lastSyncMs: prev[libraryId]?.lastSyncMs ?? null,
+          message: null,
+        },
+      }));
       try {
         const result = await rescanLibrary(libraryId);
         const updatedLibs = await listLibraries();
@@ -2905,17 +2954,34 @@ export function App() {
         if (selectedLibraryIdRef.current === libraryId) {
           await refreshLibraryKeepingLocation(libraryId);
         }
+        setSyncStatusByLibrary((prev) => ({
+          ...prev,
+          [libraryId]: {
+            state: appSettings.watchLibraries ? "watching" : "stopped",
+            lastSyncMs: Date.now(),
+            message: null,
+          },
+        }));
         setStatusBanner(
           `Index actualisé en ${result.scanDurationMs} ms (${result.library.imageCount} images).`,
         );
       } catch (err: unknown) {
+        setSyncStatusByLibrary((prev) => ({
+          ...prev,
+          [libraryId]: {
+            state: "error",
+            lastSyncMs: prev[libraryId]?.lastSyncMs ?? null,
+            message: String(err),
+          },
+        }));
         setErrorMessage(String(err));
       } finally {
         setBusy(false);
       }
     },
-    [refreshLibraryKeepingLocation],
+    [appSettings.watchLibraries, refreshLibraryKeepingLocation],
   );
+  handleRescanRef.current = handleRescan;
 
   const handleRemoveLibrary = useCallback(
     async (libraryId: string) => {
@@ -3446,6 +3512,8 @@ export function App() {
         onApplySavedFilter={handleApplySavedFilter}
         onDeleteSavedFilter={handleDeleteSavedFilter}
         newCountsByLibrary={newCountsByLibrary}
+        syncStatusByLibrary={syncStatusByLibrary}
+        watchEnabled={appSettings.watchLibraries}
         bookmarkCount={bookmarks.length}
         onOpenBookmarks={onOpenBookmarksClick}
         onCheckUpdate={onCheckUpdateClick}
