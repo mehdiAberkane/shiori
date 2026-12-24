@@ -1296,6 +1296,20 @@ export function App() {
     };
   }, [loadLibraryDetails]);
 
+  const refreshMetadataState = useCallback(async () => {
+    const [savedProgress, savedMetadata, savedFavorites, savedBookmarks] =
+      await Promise.all([
+        listReadingProgress(),
+        listFolderMetadata(),
+        listFavoriteFolders(),
+        listBookmarks(),
+      ]);
+    setProgressByFolder(savedProgress);
+    setMetadataByFolder(savedMetadata);
+    setFavoriteIds(new Set(savedFavorites));
+    setBookmarks(savedBookmarks);
+  }, []);
+
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | null = null;
@@ -1318,6 +1332,11 @@ export function App() {
           message: null,
         },
       }));
+      if ((event.migratedMetadataCount ?? 0) > 0) {
+        void refreshMetadataState().catch(() => {
+          // Non-fatal metadata refresh error
+        });
+      }
       void listLibraries().then((updatedLibs) => {
         if (active) setLibraries(updatedLibs);
       });
@@ -1370,7 +1389,7 @@ export function App() {
       active = false;
       unsubscribe?.();
     };
-  }, [commitFolderHistory]);
+  }, [commitFolderHistory, refreshMetadataState]);
 
   const applyExternalOpen = useCallback(
     async (event: ExternalOpenEvent) => {
@@ -1520,6 +1539,11 @@ export function App() {
             message: event.available ? null : "Dossier racine indisponible",
           },
         }));
+        if ((event.migratedMetadataCount ?? 0) > 0) {
+          void refreshMetadataState().catch(() => {
+            // Non-fatal metadata refresh error
+          });
+        }
 
         void listLibraries()
           .then(async (libs) => {
@@ -1579,7 +1603,7 @@ export function App() {
       active = false;
       unsubscribe?.();
     };
-  }, [commitFolderHistory]);
+  }, [commitFolderHistory, refreshMetadataState]);
 
   const handleToggleFavorite = useCallback((folder: FolderEntry) => {
     setFavoriteIds((prev) => {
@@ -1634,12 +1658,11 @@ export function App() {
         if (clipboard.mode === "move") {
           setClipboard(null);
         }
-        const [libs, refreshedFavorites] = await Promise.all([
+        const [libs] = await Promise.all([
           listLibraries(),
-          listFavoriteFolders(),
+          refreshMetadataState(),
         ]);
         setLibraries(libs);
-        setFavoriteIds(new Set(refreshedFavorites));
         if (selectedLibraryIdRef.current) {
           await refreshLibraryKeepingLocation(selectedLibraryIdRef.current);
         }
@@ -1654,7 +1677,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [clipboard, refreshLibraryKeepingLocation],
+    [clipboard, refreshLibraryKeepingLocation, refreshMetadataState],
   );
 
   useEffect(() => {
@@ -2076,8 +2099,7 @@ export function App() {
             },
           });
         }
-        const savedProgress = await listReadingProgress();
-        setProgressByFolder(savedProgress);
+        await refreshMetadataState();
         setStatusBanner(`Dossier renommé en « ${res.finalName} ».`);
       } catch (err: unknown) {
         setErrorMessage(String(err));
@@ -2085,7 +2107,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [refreshLibraryKeepingLocation, renameTarget],
+    [refreshLibraryKeepingLocation, refreshMetadataState, renameTarget],
   );
 
   const handleConfirmTrash = useCallback(async () => {

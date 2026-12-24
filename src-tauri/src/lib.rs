@@ -115,6 +115,7 @@ async fn add_library(
                         image_count: full_summary.library.image_count,
                         scan_duration_ms: full_summary.scan_duration_ms,
                         changed,
+                        migrated_metadata_count: full_summary.migrated_metadata_count,
                     },
                 );
             }
@@ -164,6 +165,7 @@ async fn rescan_library(
             image_count: summary.library.image_count,
             scan_duration_ms: summary.scan_duration_ms,
             changed,
+            migrated_metadata_count: summary.migrated_metadata_count,
         },
     );
 

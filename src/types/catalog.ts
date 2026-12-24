@@ -66,6 +66,7 @@ export interface ScanDoneEvent {
   imageCount: number;
   scanDurationMs: number;
   changed: boolean;
+  migratedMetadataCount?: number;
 }
 
 export interface LibraryChangedEvent {
@@ -74,6 +75,7 @@ export interface LibraryChangedEvent {
   addedFolderIds: string[];
   folderCount: number;
   imageCount: number;
+  migratedMetadataCount?: number;
 }
 
 export interface ReadingProgress {

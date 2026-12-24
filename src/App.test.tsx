@@ -596,4 +596,44 @@ describe("App folder navigation history", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: /Relire/i })).toBeTruthy();
   });
+
+  it("reloads reading progress, metadata, favorites and bookmarks when library-changed reports migrated metadata (SHI-87)", async () => {
+    let capturedHandler: ((ev: backend.LibraryChangedEvent) => void) | null =
+      null;
+    vi.spyOn(backend, "subscribeLibraryChangedEvents").mockImplementation(
+      async (handler) => {
+        capturedHandler = handler;
+        return () => {};
+      },
+    );
+    const progressSpy = vi.spyOn(backend, "listReadingProgress");
+    const metadataSpy = vi.spyOn(backend, "listFolderMetadata");
+    const favoritesSpy = vi.spyOn(backend, "listFavoriteFolders");
+    const bookmarksSpy = vi.spyOn(backend, "listBookmarks");
+
+    render(<App />);
+    await waitForLoadedExplorer();
+    expect(capturedHandler).not.toBeNull();
+
+    const beforeProgress = progressSpy.mock.calls.length;
+    const beforeMetadata = metadataSpy.mock.calls.length;
+    const beforeFavorites = favoritesSpy.mock.calls.length;
+    const beforeBookmarks = bookmarksSpy.mock.calls.length;
+
+    capturedHandler!({
+      libraryId: "lib_mock_manga",
+      libraryName: "Manga",
+      addedFolderIds: [],
+      folderCount: 3,
+      imageCount: 6,
+      migratedMetadataCount: 1,
+    });
+
+    await waitFor(() => {
+      expect(progressSpy.mock.calls.length).toBeGreaterThan(beforeProgress);
+      expect(metadataSpy.mock.calls.length).toBeGreaterThan(beforeMetadata);
+      expect(favoritesSpy.mock.calls.length).toBeGreaterThan(beforeFavorites);
+      expect(bookmarksSpy.mock.calls.length).toBeGreaterThan(beforeBookmarks);
+    });
+  });
 });

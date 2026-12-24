@@ -26,6 +26,7 @@ pub struct LibraryChangedEvent {
     pub added_folder_ids: Vec<String>,
     pub folder_count: usize,
     pub image_count: usize,
+    pub migrated_metadata_count: usize,
 }
 
 enum ControlMsg {
@@ -288,7 +289,11 @@ fn debounce_worker_loop<F>(
                 let after_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
                 let mut added: Vec<String> = after_ids.difference(&before_ids).cloned().collect();
                 added.sort();
-                if !changed && added.is_empty() && after_ids.len() == before_ids.len() {
+                if !changed
+                    && added.is_empty()
+                    && after_ids.len() == before_ids.len()
+                    && summary.migrated_metadata_count == 0
+                {
                     continue;
                 }
                 on_change(LibraryChangedEvent {
@@ -297,6 +302,7 @@ fn debounce_worker_loop<F>(
                     added_folder_ids: added,
                     folder_count: summary.library.folder_count,
                     image_count: summary.library.image_count,
+                    migrated_metadata_count: summary.migrated_metadata_count,
                 });
             }
         }
@@ -499,6 +505,77 @@ mod tests {
             "watcher must emit a library-changed event before continuous write burst ends"
         );
 
+        drop(watcher);
+    }
+
+    #[test]
+    fn watcher_reports_migrated_metadata_count_on_external_rename() {
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let lib_root = dir.path().join("library");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("01.png"));
+        write_tiny_png(&ch1.join("02.png"));
+
+        let metadata =
+            Arc::new(crate::metadata_store::MetadataStore::new(&data_dir).expect("metadata"));
+        let catalog = Arc::new(
+            CatalogService::new(
+                data_dir,
+                Box::new(StaticPicker(StdMutex::new(Some(lib_root.clone())))),
+            )
+            .expect("catalog")
+            .with_metadata_store(Arc::clone(&metadata)),
+        );
+        let added = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let lib_id = added.library.id.clone();
+        let ch1_entry = added
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapitre 1")
+            .expect("ch1 entry");
+        metadata
+            .update_progress(&ch1_entry.id, 1, 2)
+            .expect("progress");
+        metadata
+            .set_favorite(&ch1_entry.id, true)
+            .expect("favorite");
+
+        let (ev_tx, ev_rx) = mpsc::channel::<LibraryChangedEvent>();
+        let watcher = LibraryWatcher::start_with_debounce(
+            Arc::clone(&catalog),
+            true,
+            Duration::from_millis(120),
+            move |ev| {
+                let _ = ev_tx.send(ev);
+            },
+        );
+        watcher.sync_roots(catalog.list_library_roots());
+        std::thread::sleep(Duration::from_millis(150));
+
+        // Externally rename the chapter on disk
+        let renamed = lib_root.join("Chapitre 1 Renomme");
+        fs::rename(&ch1, &renamed).expect("rename ch1");
+
+        let mut migrated = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(ev) = ev_rx.recv_timeout(Duration::from_millis(200))
+                && ev.library_id == lib_id
+                && ev.migrated_metadata_count > 0
+            {
+                migrated = ev.migrated_metadata_count;
+                break;
+            }
+        }
+        assert!(
+            migrated >= 1,
+            "external rename of a folder with metadata must report migrated_metadata_count >= 1"
+        );
         drop(watcher);
     }
 }
