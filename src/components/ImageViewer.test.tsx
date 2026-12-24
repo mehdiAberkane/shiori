@@ -267,4 +267,75 @@ describe("ImageViewer", () => {
       rawSpy.mockRestore();
     }
   });
+
+  it("opens directly in webtoon mode at initialIndex without resetting progress to page 0 (SHI-83)", async () => {
+    const longChapter: ImageEntry[] = Array.from({ length: 100 }, (_, i) => ({
+      id: `wt_${i + 1}`,
+      name: `${String(i + 1).padStart(3, "0")}.webp`,
+      extension: "webp",
+      sizeBytes: 250_000,
+      modifiedMs: 1_760_000_000_000,
+      isAnimatedGif: false,
+      width: 800,
+      height: 1200,
+    }));
+
+    const reportedPages: number[] = [];
+    render(
+      <ImageViewer
+        folderName="Webtoon Reprise"
+        images={longChapter}
+        initialIndex={49}
+        defaultReadingMode="webtoon"
+        onPageChange={(idx) => reportedPages.push(idx)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const strip = screen.getByTestId("webtoon-strip");
+    await waitFor(() => {
+      expect(strip.scrollTop).toBeGreaterThan(0);
+    });
+    expect(screen.getByText("50 / 100")).toBeTruthy();
+    expect(reportedPages).not.toContain(0);
+    expect(reportedPages).toContain(49);
+  });
+
+  it("preserves current page when switching to webtoon mode via keyboard shortcut (SHI-83)", async () => {
+    const longChapter: ImageEntry[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `wtk_${i + 1}`,
+      name: `${String(i + 1).padStart(3, "0")}.webp`,
+      extension: "webp",
+      sizeBytes: 250_000,
+      modifiedMs: 1_760_000_000_000,
+      isAnimatedGif: false,
+      width: 800,
+      height: 1200,
+    }));
+
+    const reportedPages: number[] = [];
+    render(
+      <ImageViewer
+        folderName="Webtoon Clavier"
+        images={longChapter}
+        initialIndex={14}
+        defaultReadingMode="single"
+        onPageChange={(idx) => reportedPages.push(idx)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("15 / 40")).toBeTruthy();
+
+    // Press V twice: single -> double -> webtoon
+    fireEvent.keyDown(window, { key: "v" });
+    fireEvent.keyDown(window, { key: "v" });
+
+    const strip = await screen.findByTestId("webtoon-strip");
+    await waitFor(() => {
+      expect(strip.scrollTop).toBeGreaterThan(0);
+    });
+    expect(screen.getByText("15 / 40")).toBeTruthy();
+    expect(reportedPages).not.toContain(0);
+  });
 });

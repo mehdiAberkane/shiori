@@ -184,7 +184,9 @@ export function ImageViewer({
   const [fitMode, setFitMode] = useState<FitMode>(defaultFitMode);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
-  const [webtoonJump, setWebtoonJump] = useState<{ index: number; token: number } | null>(null);
+  const [webtoonJump, setWebtoonJump] = useState<{ index: number; token: number } | null>(() =>
+    defaultReadingMode === "webtoon" ? { index: safeInitial, token: 0 } : null,
+  );
   const [zoomState, setZoomState] = useState<ZoomPanState>(DEFAULT_ZOOM_STATE);
   const [isPanning, setIsPanning] = useState(false);
   const [gifPlaying, setGifPlaying] = useState(true);
@@ -365,12 +367,15 @@ export function ImageViewer({
     [currentSpreadIndex, goToPage, pageIndex, readingMode, spreads],
   );
 
-  const handleReadingModeChange = (nextMode: ReadingMode) => {
-    setReadingMode(nextMode);
-    if (nextMode === "webtoon") {
-      setWebtoonJump({ index: pageIndex, token: jumpSeqRef.current++ });
-    }
-  };
+  const handleReadingModeChange = useCallback(
+    (nextMode: ReadingMode) => {
+      setReadingMode(nextMode);
+      if (nextMode === "webtoon") {
+        setWebtoonJump({ index: pageIndex, token: jumpSeqRef.current++ });
+      }
+    },
+    [pageIndex],
+  );
 
   const toggleFullscreen = useCallback(
     async (explicit?: boolean) => {
@@ -663,11 +668,16 @@ export function ImageViewer({
         case "toggle-fullscreen":
           void toggleFullscreen();
           break;
-        case "cycle-reading-mode":
-          setReadingMode((prev) =>
-            prev === "single" ? "double" : prev === "double" ? "webtoon" : "single",
-          );
+        case "cycle-reading-mode": {
+          const nextMode: ReadingMode =
+            readingMode === "single"
+              ? "double"
+              : readingMode === "double"
+                ? "webtoon"
+                : "single";
+          handleReadingModeChange(nextMode);
           break;
+        }
         case "toggle-bookmark":
           if (currentImage && onToggleBookmark) {
             onToggleBookmark(pageIndex, currentImage);
@@ -720,6 +730,7 @@ export function ImageViewer({
   }, [
     currentImage,
     goToPage,
+    handleReadingModeChange,
     isFullscreen,
     onClose,
     onToggleBookmark,

@@ -51,6 +51,7 @@ export function WebtoonStrip({
 }: WebtoonStripProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastReportedRef = useRef<number>(-1);
+  const appliedJumpTokenRef = useRef<number | null>(null);
   const speedRef = useRef<number>(autoScrollSpeedPxPerSec);
   speedRef.current = autoScrollSpeedPxPerSec;
   const onPauseRef = useRef(onAutoScrollPause);
@@ -93,11 +94,16 @@ export function WebtoonStrip({
     [images, columnWidth],
   );
 
-  // Jump smoothly/instantly when user drags the scrubber or uses Home/End
+  const isJumpPending =
+    jumpTarget !== null && appliedJumpTokenRef.current !== jumpTarget.token;
+
+  // Jump smoothly/instantly when mounting in webtoon mode, switching mode, or scrubbing
   useEffect(() => {
     if (!jumpTarget || !scrollRef.current) return;
+    if (appliedJumpTokenRef.current === jumpTarget.token) return;
     const clamped = Math.max(0, Math.min(jumpTarget.index, images.length - 1));
     const offset = layout.offsets[clamped] ?? 0;
+    appliedJumpTokenRef.current = jumpTarget.token;
     scrollRef.current.scrollTop = offset;
     setScrollTop(offset);
   }, [images.length, jumpTarget, layout.offsets]);
@@ -108,11 +114,14 @@ export function WebtoonStrip({
   );
 
   useEffect(() => {
+    if (isJumpPending) {
+      return;
+    }
     if (range.activeIndex !== lastReportedRef.current) {
       lastReportedRef.current = range.activeIndex;
       onActivePageChange(range.activeIndex);
     }
-  }, [onActivePageChange, range.activeIndex]);
+  }, [isJumpPending, onActivePageChange, range.activeIndex]);
 
   // Smooth rAF continuous auto-scroll with sub-pixel accumulator (SHI-71)
   useEffect(() => {
