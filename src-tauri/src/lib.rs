@@ -646,8 +646,11 @@ async fn install_latest_update(app: AppHandle) -> Result<UpdateInfo, String> {
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("failed to resolve local data directory: {e}"))?;
+    let progress_app = app.clone();
     let info = tauri::async_runtime::spawn_blocking(move || {
-        updater::download_and_launch_update(&data_dir)
+        updater::download_and_launch_update_with_progress(&data_dir, move |progress| {
+            let _ = progress_app.emit("update-progress", progress);
+        })
     })
     .await
     .map_err(|e| format!("update install task failed: {e}"))??;

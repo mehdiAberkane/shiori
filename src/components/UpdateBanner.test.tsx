@@ -49,7 +49,9 @@ describe("In-app updater UI (SHI-39)", () => {
     );
     expect(installSpy).toHaveBeenCalledTimes(1);
     expect(
-      await screen.findByText(/Installeur v0\.3\.0 vérifié \(SHA-256\)/i),
+      await screen.findByText(
+        /Mise à jour v0\.3\.0 vérifiée — installation silencieuse et redémarrage automatique/i,
+      ),
     ).toBeTruthy();
   });
 
