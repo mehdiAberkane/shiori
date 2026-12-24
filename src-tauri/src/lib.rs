@@ -28,7 +28,9 @@ use comic_info::ComicInfo;
 use external_open::{ExternalOpenEvent, extract_first_cli_arg, validate_external_open_arg};
 use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use margin_crop::MarginCropRect;
-use metadata_store::{BackupSummary, FolderMetadata, MetadataStore, PageBookmark};
+use metadata_store::{
+    BackupSummary, FolderMetadata, MetadataLoadWarning, MetadataStore, PageBookmark,
+};
 use models::{
     AppInfo, DuplicateGroup, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary,
     LibrarySummary, ReadingProgress, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
@@ -716,6 +718,28 @@ async fn get_folder_comic_info(
 }
 
 #[tauri::command]
+fn get_metadata_load_warning(
+    metadata: State<'_, Arc<MetadataStore>>,
+) -> Option<MetadataLoadWarning> {
+    metadata.load_warning()
+}
+
+#[tauri::command]
+async fn restore_latest_metadata_backup(
+    metadata: State<'_, Arc<MetadataStore>>,
+) -> Result<BackupSummary, String> {
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.restore_latest_rolling_backup())
+        .await
+        .map_err(|e| format!("restore metadata backup task failed: {e}"))?
+}
+
+#[tauri::command]
+fn dismiss_metadata_load_warning(metadata: State<'_, Arc<MetadataStore>>) {
+    metadata.dismiss_load_warning();
+}
+
+#[tauri::command]
 async fn export_reading_data_via_dialog(
     metadata: State<'_, Arc<MetadataStore>>,
 ) -> Result<Option<BackupSummary>, String> {
@@ -1069,6 +1093,9 @@ pub fn run() {
             dismiss_temporary_session,
             cancel_pending_views,
             get_folder_comic_info,
+            get_metadata_load_warning,
+            restore_latest_metadata_backup,
+            dismiss_metadata_load_warning,
             export_reading_data_via_dialog,
             import_reading_data_via_dialog,
             find_duplicate_folders,

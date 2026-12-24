@@ -134,6 +134,7 @@ import {
   clearThumbnailCache,
   convertFolderToCbzViaDialog,
   copyOrMoveFolder,
+  dismissMetadataLoadWarning,
   dismissTemporarySession,
   exportFolderViaDialog,
   exportReadingDataViaDialog,
@@ -142,6 +143,7 @@ import {
   getAppInfo,
   getFolderComicInfo,
   getAppSettings,
+  getMetadataLoadWarning,
   getQuickCopyDestination,
   getThumbnailCacheStats,
   importReadingDataViaDialog,
@@ -163,6 +165,7 @@ import {
   renameFolder,
   rescanLibrary,
   resetAppSettings,
+  restoreLatestMetadataBackup,
   searchGlobalImages,
   setFolderCustomCover,
   setFolderFavorite,
@@ -192,6 +195,7 @@ import {
   type FolderClipboard,
   type FolderMetadata,
   type FolderViewMode,
+  type MetadataLoadWarning,
   type PageBookmark,
   type UpdateProgressEvent,
 } from "./types/catalog";
@@ -256,6 +260,9 @@ export function App() {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] =
     useState<UpdateProgressEvent | null>(null);
+  const [metadataLoadWarning, setMetadataLoadWarning] =
+    useState<MetadataLoadWarning | null>(null);
+  const [restoringMetadataBackup, setRestoringMetadataBackup] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -2476,6 +2483,62 @@ export function App() {
 
   useEffect(() => {
     let active = true;
+    void getMetadataLoadWarning()
+      .then((warning) => {
+        if (active && warning) {
+          setMetadataLoadWarning(warning);
+        }
+      })
+      .catch(() => {
+        // Ignore if unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleRestoreLatestMetadataBackup = useCallback(async () => {
+    setRestoringMetadataBackup(true);
+    setErrorMessage(null);
+    try {
+      const summary = await restoreLatestMetadataBackup();
+      const [nextProgress, nextMeta, nextBookmarks, nextColors, nextFavs] =
+        await Promise.all([
+          listReadingProgress(),
+          listFolderMetadata(),
+          listBookmarks(),
+          listTagColors(),
+          listFavoriteFolders(),
+        ]);
+      setProgressByFolder(nextProgress);
+      setMetadataByFolder(nextMeta);
+      setBookmarks(nextBookmarks);
+      setTagColors(nextColors);
+      setFavoriteIds(new Set(nextFavs));
+      setMetadataLoadWarning(null);
+      setStatusBanner(
+        `Dernière sauvegarde restaurée (${summary.folderCount} dossiers, ${summary.bookmarkCount} marque-pages).`,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(
+        `Impossible de restaurer la sauvegarde automatique : ${String(err)}`,
+      );
+    } finally {
+      setRestoringMetadataBackup(false);
+    }
+  }, []);
+
+  const handleDismissMetadataLoadWarning = useCallback(async () => {
+    setMetadataLoadWarning(null);
+    try {
+      await dismissMetadataLoadWarning();
+    } catch {
+      // Ignore dismiss error
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     let cleanup: (() => void) | null = null;
     void subscribeUpdateProgressEvents((event) => {
       if (!active) return;
@@ -3130,6 +3193,37 @@ export function App() {
       />
 
       <main className="flex flex-1 flex-col overflow-hidden">
+        {metadataLoadWarning && (
+          <div
+            role="alert"
+            aria-label="Avertissement métadonnées"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/40 bg-amber-500/15 px-6 py-2.5 text-xs text-amber-100"
+          >
+            <span className="min-w-0 flex-1">{metadataLoadWarning.message}</span>
+            <div className="flex items-center gap-2">
+              {metadataLoadWarning.hasBackup && (
+                <button
+                  type="button"
+                  disabled={restoringMetadataBackup}
+                  onClick={() => void handleRestoreLatestMetadataBackup()}
+                  className="rounded-lg bg-amber-600 px-3 py-1 font-medium text-white transition-colors hover:bg-amber-500 disabled:opacity-50"
+                >
+                  {restoringMetadataBackup
+                    ? "Restauration…"
+                    : "Restaurer la dernière sauvegarde"}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Ignorer l'avertissement métadonnées"
+                onClick={() => void handleDismissMetadataLoadWarning()}
+                className="rounded p-1 text-amber-200/80 hover:bg-amber-500/20 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
         {availableUpdate && (
           <div
             role="status"

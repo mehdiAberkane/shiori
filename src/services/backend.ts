@@ -67,6 +67,7 @@ import type {
   LibraryChangedEvent,
   LibraryScanSummary,
   LibrarySummary,
+  MetadataLoadWarning,
   PageBookmark,
   ReadingProgress,
   ReadingStatus,
@@ -91,6 +92,7 @@ export type {
   LibraryChangedEvent,
   LibraryScanSummary,
   LibrarySummary,
+  MetadataLoadWarning,
   PageBookmark,
   ReadingProgress,
   ReadingStatus,
@@ -723,4 +725,25 @@ export async function subscribeExternalOpenEvents(
   return () => {
     unlisten();
   };
+}
+
+export async function getMetadataLoadWarning(): Promise<MetadataLoadWarning | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<MetadataLoadWarning | null>("get_metadata_load_warning");
+}
+
+export async function restoreLatestMetadataBackup(): Promise<BackupSummary> {
+  if (!isTauri()) {
+    return { folderCount: 0, bookmarkCount: 0, exportedAtMs: Date.now() };
+  }
+  return invoke<BackupSummary>("restore_latest_metadata_backup");
+}
+
+export async function dismissMetadataLoadWarning(): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  await invoke("dismiss_metadata_load_warning");
 }

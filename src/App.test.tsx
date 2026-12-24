@@ -407,4 +407,50 @@ describe("App folder navigation history", () => {
       vi.useRealTimers();
     }
   });
+
+  it("displays metadata load warning banner and supports backup restore and dismiss (SHI-85)", async () => {
+    vi.spyOn(backend, "getMetadataLoadWarning").mockResolvedValue({
+      kind: "corrupted",
+      message: "Le fichier metadata.json est illisible. Vos données ont été protégées.",
+      hasBackup: true,
+      writesBlocked: true,
+    });
+    const restoreSpy = vi.spyOn(backend, "restoreLatestMetadataBackup");
+    const dismissSpy = vi.spyOn(backend, "dismissMetadataLoadWarning");
+
+    const { unmount } = render(<App />);
+    await waitForLoadedExplorer();
+
+    expect(
+      await screen.findByText(/metadata\.json est illisible/i),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Restaurer la dernière sauvegarde/i }),
+    );
+    await waitFor(() => {
+      expect(restoreSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText(/Dernière sauvegarde restaurée/i),
+    ).toBeTruthy();
+
+    unmount();
+
+    // Re-render to exercise the dismiss path too
+    render(<App />);
+    await waitForLoadedExplorer();
+    expect(
+      await screen.findByText(/metadata\.json est illisible/i),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Ignorer l'avertissement métadonnées",
+      }),
+    );
+    await waitFor(() => {
+      expect(dismissSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText(/metadata\.json est illisible/i)).toBeNull();
+  });
 });
