@@ -86,6 +86,7 @@ import {
   buildFolderIndex,
   getBreadcrumb,
   getVisibleFolders,
+  normalizeSearchText,
   sortFolders,
 } from "./lib/explorer";
 import { type TagColorKey, pickRandomFolder } from "./lib/folderTags";
@@ -443,8 +444,10 @@ export function App() {
       pending.folderId,
       pending.pageIndex,
       pending.totalPages,
-    ).catch(() => {
-      // Non-blocking background persistence
+    ).catch((err: unknown) => {
+      setErrorMessage(
+        `Impossible d'enregistrer la progression : ${String(err)}`,
+      );
     });
   }, []);
 
@@ -526,12 +529,20 @@ export function App() {
     [metadataByFolder, progressByFolder],
   );
 
+  const hasActiveGlobalFilter =
+    favoritesOnly ||
+    unreadOnly ||
+    selectedTag !== null ||
+    hasActiveFolderFilter(combinedFilter);
+
   const visibleFolders = useMemo(() => {
     const isCombinedActive = hasActiveFolderFilter(combinedFilter);
-    const hasGlobalFilter =
-      favoritesOnly || unreadOnly || selectedTag !== null || isCombinedActive;
-    if (hasGlobalFilter) {
-      const q = deferredSearchQuery.trim().toLowerCase();
+    if (hasActiveGlobalFilter) {
+      const normalizedQuery = normalizeSearchText(deferredSearchQuery);
+      const tokens =
+        normalizedQuery.length > 0
+          ? normalizedQuery.split(/\s+/).filter(Boolean)
+          : [];
       const base = isCombinedActive
         ? applyCombinedFolderFilter(
             folderIndex.allNonRoot,
@@ -553,11 +564,9 @@ export function App() {
           );
           if (status === "read") return false;
         }
-        if (q.length === 0) return true;
-        return (
-          f.name.toLowerCase().includes(q) ||
-          f.relativePath.toLowerCase().includes(q)
-        );
+        if (tokens.length === 0) return true;
+        const hay = folderIndex.searchableById.get(f.id) ?? "";
+        return tokens.every((token) => hay.includes(token));
       });
       return sortFolders(
         filtered,
@@ -577,6 +586,7 @@ export function App() {
     );
   }, [
     combinedFilter,
+    hasActiveGlobalFilter,
     favoritesOnly,
     unreadOnly,
     selectedTag,
@@ -2649,7 +2659,13 @@ export function App() {
   const handleChangeDefaultReadingMode = useCallback(
     (mode: DefaultReadingMode) => {
       handleUpdateSettings({ ...appSettings, defaultReadingMode: mode });
-      setStatusBanner(`Mode de lecture par défaut : ${mode}.`);
+      const label =
+        mode === "webtoon"
+          ? "Webtoon"
+          : mode === "double"
+            ? "Double page"
+            : "Page simple";
+      setStatusBanner(`Mode de lecture par défaut : ${label}.`);
     },
     [appSettings, handleUpdateSettings],
   );
@@ -3875,26 +3891,30 @@ export function App() {
             </div>
           ) : (
             <>
-              {(visibleFolders.length > 0 || isSearching || favoritesOnly) && (
+              {(visibleFolders.length > 0 || isSearching || hasActiveGlobalFilter) && (
                 <section
                   aria-label="Dossiers indexés"
                   className="flex min-h-0 flex-1 flex-col"
                 >
                   <div className="flex items-center justify-between px-6 pt-4">
                     <h2 className="text-sm font-semibold tracking-wide text-zinc-300">
-                      {favoritesOnly
+                      {favoritesOnly && !unreadOnly && selectedTag === null && !hasActiveFolderFilter(combinedFilter)
                         ? `Favoris (${visibleFolders.length})`
-                        : isSearching
-                          ? `Résultats pour « ${searchQuery.trim()} » (${visibleFolders.length})`
-                          : `${currentFolder?.name ?? "Dossiers"} · ${visibleFolders.length} ${visibleFolders.length > 1 ? "dossiers" : "dossier"}`}
+                        : hasActiveGlobalFilter
+                          ? `Résultats filtrés (${visibleFolders.length})`
+                          : isSearching
+                            ? `Résultats pour « ${searchQuery.trim()} » (${visibleFolders.length})`
+                            : `${currentFolder?.name ?? "Dossiers"} · ${visibleFolders.length} ${visibleFolders.length > 1 ? "dossiers" : "dossier"}`}
                     </h2>
                   </div>
 
                   {visibleFolders.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-zinc-500">
-                      {favoritesOnly
+                      {favoritesOnly && !unreadOnly && selectedTag === null && !hasActiveFolderFilter(combinedFilter)
                         ? "Aucun dossier favori dans cette bibliothèque."
-                        : `Aucun dossier ne correspond à « ${searchQuery.trim()} ».`}
+                        : hasActiveGlobalFilter
+                          ? "Aucun dossier ne correspond aux filtres actifs."
+                          : `Aucun dossier ne correspond à « ${searchQuery.trim()} ».`}
                     </div>
                   ) : (
                     <div className="min-h-0 flex-1">
@@ -3902,7 +3922,7 @@ export function App() {
                         folders={visibleFolders}
                         selectedFolderId={currentFolder?.id ?? null}
                         selectedFolderIds={folderSelection.selectedIds}
-                        showRelativePath={isSearching || favoritesOnly}
+                        showRelativePath={isSearching || hasActiveGlobalFilter}
                         progressByFolder={progressByFolder}
                         favoriteIds={favoriteIds}
                         newFolderIds={currentLibraryNewFolderIds}
