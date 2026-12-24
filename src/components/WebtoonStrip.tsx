@@ -191,6 +191,21 @@ export function WebtoonStrip({
     return () => window.cancelAnimationFrame(rafId);
   }, [autoScrollActive, layout.totalHeight, viewport.height]);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !autoScrollActive || !onAutoScrollSpeedDelta) {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      onAutoScrollSpeedDelta(
+        event.deltaY > 0 ? AUTOSCROLL_SPEED_STEP : -AUTOSCROLL_SPEED_STEP,
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [autoScrollActive, onAutoScrollSpeedDelta]);
+
   const visibleSlice = useMemo(() => {
     const items: Array<{ index: number; image: ImageEntry; top: number; height: number }> = [];
     for (let i = range.startIndex; i < range.endIndex; i++) {
@@ -212,14 +227,6 @@ export function WebtoonStrip({
       onClick={() => {
         if (autoScrollActive) {
           onAutoScrollPause?.();
-        }
-      }}
-      onWheel={(event) => {
-        if (autoScrollActive && onAutoScrollSpeedDelta) {
-          event.preventDefault();
-          onAutoScrollSpeedDelta(
-            event.deltaY > 0 ? AUTOSCROLL_SPEED_STEP : -AUTOSCROLL_SPEED_STEP,
-          );
         }
       }}
       onDoubleClick={onDoubleClick}

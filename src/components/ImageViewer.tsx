@@ -704,12 +704,18 @@ export function ImageViewer({
         case "last":
           goToPage(totalPages - 1);
           break;
-        case "zoom-in":
-          setZoomState((prev) => zoomAtPoint(prev, prev.scale * 1.25, 0, 0, 1280, 720));
+        case "zoom-in": {
+          const vw = stageRef.current?.clientWidth || 1280;
+          const vh = stageRef.current?.clientHeight || 720;
+          setZoomState((prev) => zoomAtPoint(prev, prev.scale * 1.25, 0, 0, vw, vh));
           break;
-        case "zoom-out":
-          setZoomState((prev) => zoomAtPoint(prev, prev.scale / 1.25, 0, 0, 1280, 720));
+        }
+        case "zoom-out": {
+          const vw = stageRef.current?.clientWidth || 1280;
+          const vh = stageRef.current?.clientHeight || 720;
+          setZoomState((prev) => zoomAtPoint(prev, prev.scale / 1.25, 0, 0, vw, vh));
           break;
+        }
         case "toggle-fullscreen":
           void toggleFullscreen();
           break;
@@ -792,6 +798,9 @@ export function ImageViewer({
     onQuickCopyImage,
   ]);
 
+  const wheelAccumRef = useRef(0);
+  const wheelLastAtRef = useRef(0);
+
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     if (readingMode === "webtoon") {
       return;
@@ -805,9 +814,23 @@ export function ImageViewer({
     if (fitMode === "width" || fitMode === "actual") {
       return;
     }
-    if (event.deltaY > 0) {
+    const now = Date.now();
+    if (
+      now - wheelLastAtRef.current > 200 ||
+      (wheelAccumRef.current !== 0 &&
+        Math.sign(event.deltaY) !== Math.sign(wheelAccumRef.current))
+    ) {
+      wheelAccumRef.current = 0;
+    }
+    wheelLastAtRef.current = now;
+    wheelAccumRef.current += event.deltaY;
+
+    const WHEEL_PAGE_THRESHOLD = 60;
+    if (wheelAccumRef.current >= WHEEL_PAGE_THRESHOLD) {
+      wheelAccumRef.current = 0;
       stepPage(1);
-    } else if (event.deltaY < 0) {
+    } else if (wheelAccumRef.current <= -WHEEL_PAGE_THRESHOLD) {
+      wheelAccumRef.current = 0;
       stepPage(-1);
     }
   };

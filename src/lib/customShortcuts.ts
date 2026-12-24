@@ -105,6 +105,24 @@ export function findShortcutConflict(
   return null;
 }
 
+const RESERVED_FIXED_VIEWER_KEYS: Readonly<Record<string, string>> = {
+  n: "Mode nuit",
+  c: "Rognage automatique des marges",
+  m: "Mode de rognage",
+  d: "Sens de lecture (RTL / LTR)",
+  a: "Défilement automatique Webtoon",
+  q: "Fermer la visionneuse",
+  l: "Loupe",
+  " ": "Page suivante / Défilement",
+  "0": "Réinitialiser le zoom",
+  "1": "Ajuster à l'écran",
+  "2": "Ajuster à la largeur",
+  "3": "Ajuster à la hauteur",
+  "4": "Taille réelle 1:1",
+  Home: "Première page",
+  End: "Dernière page",
+};
+
 export function assignShortcut(
   shortcuts: Readonly<ShortcutMap>,
   action: CustomizableShortcutAction,
@@ -117,6 +135,13 @@ export function assignShortcut(
     };
   }
   const normalized = normalizeShortcutKey(rawKey);
+  const fixedLabel = RESERVED_FIXED_VIEWER_KEYS[normalized];
+  if (fixedLabel) {
+    return {
+      ok: false,
+      reason: `La touche « ${formatShortcutKey(normalized)} » est réservée au raccourci fixe « ${fixedLabel} ».`,
+    };
+  }
   const conflict = findShortcutConflict(shortcuts, action, normalized);
   if (conflict) {
     const conflictLabel =
