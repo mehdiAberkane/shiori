@@ -60,5 +60,10 @@ describe("Windows-style folder selection & batch trash (SHI-74)", () => {
     fireEvent.dblClick(cards[0]);
     const backBtn = await screen.findByRole("button", { name: /^Précédent$/i });
     expect((backBtn as HTMLButtonElement).disabled).toBe(false);
+
+    // After navigating into the folder via double-click, selection must be cleared
+    // so pressing Delete cannot offer to trash the folder we just entered (SHI-113)
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect(screen.queryByRole("dialog", { name: /corbeille/i })).toBeNull();
   });
 });

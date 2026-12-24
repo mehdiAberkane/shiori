@@ -65,6 +65,11 @@ describe("Global settings modal (SHI-40)", () => {
         name: /Réinitialiser les paramètres par défaut/i,
       }),
     );
+    await user.click(
+      within(reopened).getByRole("button", {
+        name: /Confirmer la réinitialisation/i,
+      }),
+    );
 
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("dark");

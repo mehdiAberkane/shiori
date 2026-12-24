@@ -142,6 +142,9 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onDeleteSavedFilter,
   newCountsByLibrary,
 }: LibrarySidebarProps) {
+  const [confirmRemoveLibId, setConfirmRemoveLibId] = useState<string | null>(
+    null,
+  );
   const [sidebarWidth, setSidebarWidth] = useState<number>(
     loadSavedSidebarWidth,
   );
@@ -317,24 +320,52 @@ export const LibrarySidebar = memo(function LibrarySidebar({
                     </button>
 
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Actualiser ${lib.name}`}
-                        onClick={() => onRescanLibrary(lib.id)}
-                        className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Retirer ${lib.name}`}
-                        onClick={() => onRemoveLibrary(lib.id)}
-                        className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      {confirmRemoveLibId === lib.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Confirmer le retrait de ${lib.name}`}
+                            onClick={() => {
+                              setConfirmRemoveLibId(null);
+                              onRemoveLibrary(lib.id);
+                            }}
+                            className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-40"
+                          >
+                            Retirer ?
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Annuler le retrait de ${lib.name}`}
+                            onClick={() => setConfirmRemoveLibId(null)}
+                            className="rounded-lg border border-zinc-700 px-1.5 py-1 text-[11px] text-zinc-300 transition-colors hover:bg-zinc-800 disabled:opacity-40"
+                          >
+                            Annuler
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Actualiser ${lib.name}`}
+                            onClick={() => onRescanLibrary(lib.id)}
+                            className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Retirer ${lib.name}`}
+                            onClick={() => setConfirmRemoveLibId(lib.id)}
+                            className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
