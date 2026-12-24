@@ -2,17 +2,26 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
+  mockCancelPendingViews,
   mockCheckForUpdate,
   mockClearQuickCopyDestination,
   mockClearThumbnailCache,
+  mockConvertFolderToCbzViaDialog,
   mockCopyOrMoveFolder,
   mockDetectImageMargins,
+  mockDismissMetadataLoadWarning,
   mockDismissTemporarySession,
   mockExportFolderViaDialog,
+  mockExportReadingDataViaDialog,
+  mockExtractArchiveFolderViaDialog,
+  mockFindDuplicateFolders,
   mockGetAppInfo,
   mockGetAppSettings,
+  mockGetFolderComicInfo,
+  mockGetMetadataLoadWarning,
   mockGetQuickCopyDestination,
   mockGetThumbnailCacheStats,
+  mockImportReadingDataViaDialog,
   mockInstallLatestUpdate,
   mockListBookmarks,
   mockListFavoriteFolders,
@@ -31,7 +40,9 @@ import {
   mockRenameFolder,
   mockRescanLibrary,
   mockResetAppSettings,
+  mockRestoreLatestMetadataBackup,
   mockSearchGlobalImages,
+  mockSetFolderCustomCover,
   mockSetFolderFavorite,
   mockSetFolderRating,
   mockSetFolderReadStatus,
@@ -45,6 +56,7 @@ import {
   mockUpdateReadingProgress,
   mockUpsertBookmark,
   subscribeMockExternalOpenEvents,
+  subscribeMockFolderLoadProgressEvents,
   subscribeMockLibraryChangedEvents,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
@@ -599,21 +611,21 @@ export async function cancelPendingViews(
   keepImageIds: string[],
 ): Promise<number> {
   if (!isTauri()) {
-    return 0;
+    return mockCancelPendingViews(keepImageIds);
   }
   return invoke<number>("cancel_pending_views", { keepImageIds });
 }
 
 export async function exportReadingDataViaDialog(): Promise<BackupSummary | null> {
   if (!isTauri()) {
-    return null;
+    return mockExportReadingDataViaDialog();
   }
   return invoke<BackupSummary | null>("export_reading_data_via_dialog");
 }
 
 export async function importReadingDataViaDialog(): Promise<BackupSummary | null> {
   if (!isTauri()) {
-    return null;
+    return mockImportReadingDataViaDialog();
   }
   return invoke<BackupSummary | null>("import_reading_data_via_dialog");
 }
@@ -622,7 +634,7 @@ export async function getFolderComicInfo(
   folderId: string,
 ): Promise<ComicInfo | null> {
   if (!isTauri()) {
-    return null;
+    return mockGetFolderComicInfo(folderId);
   }
   return invoke<ComicInfo | null>("get_folder_comic_info", { folderId });
 }
@@ -631,7 +643,7 @@ export async function findDuplicateFolders(
   libraryId?: string | null,
 ): Promise<DuplicateGroup[]> {
   if (!isTauri()) {
-    return [];
+    return mockFindDuplicateFolders(libraryId);
   }
   return invoke<DuplicateGroup[]>("find_duplicate_folders", {
     libraryId: libraryId ?? null,
@@ -642,7 +654,7 @@ export async function convertFolderToCbzViaDialog(
   folderId: string,
 ): Promise<FolderOpResult | null> {
   if (!isTauri()) {
-    return null;
+    return mockConvertFolderToCbzViaDialog(folderId);
   }
   return invoke<FolderOpResult | null>("convert_folder_to_cbz_via_dialog", {
     folderId,
@@ -654,13 +666,7 @@ export async function setFolderCustomCover(
   imageId: string | null,
 ): Promise<FolderMetadata> {
   if (!isTauri()) {
-    return {
-      folderId,
-      favorite: false,
-      tags: [],
-      customCoverImageId: imageId,
-      updatedAtMs: Date.now(),
-    };
+    return mockSetFolderCustomCover(folderId, imageId);
   }
   return invoke<FolderMetadata>("set_folder_custom_cover", {
     folderId,
@@ -672,7 +678,7 @@ export async function extractArchiveFolderViaDialog(
   folderId: string,
 ): Promise<FolderOpResult | null> {
   if (!isTauri()) {
-    return null;
+    return mockExtractArchiveFolderViaDialog(folderId);
   }
   return invoke<FolderOpResult | null>("extract_archive_folder_via_dialog", {
     folderId,
@@ -683,7 +689,7 @@ export async function subscribeFolderLoadProgressEvents(
   handler: (event: FolderLoadProgressEvent) => void,
 ): Promise<() => void> {
   if (!isTauri()) {
-    return () => {};
+    return subscribeMockFolderLoadProgressEvents(handler);
   }
   const unlisten = await listen<FolderLoadProgressEvent>(
     "folder-load-progress",
@@ -729,20 +735,21 @@ export async function subscribeExternalOpenEvents(
 
 export async function getMetadataLoadWarning(): Promise<MetadataLoadWarning | null> {
   if (!isTauri()) {
-    return null;
+    return mockGetMetadataLoadWarning();
   }
   return invoke<MetadataLoadWarning | null>("get_metadata_load_warning");
 }
 
 export async function restoreLatestMetadataBackup(): Promise<BackupSummary> {
   if (!isTauri()) {
-    return { folderCount: 0, bookmarkCount: 0, exportedAtMs: Date.now() };
+    return mockRestoreLatestMetadataBackup();
   }
   return invoke<BackupSummary>("restore_latest_metadata_backup");
 }
 
 export async function dismissMetadataLoadWarning(): Promise<void> {
   if (!isTauri()) {
+    mockDismissMetadataLoadWarning();
     return;
   }
   await invoke("dismiss_metadata_load_warning");

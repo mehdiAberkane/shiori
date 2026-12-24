@@ -2,9 +2,13 @@ import {
   DEFAULT_APP_SETTINGS,
   type AppInfo,
   type AppSettings,
+  type BackupSummary,
+  type ComicInfo,
   type ConflictPolicy,
+  type DuplicateGroup,
   type ExternalOpenEvent,
   type FolderEntry,
+  type FolderLoadProgressEvent,
   type FolderMetadata,
   type FolderOpMode,
   type FolderOpResult,
@@ -13,6 +17,7 @@ import {
   type LibraryChangedEvent,
   type LibraryScanSummary,
   type LibrarySummary,
+  type MetadataLoadWarning,
   type PageBookmark,
   type ReadingProgress,
   type ScanDoneEvent,
@@ -30,6 +35,18 @@ const mockScanSubscribers = new Set<ScanEventHandlers>();
 const mockLibraryChangedSubscribers = new Set<
   (event: LibraryChangedEvent) => void
 >();
+const mockFolderLoadProgressSubscribers = new Set<
+  (event: FolderLoadProgressEvent) => void
+>();
+
+export function subscribeMockFolderLoadProgressEvents(
+  handler: (event: FolderLoadProgressEvent) => void,
+): () => void {
+  mockFolderLoadProgressSubscribers.add(handler);
+  return () => {
+    mockFolderLoadProgressSubscribers.delete(handler);
+  };
+}
 
 export function subscribeMockLibraryChangedEvents(
   handler: (event: LibraryChangedEvent) => void,
@@ -574,6 +591,16 @@ export function mockListFolderImages(folderId: string): ImageEntry[] {
   if (!imgs) {
     throw new Error("unknown folder identifier");
   }
+  if (imgs.length > 0 && mockFolderLoadProgressSubscribers.size > 0) {
+    const event: FolderLoadProgressEvent = {
+      folderId,
+      loaded: imgs.length,
+      total: imgs.length,
+    };
+    for (const listener of mockFolderLoadProgressSubscribers) {
+      listener(event);
+    }
+  }
   return imgs.map((i) => ({ ...i }));
 }
 
@@ -625,7 +652,6 @@ export function mockSetFolderReadStatus(
 }
 
 const mockMetadataByFolder: Record<string, FolderMetadata> = {};
-const mockPreferences: Record<string, unknown> = {};
 const mockTagColors: Record<string, string> = {};
 
 function ensureMockMetadata(folderId: string): FolderMetadata {
@@ -704,12 +730,159 @@ export function mockSetTagColor(
   return { ...mockTagColors };
 }
 
-export function mockListPreferences(): Record<string, unknown> {
-  return { ...mockPreferences };
+export function mockSetFolderCustomCover(
+  folderId: string,
+  imageId: string | null,
+): FolderMetadata {
+  const meta = ensureMockMetadata(folderId);
+  meta.customCoverImageId = imageId;
+  meta.updatedAtMs = Date.now();
+  for (const folders of Object.values(state.foldersByLibrary)) {
+    const folder = folders.find((f) => f.id === folderId);
+    if (folder) {
+      folder.coverImageId =
+        imageId ?? state.imagesByFolder[folderId]?.[0]?.id ?? null;
+      break;
+    }
+  }
+  return { ...meta, tags: [...meta.tags] };
 }
 
-export function mockSetPreference(key: string, value: unknown): void {
-  mockPreferences[key] = value;
+export function mockCancelPendingViews(_keepImageIds: string[]): number {
+  return 0;
+}
+
+export function mockExportReadingDataViaDialog(): BackupSummary {
+  return {
+    folderCount: Object.keys(mockProgressByFolder).length,
+    bookmarkCount: mockBookmarks.length,
+    exportedAtMs: Date.now(),
+  };
+}
+
+export function mockImportReadingDataViaDialog(): BackupSummary {
+  return {
+    folderCount: Object.keys(mockProgressByFolder).length,
+    bookmarkCount: mockBookmarks.length,
+    exportedAtMs: Date.now(),
+  };
+}
+
+export function mockGetFolderComicInfo(folderId: string): ComicInfo | null {
+  for (const folders of Object.values(state.foldersByLibrary)) {
+    const folder = folders.find((f) => f.id === folderId);
+    if (folder) {
+      return {
+        title: folder.name,
+        series: folder.relativePath.split("/")[0] || folder.name,
+        manga: "YesAndRightToLeft",
+        readingDirection: "rtl",
+      };
+    }
+  }
+  return null;
+}
+
+export function mockFindDuplicateFolders(
+  libraryId?: string | null,
+): DuplicateGroup[] {
+  const bySignature = new Map<
+    string,
+    { imageCount: number; totalBytes: number; items: DuplicateGroup["items"] }
+  >();
+  for (const lib of state.libraries) {
+    if (libraryId && lib.id !== libraryId) continue;
+    const folders = state.foldersByLibrary[lib.id] ?? [];
+    for (const folder of folders) {
+      if (folder.imageCount === 0) continue;
+      const imgs = state.imagesByFolder[folder.id] ?? [];
+      const totalBytes = imgs.reduce((acc, i) => acc + i.sizeBytes, 0);
+      const sig = `${folder.imageCount}:${totalBytes}`;
+      const bucket = bySignature.get(sig) ?? {
+        imageCount: folder.imageCount,
+        totalBytes,
+        items: [],
+      };
+      bucket.items.push({
+        folderId: folder.id,
+        libraryId: lib.id,
+        libraryName: lib.name,
+        name: folder.name,
+        relativePath: folder.relativePath,
+        imageCount: folder.imageCount,
+        totalBytes,
+        isArchive: /\.(cbz|zip|7z|cb7)$/i.test(folder.name),
+        coverImageId: folder.coverImageId,
+      });
+      bySignature.set(sig, bucket);
+    }
+  }
+  const groups: DuplicateGroup[] = [];
+  for (const [contentHash, bucket] of bySignature.entries()) {
+    if (bucket.items.length >= 2) {
+      groups.push({
+        contentHash,
+        imageCount: bucket.imageCount,
+        totalBytes: bucket.totalBytes,
+        items: bucket.items,
+      });
+    }
+  }
+  return groups;
+}
+
+export function mockConvertFolderToCbzViaDialog(
+  folderId: string,
+): FolderOpResult | null {
+  for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+    const folder = folders.find((f) => f.id === folderId);
+    if (folder) {
+      return {
+        operation: "convert_cbz",
+        sourceFolderId: folderId,
+        affectedLibraryIds: [libId],
+        filesProcessed: folder.imageCount,
+        skipped: false,
+        finalName: `${folder.name}.cbz`,
+      };
+    }
+  }
+  return null;
+}
+
+export function mockExtractArchiveFolderViaDialog(
+  folderId: string,
+): FolderOpResult | null {
+  for (const [libId, folders] of Object.entries(state.foldersByLibrary)) {
+    const folder = folders.find((f) => f.id === folderId);
+    if (folder) {
+      return {
+        operation: "extract_archive",
+        sourceFolderId: folderId,
+        affectedLibraryIds: [libId],
+        filesProcessed: folder.imageCount,
+        skipped: false,
+        finalName: folder.name.replace(/\.(cbz|zip|7z|cb7)$/i, ""),
+      };
+    }
+  }
+  return null;
+}
+
+export function mockGetMetadataLoadWarning(): MetadataLoadWarning | null {
+  return null;
+}
+
+export function mockRestoreLatestMetadataBackup(): BackupSummary {
+  return {
+    folderCount: Object.keys(mockProgressByFolder).length,
+    bookmarkCount: mockBookmarks.length,
+    exportedAtMs: Date.now(),
+  };
+}
+
+export function mockDismissMetadataLoadWarning(): void {
+  // No-op in mock browser preview
 }
 
 export function mockRenameFolder(
