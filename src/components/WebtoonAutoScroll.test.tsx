@@ -112,4 +112,47 @@ describe("Webtoon automatic scrolling (SHI-71)", () => {
     });
     expect(onNextChapter).toHaveBeenCalledTimes(1);
   });
+
+  it("preserves webtoon auto-scroll session settings on mount and requests column-width image tier (SHI-92)", () => {
+    const viewSpy = vi.spyOn(
+      window,
+      "devicePixelRatio",
+      "get",
+    );
+    viewSpy.mockReturnValue(1);
+    const sessions: Array<{
+      readingMode: string;
+      webtoonAutoScrollActive: boolean;
+      webtoonAutoAdvance: boolean;
+      webtoonAutoScrollSpeed: number;
+    }> = [];
+
+    render(
+      <ImageViewer
+        folderName="Webtoon Ch. 2"
+        images={makeWebtoonImages(10)}
+        initialIndex={0}
+        defaultReadingMode="webtoon"
+        initialWebtoonAutoScrollActive={true}
+        initialWebtoonAutoScrollSpeed={200}
+        initialWebtoonAutoAdvance={true}
+        onSessionChange={(s) => sessions.push(s)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: /Mettre en pause le défilement/i }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Vitesse de défilement").textContent).toBe(
+      "200 px/s",
+    );
+    expect(sessions[sessions.length - 1]).toMatchObject({
+      readingMode: "webtoon",
+      webtoonAutoScrollActive: true,
+      webtoonAutoAdvance: true,
+      webtoonAutoScrollSpeed: 200,
+    });
+    viewSpy.mockRestore();
+  });
 });

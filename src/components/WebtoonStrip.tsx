@@ -52,6 +52,7 @@ export function WebtoonStrip({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastReportedRef = useRef<number>(-1);
   const appliedJumpTokenRef = useRef<number | null>(null);
+  const prevColumnWidthRef = useRef<number | null>(null);
   const speedRef = useRef<number>(autoScrollSpeedPxPerSec);
   speedRef.current = autoScrollSpeedPxPerSec;
   const onPauseRef = useRef(onAutoScrollPause);
@@ -122,6 +123,27 @@ export function WebtoonStrip({
       onActivePageChange(range.activeIndex);
     }
   }, [isJumpPending, onActivePageChange, range.activeIndex]);
+
+  // Recenter on the current active page when layout columnWidth changes (resize / fullscreen)
+  // without replaying any stale jumpTarget (SHI-92).
+  useEffect(() => {
+    const prevWidth = prevColumnWidthRef.current;
+    prevColumnWidthRef.current = columnWidth;
+    if (
+      prevWidth === null ||
+      prevWidth === columnWidth ||
+      !scrollRef.current ||
+      isJumpPending
+    ) {
+      return;
+    }
+    const activeIdx = lastReportedRef.current;
+    if (activeIdx >= 0 && activeIdx < layout.offsets.length) {
+      const offset = layout.offsets[activeIdx] ?? 0;
+      scrollRef.current.scrollTop = offset;
+      setScrollTop(offset);
+    }
+  }, [columnWidth, isJumpPending, layout.offsets]);
 
   // Smooth rAF continuous auto-scroll with sub-pixel accumulator (SHI-71)
   useEffect(() => {
@@ -230,9 +252,7 @@ export function WebtoonStrip({
                   : getViewImageUrl(
                       image.id,
                       Math.round(
-                        (typeof window !== "undefined" && window.innerWidth > 0
-                          ? window.innerWidth
-                          : 1920) *
+                        columnWidth *
                           (typeof window !== "undefined" &&
                           window.devicePixelRatio > 0
                             ? window.devicePixelRatio
