@@ -251,17 +251,18 @@ fn persist_geometry_atomic(file_path: &Path, geometry: WindowGeometry) -> Result
         .ok_or_else(|| "invalid window state path".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("failed to create window state dir: {e}"))?;
 
+    static WINDOW_TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = WINDOW_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_path = parent.join(format!(
-        "{WINDOW_STATE_FILE_NAME}.tmp.{}",
+        "{WINDOW_STATE_FILE_NAME}.tmp.{}.{seq}",
         std::process::id()
     ));
     fs::write(&tmp_path, encoded)
         .map_err(|e| format!("failed to write temporary window state: {e}"))?;
-    if file_path.exists() {
-        let _ = fs::remove_file(file_path);
+    if let Err(err) = fs::rename(&tmp_path, file_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to commit window state file: {err}"));
     }
-    fs::rename(&tmp_path, file_path)
-        .map_err(|e| format!("failed to commit window state file: {e}"))?;
     Ok(())
 }
 

@@ -276,17 +276,24 @@ pub struct MetadataStore {
     file_path: Arc<PathBuf>,
     coalesce_interval: Duration,
     state: Arc<RwLock<MetadataState>>,
+    write_lock: Arc<std::sync::Mutex<()>>,
     flush_count: Arc<AtomicUsize>,
     session_backup_done: Arc<AtomicBool>,
     flush_tx: Option<mpsc::Sender<FlushSignal>>,
 }
 
+static METADATA_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
 fn flush_shared_state(
     file_path: &Path,
     state: &RwLock<MetadataState>,
+    write_lock: &std::sync::Mutex<()>,
     flush_count: &AtomicUsize,
     session_backup_done: &AtomicBool,
 ) -> Result<(), String> {
+    // Serialize snapshot + disk write so concurrent flushes can never reorder
+    // an older snapshot over a newer one or race on the same file (SHI-95).
+    let _io_guard = write_lock.lock().expect("metadata write lock poisoned");
     let payload = {
         let mut guard = state.write().expect("metadata lock poisoned");
         if guard.writes_blocked {
@@ -306,7 +313,12 @@ fn flush_shared_state(
             preferences: guard.preferences.clone(),
         }
     };
-    save_metadata_atomic(file_path, &payload, Some(session_backup_done))?;
+    if let Err(err) = save_metadata_atomic(file_path, &payload, Some(session_backup_done)) {
+        // Restore dirty flag so a subsequent flush retries the failed write (SHI-95).
+        let mut guard = state.write().expect("metadata lock poisoned");
+        guard.dirty = true;
+        return Err(err);
+    }
     flush_count.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
@@ -359,6 +371,7 @@ impl MetadataStore {
             writes_blocked: loaded.writes_blocked,
             load_warning: loaded.load_warning,
         }));
+        let write_lock = Arc::new(std::sync::Mutex::new(()));
         let flush_count = Arc::new(AtomicUsize::new(0));
         let session_backup_done = Arc::new(AtomicBool::new(false));
 
@@ -366,6 +379,7 @@ impl MetadataStore {
             let (tx, rx) = mpsc::channel::<FlushSignal>();
             let bg_path = Arc::clone(&file_path);
             let bg_state = Arc::clone(&state);
+            let bg_write_lock = Arc::clone(&write_lock);
             let bg_count = Arc::clone(&flush_count);
             let bg_backup_done = Arc::clone(&session_backup_done);
             let _ = std::thread::Builder::new()
@@ -392,6 +406,7 @@ impl MetadataStore {
                                 let _ = flush_shared_state(
                                     &bg_path,
                                     &bg_state,
+                                    &bg_write_lock,
                                     &bg_count,
                                     &bg_backup_done,
                                 );
@@ -411,6 +426,7 @@ impl MetadataStore {
             file_path,
             coalesce_interval,
             state,
+            write_lock,
             flush_count,
             session_backup_done,
             flush_tx,
@@ -526,6 +542,7 @@ impl MetadataStore {
         flush_shared_state(
             &self.file_path,
             &self.state,
+            &self.write_lock,
             &self.flush_count,
             &self.session_backup_done,
         )
@@ -1549,7 +1566,8 @@ fn save_metadata_atomic(
 ) -> Result<(), String> {
     let serialized =
         serde_json::to_string(payload).map_err(|e| format!("failed to serialize metadata: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
+    let seq = METADATA_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
     fs::write(&tmp, serialized).map_err(|e| format!("failed to write temporary metadata: {e}"))?;
     if session_backup_done.is_some() {
         rotate_rolling_backup(path, session_backup_done);
@@ -2165,5 +2183,46 @@ mod tests {
         assert!(merged.favorite);
         assert_eq!(merged.tags, vec!["Action".to_string()]);
         assert_eq!(merged.rating, Some(5));
+    }
+
+    #[test]
+    fn concurrent_flushes_never_truncate_or_regress_metadata_file() {
+        let dir = tempdir().expect("tempdir");
+        let store = Arc::new(
+            MetadataStore::with_coalesce_interval(dir.path(), Duration::from_millis(5))
+                .expect("init store"),
+        );
+
+        let mut handles = Vec::new();
+        for t in 0..4usize {
+            let s = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..15usize {
+                    let fid = format!("fld_t{t}_{i}");
+                    s.update_progress(&fid, i, 20).expect("progress");
+                    if i % 3 == 0 {
+                        s.set_favorite(&fid, true).expect("fav");
+                    }
+                    let _ = s.flush();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread join");
+        }
+        store.flush().expect("final flush");
+
+        // Reload from disk and verify JSON is intact and contains every single record
+        let reloaded = MetadataStore::new(dir.path()).expect("reload");
+        assert!(reloaded.load_warning().is_none());
+        for t in 0..4usize {
+            for i in 0..15usize {
+                let fid = format!("fld_t{t}_{i}");
+                let rec = reloaded
+                    .get_folder_metadata(&fid)
+                    .expect("folder must exist on disk");
+                assert_eq!(rec.progress.as_ref().map(|p| p.last_page_index), Some(i));
+            }
+        }
     }
 }

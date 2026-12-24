@@ -170,6 +170,17 @@ impl AppSettings {
         Ok(())
     }
 
+    /// Resets only individual out-of-bounds fields to their defaults instead of discarding
+    /// all valid user settings when loading `settings.json` (SHI-95).
+    pub fn sanitize_in_place(&mut self) {
+        if !(MIN_THUMB_CACHE_MB..=MAX_THUMB_CACHE_MB).contains(&self.max_thumb_cache_mb) {
+            self.max_thumb_cache_mb = DEFAULT_THUMB_CACHE_MB;
+        }
+        if !(MIN_PREFETCH_BUDGET_MB..=MAX_PREFETCH_BUDGET_MB).contains(&self.prefetch_budget_mb) {
+            self.prefetch_budget_mb = DEFAULT_PREFETCH_BUDGET_MB;
+        }
+    }
+
     #[must_use]
     pub fn max_thumb_cache_bytes(&self) -> u64 {
         self.max_thumb_cache_mb.saturating_mul(1024 * 1024)
@@ -313,10 +324,8 @@ fn load_or_default(file_path: &Path) -> (AppSettings, Option<PathBuf>) {
         return (AppSettings::default(), None);
     };
     match serde_json::from_str::<PersistedSettingsFile>(&raw) {
-        Ok(parsed)
-            if parsed.schema_version == SETTINGS_SCHEMA_VERSION
-                && parsed.settings.validate().is_ok() =>
-        {
+        Ok(mut parsed) if parsed.schema_version == SETTINGS_SCHEMA_VERSION => {
+            parsed.settings.sanitize_in_place();
             (
                 parsed.settings,
                 parsed
@@ -360,15 +369,20 @@ fn persist_atomic(
         .ok_or_else(|| "invalid settings file path".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("failed to create settings parent dir: {e}"))?;
 
-    let tmp_path = parent.join(format!("{SETTINGS_FILE_NAME}.tmp.{}", std::process::id()));
+    static SETTINGS_TMP_SEQ: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    let seq = SETTINGS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        "{SETTINGS_FILE_NAME}.tmp.{}.{seq}",
+        std::process::id()
+    ));
     fs::write(&tmp_path, encoded)
         .map_err(|e| format!("failed to write temporary settings file: {e}"))?;
 
-    if file_path.exists() {
-        let _ = fs::remove_file(file_path);
+    if let Err(err) = fs::rename(&tmp_path, file_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to finalize atomic settings file: {err}"));
     }
-    fs::rename(&tmp_path, file_path)
-        .map_err(|e| format!("failed to finalize atomic settings file: {e}"))?;
     Ok(())
 }
 
@@ -458,5 +472,43 @@ mod tests {
 
         // Original defaults remain untouched after rejected updates.
         assert_eq!(store.get(), AppSettings::default());
+    }
+
+    #[test]
+    fn sanitizes_only_out_of_bounds_field_preserving_other_settings() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join(SETTINGS_FILE_NAME);
+        let raw = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "theme": "light",
+                "accent": "emerald",
+                "gridDensity": "compact",
+                "folderViewMode": "list",
+                "defaultReadingMode": "webtoon",
+                "defaultReadingDirection": "ltr",
+                "defaultFitMode": "width",
+                "isolateCover": false,
+                "openViewerFullscreen": true,
+                "maxThumbCacheMb": 999999,
+                "prefetchEnabled": false,
+                "prefetchBudgetMb": 128,
+                "autoCheckUpdates": false,
+                "watchLibraries": false
+            },
+            "quickCopyDir": "D:\\QuickCopy"
+        }"#;
+        fs::write(&file, raw).expect("write settings");
+
+        let store = SettingsStore::new(dir.path()).expect("load sanitized settings");
+        let loaded = store.get();
+        assert_eq!(loaded.theme, ThemeMode::Light);
+        assert_eq!(loaded.accent, AccentColor::Emerald);
+        assert_eq!(loaded.prefetch_budget_mb, 128);
+        assert_eq!(loaded.max_thumb_cache_mb, DEFAULT_THUMB_CACHE_MB);
+        assert_eq!(
+            store.quick_copy_destination(),
+            Some(PathBuf::from(r"D:\QuickCopy"))
+        );
     }
 }
