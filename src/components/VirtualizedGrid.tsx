@@ -20,6 +20,7 @@ export interface VirtualizedGridProps<T> {
   className?: string;
   scrollKey?: string | null;
   initialScrollTop?: number;
+  scrollToIndexRequest?: { index: number; token: number } | null;
   onScrollTopChange?: (scrollTop: number) => void;
   renderItem: (item: T, index: number, cardHeight: number) => ReactNode;
 }
@@ -59,6 +60,7 @@ export function VirtualizedGrid<T>({
   className = "h-full overflow-y-auto px-6 py-4",
   scrollKey = null,
   initialScrollTop = 0,
+  scrollToIndexRequest = null,
   onScrollTopChange,
   renderItem,
 }: VirtualizedGridProps<T>) {
@@ -135,6 +137,24 @@ export function VirtualizedGrid<T>({
     gap,
     defaultColumns,
   );
+
+  // Scroll synchronously to a specific item index when requested (e.g. closing ImageViewer, SHI-75)
+  useLayoutEffect(() => {
+    if (!scrollToIndexRequest || items.length === 0) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const clampedIndex = Math.max(
+      0,
+      Math.min(items.length - 1, scrollToIndexRequest.index),
+    );
+    const targetRow = Math.floor(clampedIndex / columns);
+    const targetTop = targetRow * rowHeight;
+    isRestoringScrollRef.current = true;
+    el.scrollTop = targetTop;
+    isRestoringScrollRef.current = false;
+    setFirstVisibleRow((prev) => (prev === targetRow ? prev : targetRow));
+    onScrollTopChangeRef.current?.(targetTop);
+  }, [scrollToIndexRequest, columns, rowHeight, items.length]);
 
   const windowSlice = useMemo(
     () =>

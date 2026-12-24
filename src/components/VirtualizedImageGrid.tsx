@@ -22,6 +22,10 @@ interface VirtualizedImageGridProps {
   gridDensity?: GridDensity;
   bookmarkedPageIndices?: ReadonlySet<number>;
   selectedImageIds?: ReadonlySet<string>;
+  scrollKey?: string | null;
+  initialScrollTop?: number;
+  scrollToIndexRequest?: { index: number; token: number } | null;
+  onScrollTopChange?: (scrollTop: number) => void;
   onSelectImage?: (
     image: ImageEntry,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -156,6 +160,10 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   gridDensity = "normal",
   bookmarkedPageIndices,
   selectedImageIds,
+  scrollKey = null,
+  initialScrollTop = 0,
+  scrollToIndexRequest = null,
+  onScrollTopChange,
   onSelectImage,
   onClearSelection,
   onOpenPage,
@@ -260,6 +268,10 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         overscanRows={2}
         testId="virtualized-image-grid"
         className="h-full overflow-y-auto px-6 pb-4"
+        scrollKey={scrollKey}
+        initialScrollTop={initialScrollTop}
+        scrollToIndexRequest={scrollToIndexRequest}
+        onScrollTopChange={onScrollTopChange}
         renderItem={renderItem}
       />
       {pageMenu && (
