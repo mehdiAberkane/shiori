@@ -186,6 +186,7 @@ import {
   subscribeLibraryChangedEvents,
   subscribeScanEvents,
   subscribeUpdateProgressEvents,
+  subscribeWatcherStatusEvents,
   takePendingExternalOpen,
   trashFolder,
   trashImages,
@@ -209,6 +210,28 @@ import {
 } from "./types/catalog";
 
 export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
+
+const WATCHER_REFRESH_COALESCE_MS = 350;
+const FOCUS_RECOVERY_MIN_INTERVAL_MS = 5000;
+
+function areImageListsEqual(
+  prev: readonly ImageEntry[],
+  next: readonly ImageEntry[],
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.sizeBytes !== b.sizeBytes ||
+      a.modifiedMs !== b.modifiedMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -335,7 +358,13 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const folderHistoryRef = useRef<FolderHistoryState>(folderHistory);
   const folderRequestSeqRef = useRef(0);
+  const bgFoldersSeqRef = useRef(0);
+  const bgImagesSeqRef = useRef(0);
   const libraryRequestSeqRef = useRef(0);
+  const watcherHasErrorRef = useRef(false);
+  const lastFocusRescanAtRef = useRef(0);
+  const appSettingsRef = useRef<AppSettings>(appSettings);
+  appSettingsRef.current = appSettings;
   const selectedLibraryIdRef = useRef<string | null>(selectedLibraryId);
   const currentFolderIdRef = useRef<string | null>(currentFolderId);
   const foldersCountRef = useRef<number>(folders.length);
@@ -1323,6 +1352,131 @@ export function App() {
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | null = null;
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let queuedLibraryId: string | null = null;
+
+    const runSoftRefresh = async (libraryId: string) => {
+      if (!active) return;
+      inFlight = true;
+      try {
+        const updatedLibs = await listLibraries();
+        if (!active) return;
+        setLibraries(updatedLibs);
+
+        if (selectedLibraryIdRef.current !== libraryId) {
+          return;
+        }
+        const foldersSeq = ++bgFoldersSeqRef.current;
+        const nextFolders = await listLibraryFolders(libraryId);
+        if (
+          !active ||
+          selectedLibraryIdRef.current !== libraryId ||
+          foldersSeq !== bgFoldersSeqRef.current
+        ) {
+          return;
+        }
+        const prevIndex = folderIndexRef.current;
+        const nextIndex = buildFolderIndex(nextFolders);
+        setFolders(nextFolders);
+
+        const activeFolderId = currentFolderIdRef.current;
+        let resolvedFolder: FolderEntry | null = activeFolderId
+          ? (nextIndex.byId.get(activeFolderId) ?? null)
+          : null;
+
+        // If the current folder vanished, walk up to the closest surviving ancestor
+        // instead of jumping to the root and wiping navigation history (SHI-88).
+        if (!resolvedFolder && activeFolderId) {
+          let cursor = prevIndex.byId.get(activeFolderId);
+          while (cursor?.parentId) {
+            const candidate = nextIndex.byId.get(cursor.parentId);
+            if (candidate) {
+              resolvedFolder = candidate;
+              break;
+            }
+            cursor = prevIndex.byId.get(cursor.parentId);
+          }
+        }
+        if (!resolvedFolder) {
+          resolvedFolder = nextIndex.rootFolder ?? nextFolders[0] ?? null;
+        }
+
+        if (resolvedFolder && resolvedFolder.id !== activeFolderId) {
+          setCurrentFolderId(resolvedFolder.id);
+          commitFolderHistory(
+            pushFolderHistory(folderHistoryRef.current, resolvedFolder.id),
+          );
+          setExpandedIds((prev) => {
+            const next = new Set(prev);
+            let node: FolderEntry | undefined = resolvedFolder ?? undefined;
+            while (node) {
+              next.add(node.id);
+              node = node.parentId ? nextIndex.byId.get(node.parentId) : undefined;
+            }
+            return next;
+          });
+        }
+
+        if (resolvedFolder && resolvedFolder.imageCount > 0) {
+          const imgSeq = ++bgImagesSeqRef.current;
+          const nextImages = await listFolderImages(resolvedFolder.id);
+          if (
+            active &&
+            imgSeq === bgImagesSeqRef.current &&
+            currentFolderIdRef.current === resolvedFolder.id
+          ) {
+            const prevImages = imagesRef.current;
+            if (!areImageListsEqual(prevImages, nextImages)) {
+              const currentViewerIdx = viewerPageIndexRef.current;
+              const currentImageId =
+                currentViewerIdx !== null
+                  ? prevImages[currentViewerIdx]?.id ?? null
+                  : null;
+              setImages(nextImages);
+              if (currentViewerIdx !== null && currentImageId) {
+                const realignedIdx = nextImages.findIndex(
+                  (img) => img.id === currentImageId,
+                );
+                if (realignedIdx !== -1 && realignedIdx !== currentViewerIdx) {
+                  setViewerPageIndex(realignedIdx);
+                } else if (realignedIdx === -1 && nextImages.length > 0) {
+                  setViewerPageIndex(
+                    Math.min(currentViewerIdx, nextImages.length - 1),
+                  );
+                }
+              }
+            }
+          }
+        } else if (resolvedFolder && imagesRef.current.length > 0) {
+          setImages([]);
+        }
+      } catch {
+        // Non-fatal soft refresh error
+      } finally {
+        inFlight = false;
+        if (active && queuedLibraryId) {
+          const nextLib = queuedLibraryId;
+          queuedLibraryId = null;
+          void runSoftRefresh(nextLib);
+        }
+      }
+    };
+
+    const scheduleSoftRefresh = (libraryId: string) => {
+      if (inFlight) {
+        queuedLibraryId = libraryId;
+        return;
+      }
+      if (coalesceTimer !== null) {
+        clearTimeout(coalesceTimer);
+      }
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null;
+        void runSoftRefresh(libraryId);
+      }, WATCHER_REFRESH_COALESCE_MS);
+    };
+
     void subscribeLibraryChangedEvents((event) => {
       if (!active) return;
       if (event.addedFolderIds.length > 0) {
@@ -1347,47 +1501,7 @@ export function App() {
           // Non-fatal metadata refresh error
         });
       }
-      void listLibraries().then((updatedLibs) => {
-        if (active) setLibraries(updatedLibs);
-      });
-      if (selectedLibraryIdRef.current === event.libraryId) {
-        // Softly refresh folders/images without closing the viewer, resetting navigation
-        // history, clearing search, or jumping back to the root folder (SHI-46).
-        void listLibraryFolders(event.libraryId)
-          .then(async (nextFolders) => {
-            if (!active || selectedLibraryIdRef.current !== event.libraryId) {
-              return;
-            }
-            const nextIndex = buildFolderIndex(nextFolders);
-            setFolders(nextFolders);
-
-            const activeFolderId = currentFolderIdRef.current;
-            const resolvedFolder =
-              (activeFolderId ? nextIndex.byId.get(activeFolderId) : null) ??
-              nextIndex.rootFolder ??
-              nextFolders[0] ??
-              null;
-
-            if (resolvedFolder && resolvedFolder.id !== activeFolderId) {
-              setCurrentFolderId(resolvedFolder.id);
-              commitFolderHistory(createFolderHistory(resolvedFolder.id));
-              setExpandedIds(new Set([resolvedFolder.id]));
-            }
-
-            if (resolvedFolder && resolvedFolder.imageCount > 0) {
-              const reqSeq = ++folderRequestSeqRef.current;
-              const nextImages = await listFolderImages(resolvedFolder.id);
-              if (active && reqSeq === folderRequestSeqRef.current) {
-                setImages(nextImages);
-              }
-            } else if (resolvedFolder) {
-              setImages([]);
-            }
-          })
-          .catch(() => {
-            // Non-fatal soft refresh error
-          });
-      }
+      scheduleSoftRefresh(event.libraryId);
     }).then((unsub) => {
       if (active) {
         unsubscribe = unsub;
@@ -1397,9 +1511,62 @@ export function App() {
     });
     return () => {
       active = false;
+      if (coalesceTimer !== null) {
+        clearTimeout(coalesceTimer);
+      }
       unsubscribe?.();
     };
   }, [commitFolderHistory, refreshMetadataState]);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    void subscribeWatcherStatusEvents((status) => {
+      if (!active) return;
+      if (status.state === "error") {
+        watcherHasErrorRef.current = true;
+        if (status.message) {
+          setStatusBanner(`Surveillance : ${status.message}`);
+        }
+      } else if (status.state === "watching") {
+        watcherHasErrorRef.current = false;
+      }
+    }).then((unsub) => {
+      if (active) {
+        unsubscribe = unsub;
+      } else {
+        unsub();
+      }
+    });
+
+    const onWindowFocus = () => {
+      if (!active) return;
+      const libId = selectedLibraryIdRef.current;
+      if (!libId) return;
+      if (!watcherHasErrorRef.current && appSettingsRef.current.watchLibraries) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastFocusRescanAtRef.current < FOCUS_RECOVERY_MIN_INTERVAL_MS) {
+        return;
+      }
+      lastFocusRescanAtRef.current = now;
+      void rescanLibrary(libId)
+        .then(() => {
+          watcherHasErrorRef.current = false;
+        })
+        .catch(() => {
+          // Ignore transient focus recovery error
+        });
+    };
+
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onWindowFocus);
+      unsubscribe?.();
+    };
+  }, []);
 
   const applyExternalOpen = useCallback(
     async (event: ExternalOpenEvent) => {
@@ -1590,9 +1757,13 @@ export function App() {
             }
 
             if (resolvedFolder && resolvedFolder.imageCount > 0) {
-              const reqSeq = ++folderRequestSeqRef.current;
+              const imgSeq = ++bgImagesSeqRef.current;
               const nextImages = await listFolderImages(resolvedFolder.id);
-              if (active && reqSeq === folderRequestSeqRef.current) {
+              if (
+                active &&
+                imgSeq === bgImagesSeqRef.current &&
+                !areImageListsEqual(imagesRef.current, nextImages)
+              ) {
                 setImages(nextImages);
               }
             }

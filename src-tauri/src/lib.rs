@@ -938,6 +938,7 @@ pub fn run() {
                     .with_max_thumb_cache_bytes(max_thumb_cache_bytes),
             );
             let watch_handle = app.handle().clone();
+            let status_handle = app.handle().clone();
             let watcher = Arc::new(LibraryWatcher::start(
                 Arc::clone(&catalog),
                 watch_enabled,
@@ -945,6 +946,9 @@ pub fn run() {
                     let _ = watch_handle.emit("library-changed", event);
                 },
             ));
+            watcher.set_status_callback(move |status| {
+                let _ = status_handle.emit("watcher-status", status);
+            });
             watcher.sync_roots(catalog.list_library_roots());
             let pending_external = Arc::new(PendingExternalOpen(Mutex::new(None)));
             let startup_cli_arg = extract_first_cli_arg(std::env::args());

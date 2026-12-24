@@ -24,6 +24,7 @@ import {
   type ScanProgressEvent,
   type ThumbnailCacheStats,
   type UpdateInfo,
+  type WatcherStatusEvent,
 } from "../types/catalog";
 
 interface ScanEventHandlers {
@@ -48,12 +49,25 @@ export function subscribeMockFolderLoadProgressEvents(
   };
 }
 
+const mockWatcherStatusSubscribers = new Set<
+  (event: WatcherStatusEvent) => void
+>();
+
 export function subscribeMockLibraryChangedEvents(
   handler: (event: LibraryChangedEvent) => void,
 ): () => void {
   mockLibraryChangedSubscribers.add(handler);
   return () => {
     mockLibraryChangedSubscribers.delete(handler);
+  };
+}
+
+export function subscribeMockWatcherStatusEvents(
+  handler: (event: WatcherStatusEvent) => void,
+): () => void {
+  mockWatcherStatusSubscribers.add(handler);
+  return () => {
+    mockWatcherStatusSubscribers.delete(handler);
   };
 }
 

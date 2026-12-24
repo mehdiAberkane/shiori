@@ -29,9 +29,27 @@ pub struct LibraryChangedEvent {
     pub migrated_metadata_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatcherStatusEvent {
+    pub library_id: Option<String>,
+    pub state: String,
+    pub message: Option<String>,
+    pub last_sync_ms: Option<u64>,
+}
+
+type StatusCallback = Arc<dyn Fn(WatcherStatusEvent) + Send + Sync>;
+
 enum ControlMsg {
     FsEvent(PathBuf),
+    RescanAll(String),
     Shutdown,
+}
+
+fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Real-time filesystem watcher for registered Shiori libraries (`ReadDirectoryChangesW` on Windows).
@@ -43,6 +61,8 @@ pub struct LibraryWatcher {
     roots: Arc<RwLock<HashMap<String, PathBuf>>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     tx: mpsc::Sender<ControlMsg>,
+    on_status: Arc<RwLock<Option<StatusCallback>>>,
+    init_error: Option<String>,
 }
 
 impl LibraryWatcher {
@@ -93,22 +113,48 @@ impl LibraryWatcher {
     {
         let enabled_flag = Arc::new(AtomicBool::new(enabled));
         let roots: Arc<RwLock<HashMap<String, PathBuf>>> = Arc::new(RwLock::new(HashMap::new()));
+        let on_status: Arc<RwLock<Option<StatusCallback>>> = Arc::new(RwLock::new(None));
         let (tx, rx) = mpsc::channel::<ControlMsg>();
 
         let event_tx = tx.clone();
-        let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if let Ok(event) = res
-                && is_relevant_event_kind(event.kind)
-            {
-                for path in event.paths {
-                    let _ = event_tx.send(ControlMsg::FsEvent(path));
+        let (watcher, init_error) = match notify::recommended_watcher(
+            move |res: notify::Result<Event>| match res {
+                Ok(event) => {
+                    if event.need_rescan() {
+                        eprintln!(
+                            "[shiori-watcher] OS requested rescan (buffer overflow or missed events)"
+                        );
+                        let _ = event_tx.send(ControlMsg::RescanAll(
+                            "Débordement du tampon d'évènements système — rattrapage en cours."
+                                .to_string(),
+                        ));
+                        return;
+                    }
+                    if is_relevant_event_kind(event.kind) {
+                        for path in event.paths {
+                            let _ = event_tx.send(ControlMsg::FsEvent(path));
+                        }
+                    }
                 }
+                Err(err) => {
+                    eprintln!("[shiori-watcher] OS watcher error: {err}");
+                    let _ = event_tx.send(ControlMsg::RescanAll(format!(
+                        "Erreur de surveillance système : {err}"
+                    )));
+                }
+            },
+        ) {
+            Ok(w) => (Some(w), None),
+            Err(err) => {
+                let msg = format!("Impossible d'initialiser la surveillance système : {err}");
+                eprintln!("[shiori-watcher] {msg}");
+                (None, Some(msg))
             }
-        })
-        .ok();
+        };
 
         let worker_roots = Arc::clone(&roots);
         let worker_enabled = Arc::clone(&enabled_flag);
+        let worker_status = Arc::clone(&on_status);
         let effective_max_wait = max_wait.max(debounce);
         let _ = std::thread::Builder::new()
             .name("shiori-fs-watcher".to_string())
@@ -118,6 +164,7 @@ impl LibraryWatcher {
                     &catalog,
                     &worker_roots,
                     &worker_enabled,
+                    &worker_status,
                     debounce,
                     effective_max_wait,
                     &on_change,
@@ -129,7 +176,43 @@ impl LibraryWatcher {
             roots,
             watcher: Mutex::new(watcher),
             tx,
+            on_status,
+            init_error,
         }
+    }
+
+    /// Registers a status listener invoked whenever watcher health or sync state changes.
+    pub fn set_status_callback<S>(&self, callback: S)
+    where
+        S: Fn(WatcherStatusEvent) + Send + Sync + 'static,
+    {
+        let cb: StatusCallback = Arc::new(callback);
+        if let Some(ref err_msg) = self.init_error {
+            cb(WatcherStatusEvent {
+                library_id: None,
+                state: "error".to_string(),
+                message: Some(err_msg.clone()),
+                last_sync_ms: None,
+            });
+        }
+        *self
+            .on_status
+            .write()
+            .expect("watcher status lock poisoned") = Some(cb);
+    }
+
+    fn emit_status(&self, event: WatcherStatusEvent) {
+        if let Ok(guard) = self.on_status.read()
+            && let Some(ref cb) = *guard
+        {
+            cb(event);
+        }
+    }
+
+    /// Triggers an asynchronous full rescan of all watched libraries (e.g. recovery).
+    #[cfg(test)]
+    pub fn trigger_rescan_all(&self, reason: &str) {
+        let _ = self.tx.send(ControlMsg::RescanAll(reason.to_string()));
     }
 
     /// Synchronizes the watched directories with the current set of registered libraries.
@@ -156,16 +239,61 @@ impl LibraryWatcher {
         if enabled {
             if let Some(ref mut w) = *watcher_guard {
                 for (id, path) in &desired_map {
-                    if roots_guard.get(id) != Some(path) && path.is_dir() {
-                        let _ = w.watch(path, RecursiveMode::Recursive);
+                    if roots_guard.get(id) != Some(path) {
+                        if path.is_dir() {
+                            match w.watch(path, RecursiveMode::Recursive) {
+                                Ok(()) => {
+                                    self.emit_status(WatcherStatusEvent {
+                                        library_id: Some(id.clone()),
+                                        state: "watching".to_string(),
+                                        message: None,
+                                        last_sync_ms: Some(current_epoch_ms()),
+                                    });
+                                }
+                                Err(err) => {
+                                    let msg =
+                                        format!("Impossible de surveiller ce dossier : {err}");
+                                    eprintln!("[shiori-watcher] watch failed for {id}: {err}");
+                                    self.emit_status(WatcherStatusEvent {
+                                        library_id: Some(id.clone()),
+                                        state: "error".to_string(),
+                                        message: Some(msg),
+                                        last_sync_ms: None,
+                                    });
+                                }
+                            }
+                        } else {
+                            self.emit_status(WatcherStatusEvent {
+                                library_id: Some(id.clone()),
+                                state: "error".to_string(),
+                                message: Some("Dossier racine inaccessible.".to_string()),
+                                last_sync_ms: None,
+                            });
+                        }
                     }
                 }
+            } else {
+                self.emit_status(WatcherStatusEvent {
+                    library_id: None,
+                    state: "error".to_string(),
+                    message: self
+                        .init_error
+                        .clone()
+                        .or_else(|| Some("Surveillance système non disponible.".to_string())),
+                    last_sync_ms: None,
+                });
             }
             *roots_guard = desired_map;
         } else {
             // Remember desired roots for when watching is re-enabled, but keep OS watcher idle
             roots_guard.clear();
             desired_map.clear();
+            self.emit_status(WatcherStatusEvent {
+                library_id: None,
+                state: "stopped".to_string(),
+                message: None,
+                last_sync_ms: None,
+            });
         }
     }
 
@@ -221,17 +349,26 @@ fn match_library_for_path(roots: &HashMap<String, PathBuf>, path: &Path) -> Opti
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn debounce_worker_loop<F>(
     rx: &mpsc::Receiver<ControlMsg>,
     catalog: &CatalogService,
     roots: &RwLock<HashMap<String, PathBuf>>,
     enabled: &AtomicBool,
+    on_status: &RwLock<Option<StatusCallback>>,
     debounce: Duration,
     max_wait: Duration,
     on_change: &F,
 ) where
     F: Fn(LibraryChangedEvent),
 {
+    let emit_status = |event: WatcherStatusEvent| {
+        if let Ok(guard) = on_status.read()
+            && let Some(ref cb) = *guard
+        {
+            cb(event);
+        }
+    };
     let mut pending: HashMap<String, PendingWindow> = HashMap::new();
 
     loop {
@@ -243,6 +380,33 @@ fn debounce_worker_loop<F>(
 
         match rx.recv_timeout(timeout) {
             Ok(ControlMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(ControlMsg::RescanAll(reason)) => {
+                if !enabled.load(Ordering::Relaxed) {
+                    continue;
+                }
+                emit_status(WatcherStatusEvent {
+                    library_id: None,
+                    state: "error".to_string(),
+                    message: Some(reason),
+                    last_sync_ms: None,
+                });
+                let all_ids: Vec<String> = roots
+                    .read()
+                    .expect("watcher roots lock poisoned")
+                    .keys()
+                    .cloned()
+                    .collect();
+                let now = Instant::now();
+                for lib_id in all_ids {
+                    pending
+                        .entry(lib_id)
+                        .and_modify(|w| w.last_at = now)
+                        .or_insert(PendingWindow {
+                            first_at: now,
+                            last_at: now,
+                        });
+                }
+            }
             Ok(ControlMsg::FsEvent(path)) => {
                 if !enabled.load(Ordering::Relaxed) {
                     continue;
@@ -284,26 +448,50 @@ fn debounce_worker_loop<F>(
             if !enabled.load(Ordering::Relaxed) {
                 continue;
             }
+            emit_status(WatcherStatusEvent {
+                library_id: Some(lib_id.clone()),
+                state: "syncing".to_string(),
+                message: None,
+                last_sync_ms: None,
+            });
             let before_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
-            if let Ok((summary, changed)) = catalog.rescan_library_with_progress(&lib_id, |_| {}) {
-                let after_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
-                let mut added: Vec<String> = after_ids.difference(&before_ids).cloned().collect();
-                added.sort();
-                if !changed
-                    && added.is_empty()
-                    && after_ids.len() == before_ids.len()
-                    && summary.migrated_metadata_count == 0
-                {
-                    continue;
+            match catalog.rescan_library_with_progress(&lib_id, |_| {}) {
+                Ok((summary, changed)) => {
+                    emit_status(WatcherStatusEvent {
+                        library_id: Some(lib_id.clone()),
+                        state: "watching".to_string(),
+                        message: None,
+                        last_sync_ms: Some(current_epoch_ms()),
+                    });
+                    let after_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
+                    let mut added: Vec<String> =
+                        after_ids.difference(&before_ids).cloned().collect();
+                    added.sort();
+                    if !changed
+                        && added.is_empty()
+                        && after_ids.len() == before_ids.len()
+                        && summary.migrated_metadata_count == 0
+                    {
+                        continue;
+                    }
+                    on_change(LibraryChangedEvent {
+                        library_id: summary.library.id,
+                        library_name: summary.library.name,
+                        added_folder_ids: added,
+                        folder_count: summary.library.folder_count,
+                        image_count: summary.library.image_count,
+                        migrated_metadata_count: summary.migrated_metadata_count,
+                    });
                 }
-                on_change(LibraryChangedEvent {
-                    library_id: summary.library.id,
-                    library_name: summary.library.name,
-                    added_folder_ids: added,
-                    folder_count: summary.library.folder_count,
-                    image_count: summary.library.image_count,
-                    migrated_metadata_count: summary.migrated_metadata_count,
-                });
+                Err(err) => {
+                    eprintln!("[shiori-watcher] rescan failed for {lib_id}: {err}");
+                    emit_status(WatcherStatusEvent {
+                        library_id: Some(lib_id.clone()),
+                        state: "error".to_string(),
+                        message: Some(err),
+                        last_sync_ms: None,
+                    });
+                }
             }
         }
     }
@@ -576,6 +764,78 @@ mod tests {
             migrated >= 1,
             "external rename of a folder with metadata must report migrated_metadata_count >= 1"
         );
+        drop(watcher);
+    }
+
+    #[test]
+    fn watcher_recovers_on_rescan_all_and_emits_status_events() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("data");
+        let lib_root = workspace.path().join("RecoverLib");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("01.png"));
+
+        let catalog = Arc::new(
+            CatalogService::new(
+                data_dir,
+                Box::new(StaticPicker(StdMutex::new(Some(lib_root.clone())))),
+            )
+            .expect("catalog"),
+        );
+        let added = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let lib_id = added.library.id.clone();
+
+        let (ev_tx, ev_rx) = mpsc::channel::<LibraryChangedEvent>();
+        let (st_tx, st_rx) = mpsc::channel::<WatcherStatusEvent>();
+        let watcher = LibraryWatcher::start_with_debounce(
+            Arc::clone(&catalog),
+            true,
+            Duration::from_millis(80),
+            move |ev| {
+                let _ = ev_tx.send(ev);
+            },
+        );
+        watcher.set_status_callback(move |st| {
+            let _ = st_tx.send(st);
+        });
+        watcher.sync_roots(catalog.list_library_roots());
+
+        // Add a chapter and simulate an OS watcher overflow / error via trigger_rescan_all
+        let ch2 = lib_root.join("Chapitre 2");
+        fs::create_dir_all(&ch2).expect("ch2");
+        write_tiny_png(&ch2.join("01.png"));
+        watcher.trigger_rescan_all("simulated overflow");
+
+        let mut saw_error = false;
+        let mut saw_watching = false;
+        let mut saw_change = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && (!saw_error || !saw_watching || !saw_change) {
+            if let Ok(st) = st_rx.recv_timeout(Duration::from_millis(100)) {
+                if st.state == "error" {
+                    saw_error = true;
+                } else if st.state == "watching" && st.library_id.as_deref() == Some(&lib_id) {
+                    saw_watching = true;
+                }
+            }
+            if let Ok(ev) = ev_rx.try_recv()
+                && ev.library_id == lib_id
+                && ev.folder_count >= 3
+            {
+                saw_change = true;
+            }
+        }
+
+        assert!(saw_error, "rescan-all must report error status");
+        assert!(
+            saw_watching,
+            "recovery rescan must return to watching status"
+        );
+        assert!(saw_change, "recovery rescan must detect new folder");
         drop(watcher);
     }
 }

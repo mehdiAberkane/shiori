@@ -58,6 +58,7 @@ import {
   subscribeMockExternalOpenEvents,
   subscribeMockFolderLoadProgressEvents,
   subscribeMockLibraryChangedEvents,
+  subscribeMockWatcherStatusEvents,
   subscribeMockScanEvents,
 } from "../dev/mockBackend";
 import type { MarginCropRect } from "../lib/readingComfort";
@@ -77,6 +78,7 @@ import type {
   ImageEntry,
   ImageSearchHit,
   LibraryChangedEvent,
+  WatcherStatusEvent,
   LibraryScanSummary,
   LibrarySummary,
   MetadataLoadWarning,
@@ -102,6 +104,7 @@ export type {
   ImageEntry,
   ImageSearchHit,
   LibraryChangedEvent,
+  WatcherStatusEvent,
   LibraryScanSummary,
   LibrarySummary,
   MetadataLoadWarning,
@@ -578,6 +581,20 @@ export async function subscribeLibraryChangedEvents(
     return subscribeMockLibraryChangedEvents(handler);
   }
   const unlisten = await listen<LibraryChangedEvent>("library-changed", (event) => {
+    handler(event.payload);
+  });
+  return () => {
+    unlisten();
+  };
+}
+
+export async function subscribeWatcherStatusEvents(
+  handler: (event: WatcherStatusEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return subscribeMockWatcherStatusEvents(handler);
+  }
+  const unlisten = await listen<WatcherStatusEvent>("watcher-status", (event) => {
     handler(event.payload);
   });
   return () => {

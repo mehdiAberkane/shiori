@@ -78,6 +78,15 @@ export interface LibraryChangedEvent {
   migratedMetadataCount?: number;
 }
 
+export type WatcherHealthState = "watching" | "syncing" | "error" | "stopped";
+
+export interface WatcherStatusEvent {
+  libraryId: string | null;
+  state: WatcherHealthState;
+  message: string | null;
+  lastSyncMs: number | null;
+}
+
 export interface ReadingProgress {
   folderId: string;
   lastPageIndex: number;
