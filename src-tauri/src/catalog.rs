@@ -2143,6 +2143,42 @@ impl CatalogService {
         Ok(record)
     }
 
+    /// Computes `(old_folder_id, new_folder_id)` relocation pairs for a folder and all of its
+    /// indexed descendants when renaming or moving a subtree (SHI-84).
+    fn collect_subtree_relocation_pairs(
+        &self,
+        src_lib_id: &str,
+        src_rel: &str,
+        dst_lib_id: &str,
+        dst_rel: &str,
+    ) -> Vec<(String, String)> {
+        let prefix = format!("{src_rel}/");
+        let guard = self.state.read().expect("catalog state poisoned");
+        let mut pairs = Vec::new();
+        if let Some(folders) = guard.folders_by_library.get(src_lib_id) {
+            for folder in folders.iter() {
+                let target_rel = if folder.relative_path == src_rel {
+                    Some(dst_rel.to_string())
+                } else {
+                    folder
+                        .relative_path
+                        .strip_prefix(&prefix)
+                        .map(|suffix| format!("{dst_rel}/{suffix}"))
+                };
+                if let Some(next_rel) = target_rel {
+                    let new_id = hash_prefixed_id("fld", &format!("{dst_lib_id}:{next_rel}"));
+                    pairs.push((folder.id.clone(), new_id));
+                }
+            }
+        }
+        if pairs.is_empty() {
+            let old_id = hash_prefixed_id("fld", &format!("{src_lib_id}:{src_rel}"));
+            let new_id = hash_prefixed_id("fld", &format!("{dst_lib_id}:{dst_rel}"));
+            pairs.push((old_id, new_id));
+        }
+        pairs
+    }
+
     fn resolve_folder_location(
         &self,
         folder_id: &str,
@@ -2210,8 +2246,10 @@ impl CatalogService {
             _ => valid_name.clone(),
         };
         let new_folder_id = hash_prefixed_id("fld", &format!("{lib_id}:{new_rel}"));
+        let relocations =
+            self.collect_subtree_relocation_pairs(&lib_id, &rel_path, &lib_id, &new_rel);
         if let Some(ref store) = self.metadata_store {
-            store.relocate_folder_id(folder_id, &new_folder_id);
+            store.relocate_folder_ids(&relocations);
         }
 
         let _ = self.rescan_library(&lib_id);
@@ -2458,9 +2496,10 @@ impl CatalogService {
             } else {
                 format!("{dst_rel}/{final_name}")
             };
-            let new_folder_id = hash_prefixed_id("fld", &format!("{dst_lib_id}:{new_rel}"));
+            let relocations =
+                self.collect_subtree_relocation_pairs(&src_lib_id, &src_rel, &dst_lib_id, &new_rel);
             if let Some(ref store) = self.metadata_store {
-                store.relocate_folder_id(source_folder_id, &new_folder_id);
+                store.relocate_folder_ids(&relocations);
             }
         }
 
@@ -4656,6 +4695,205 @@ mod tests {
         // Removing the library purges its entire thumbnail cache subdirectory
         service.remove_library(&added.library.id).expect("remove");
         assert!(!lib_cache.exists());
+    }
+
+    #[test]
+    fn preserves_child_metadata_when_parent_renamed_without_prior_rescan() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("ParentRenameLib");
+        let series_dir = lib_root.join("Berserk");
+        let ch1_dir = series_dir.join("Ch01");
+        fs::create_dir_all(&ch1_dir).expect("mkdir");
+        write_tiny_png(&ch1_dir.join("01.png"));
+        write_tiny_png(&ch1_dir.join("02.png"));
+
+        let metadata = Arc::new(
+            MetadataStore::with_coalesce_interval(&data_dir, std::time::Duration::ZERO)
+                .expect("meta"),
+        );
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+        )
+        .expect("init")
+        .with_metadata_store(Arc::clone(&metadata));
+
+        let added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let series_entry = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Berserk")
+            .expect("series");
+        let ch1_entry = added
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Berserk/Ch01")
+            .expect("ch1");
+
+        // First read & metadata on child chapter WITHOUT any rescan before renaming parent
+        metadata
+            .update_progress(&ch1_entry.id, 1, 2)
+            .expect("progress");
+        metadata.set_favorite(&ch1_entry.id, true).expect("fav");
+        metadata
+            .set_tags(&ch1_entry.id, vec!["Seinen".to_string()])
+            .expect("tags");
+
+        // 1. Rename parent folder inside Shiori -> child metadata must relocate immediately
+        service
+            .rename_folder(&series_entry.id, "Berserk Deluxe")
+            .expect("rename parent");
+        let folders_after_rename = service
+            .list_library_folders(&added.library.id)
+            .expect("folders");
+        let ch1_renamed = folders_after_rename
+            .iter()
+            .find(|f| f.relative_path == "Berserk Deluxe/Ch01")
+            .expect("ch1 after parent rename");
+        let meta_after_rename = metadata
+            .get_folder_metadata(&ch1_renamed.id)
+            .expect("child metadata preserved on parent rename");
+        assert!(meta_after_rename.favorite);
+        assert_eq!(meta_after_rename.tags, vec!["Seinen".to_string()]);
+        assert_eq!(
+            meta_after_rename
+                .progress
+                .as_ref()
+                .map(|p| p.last_page_index),
+            Some(1)
+        );
+
+        // 2. Rename parent externally on disk (like Windows Explorer) + rescan -> fingerprint reconciles!
+        fs::rename(
+            lib_root.join("Berserk Deluxe"),
+            lib_root.join("Berserk Archive"),
+        )
+        .expect("external rename");
+        let rescanned = service.rescan_library(&added.library.id).expect("rescan");
+        let ch1_ext = rescanned
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Berserk Archive/Ch01")
+            .expect("ch1 after external rename");
+        let meta_after_ext = metadata
+            .get_folder_metadata(&ch1_ext.id)
+            .expect("child metadata preserved on external rename");
+        assert!(meta_after_ext.favorite);
+        assert_eq!(meta_after_ext.tags, vec!["Seinen".to_string()]);
+        assert_eq!(
+            meta_after_ext.progress.as_ref().map(|p| p.last_page_index),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn preserves_subtree_metadata_when_moving_folder_across_libraries() {
+        struct MoveMockTrash;
+        impl TrashHandler for MoveMockTrash {
+            fn trash_dir(&self, dir: &Path) -> Result<(), String> {
+                fs::remove_dir_all(dir).map_err(|e| e.to_string())
+            }
+            fn trash_file(&self, file: &Path) -> Result<(), String> {
+                fs::remove_file(file).map_err(|e| e.to_string())
+            }
+        }
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_a_root = workspace.path().join("LibA");
+        let lib_b_root = workspace.path().join("LibB");
+        let ch1_dir = lib_a_root.join("Vagabond").join("Ch01");
+        fs::create_dir_all(&ch1_dir).expect("mkdir a");
+        fs::create_dir_all(&lib_b_root).expect("mkdir b");
+        write_tiny_png(&ch1_dir.join("01.png"));
+        write_tiny_png(&lib_b_root.join("dummy.png"));
+
+        let metadata = Arc::new(
+            MetadataStore::with_coalesce_interval(&data_dir, std::time::Duration::ZERO)
+                .expect("meta"),
+        );
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![
+                Some(lib_a_root.clone()),
+                Some(lib_b_root.clone()),
+            ])),
+        )
+        .expect("init")
+        .with_metadata_store(Arc::clone(&metadata))
+        .with_trash_handler(Box::new(MoveMockTrash));
+
+        let lib_a = service
+            .add_library_via_dialog()
+            .expect("add a")
+            .expect("picked a");
+        let lib_b = service
+            .add_library_via_dialog()
+            .expect("add b")
+            .expect("picked b");
+
+        let vagabond = lib_a
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Vagabond")
+            .expect("vagabond");
+        let ch1 = lib_a
+            .folders
+            .iter()
+            .find(|f| f.relative_path == "Vagabond/Ch01")
+            .expect("ch1");
+        let lib_b_root_entry = lib_b
+            .folders
+            .iter()
+            .find(|f| f.relative_path.is_empty())
+            .expect("lib b root");
+
+        metadata
+            .set_favorite(&vagabond.id, true)
+            .expect("fav parent");
+        metadata
+            .update_progress(&ch1.id, 0, 1)
+            .expect("progress child");
+        metadata
+            .set_tags(&ch1.id, vec!["Samurai".to_string()])
+            .expect("tags child");
+
+        service
+            .copy_or_move_folder(
+                &vagabond.id,
+                &lib_b_root_entry.id,
+                FolderOpMode::Move,
+                ConflictPolicy::Rename,
+                |_| {},
+            )
+            .expect("move across libraries");
+
+        let lib_b_folders = service
+            .list_library_folders(&lib_b.library.id)
+            .expect("lib b folders");
+        let moved_parent = lib_b_folders
+            .iter()
+            .find(|f| f.relative_path == "Vagabond")
+            .expect("moved parent");
+        let moved_child = lib_b_folders
+            .iter()
+            .find(|f| f.relative_path == "Vagabond/Ch01")
+            .expect("moved child");
+
+        assert!(
+            metadata
+                .get_folder_metadata(&moved_parent.id)
+                .is_some_and(|m| m.favorite)
+        );
+        let child_meta = metadata
+            .get_folder_metadata(&moved_child.id)
+            .expect("child meta preserved across libraries");
+        assert_eq!(child_meta.tags, vec!["Samurai".to_string()]);
+        assert!(child_meta.progress.as_ref().is_some_and(|p| p.completed));
     }
 
     #[test]

@@ -116,6 +116,68 @@ impl FolderMetadata {
     }
 }
 
+fn rebind_folder_metadata_id(record: &mut FolderMetadata, new_folder_id: &str) {
+    record.folder_id = new_folder_id.to_string();
+    if let Some(ref mut prog) = record.progress {
+        prog.folder_id = new_folder_id.to_string();
+    }
+    for bm in &mut record.bookmarks {
+        bm.folder_id = new_folder_id.to_string();
+    }
+}
+
+/// Merges an orphaned or relocated `old` metadata record into `dst` without losing
+/// progress, favorites, tags, ratings, custom covers, or bookmarks (SHI-84).
+fn merge_folder_metadata(dst: &mut FolderMetadata, old: FolderMetadata) {
+    let target_id = dst.folder_id.clone();
+
+    if dst.fingerprint.is_none() {
+        dst.fingerprint = old.fingerprint;
+    }
+
+    match (&mut dst.progress, old.progress) {
+        (None, Some(mut old_prog)) => {
+            old_prog.folder_id.clone_from(&target_id);
+            dst.progress = Some(old_prog);
+        }
+        (Some(dst_prog), Some(mut old_prog)) if old_prog.updated_at_ms > dst_prog.updated_at_ms => {
+            old_prog.folder_id.clone_from(&target_id);
+            *dst_prog = old_prog;
+        }
+        (Some(_), Some(_)) => {}
+        _ => {}
+    }
+
+    dst.favorite = dst.favorite || old.favorite;
+
+    if !old.tags.is_empty() {
+        dst.tags.extend(old.tags);
+        dst.tags.sort();
+        dst.tags.dedup();
+    }
+
+    if dst.rating.is_none() {
+        dst.rating = old.rating;
+    }
+
+    if dst.custom_cover_image_id.is_none() {
+        dst.custom_cover_image_id = old.custom_cover_image_id;
+    }
+
+    for mut bm in old.bookmarks {
+        bm.folder_id.clone_from(&target_id);
+        let duplicate = dst.bookmarks.iter().any(|existing| {
+            existing.page_index == bm.page_index && existing.image_id == bm.image_id
+        });
+        if !duplicate {
+            dst.bookmarks.push(bm);
+        }
+    }
+    dst.bookmarks.sort_by_key(|b| b.page_index);
+
+    dst.updated_at_ms = dst.updated_at_ms.max(old.updated_at_ms);
+}
+
 /// Lightweight input used to compute a path-independent content fingerprint for a folder.
 pub struct ImageFingerprintPart<'a> {
     pub name: &'a str,
@@ -178,10 +240,25 @@ struct LegacyProgressFileV1 {
 struct MetadataState {
     folders: HashMap<String, FolderMetadata>,
     preferences: HashMap<String, serde_json::Value>,
+    known_fingerprints: HashMap<String, String>,
     dirty: bool,
     last_flush: Instant,
     writes_blocked: bool,
     load_warning: Option<MetadataLoadWarning>,
+}
+
+impl MetadataState {
+    fn get_or_create_folder(&mut self, folder_id: &str, now_ms: u64) -> &mut FolderMetadata {
+        let known_fp = self.known_fingerprints.get(folder_id).cloned();
+        let record = self
+            .folders
+            .entry(folder_id.to_string())
+            .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now_ms));
+        if record.fingerprint.is_none() && known_fp.is_some() {
+            record.fingerprint = known_fp;
+        }
+        record
+    }
 }
 
 enum FlushSignal {
@@ -274,6 +351,7 @@ impl MetadataStore {
         let state = Arc::new(RwLock::new(MetadataState {
             folders: loaded.folders,
             preferences: loaded.preferences,
+            known_fingerprints: HashMap::new(),
             dirty: loaded.needs_initial_save,
             last_flush: Instant::now()
                 .checked_sub(coalesce_interval)
@@ -510,10 +588,7 @@ impl MetadataStore {
 
         {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            let record = guard
-                .folders
-                .entry(folder_id.to_string())
-                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            let record = guard.get_or_create_folder(folder_id, now);
             record.progress = Some(entry.clone());
             record.updated_at_ms = now;
         }
@@ -548,10 +623,7 @@ impl MetadataStore {
                     completed: true,
                     updated_at_ms: now,
                 };
-                let record = guard
-                    .folders
-                    .entry(folder_id.to_string())
-                    .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+                let record = guard.get_or_create_folder(folder_id, now);
                 record.progress = Some(entry.clone());
                 record.updated_at_ms = now;
                 Some(entry)
@@ -620,10 +692,7 @@ impl MetadataStore {
         let now = now_epoch_ms();
         let updated = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            let record = guard
-                .folders
-                .entry(folder_id.to_string())
-                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            let record = guard.get_or_create_folder(folder_id, now);
             record.favorite = favorite;
             record.updated_at_ms = now;
             record.clone()
@@ -653,10 +722,7 @@ impl MetadataStore {
         let now = now_epoch_ms();
         let updated = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            let record = guard
-                .folders
-                .entry(folder_id.to_string())
-                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            let record = guard.get_or_create_folder(folder_id, now);
             record.tags = normalized;
             record.updated_at_ms = now;
             record.clone()
@@ -686,10 +752,7 @@ impl MetadataStore {
         let now = now_epoch_ms();
         let updated = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            let record = guard
-                .folders
-                .entry(folder_id.to_string())
-                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            let record = guard.get_or_create_folder(folder_id, now);
             record.rating = rating;
             record.updated_at_ms = now;
             record.clone()
@@ -717,10 +780,7 @@ impl MetadataStore {
             .filter(|id| !id.is_empty());
         let updated = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            let record = guard
-                .folders
-                .entry(folder_id.to_string())
-                .or_insert_with(|| FolderMetadata::new_empty(folder_id.to_string(), now));
+            let record = guard.get_or_create_folder(folder_id, now);
             record.custom_cover_image_id = cleaned;
             record.updated_at_ms = now;
             let snapshot = record.clone();
@@ -778,10 +838,7 @@ impl MetadataStore {
         let now = now_epoch_ms();
         let saved = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            let record = guard
-                .folders
-                .entry(bookmark.folder_id.clone())
-                .or_insert_with(|| FolderMetadata::new_empty(bookmark.folder_id.clone(), now));
+            let record = guard.get_or_create_folder(&bookmark.folder_id, now);
 
             if let Some(existing) = record
                 .bookmarks
@@ -895,8 +952,14 @@ impl MetadataStore {
         {
             let mut guard = self.state.write().expect("metadata lock poisoned");
 
-            // Step 1: refresh fingerprints for already-known folder_ids
+            // Step 1: cache known fingerprints for all scanned folders (SHI-84) and refresh
+            // stored fingerprints for already-known folder_ids
             for item in scanned {
+                if let Some(ref fp) = item.fingerprint {
+                    guard
+                        .known_fingerprints
+                        .insert(item.folder_id.clone(), fp.clone());
+                }
                 if let Some(record) = guard.folders.get_mut(&item.folder_id)
                     && item.fingerprint.is_some()
                     && record.fingerprint != item.fingerprint
@@ -922,25 +985,24 @@ impl MetadataStore {
                 }
             }
 
-            // Step 3: migrate matched orphans to newly discovered folder_ids
+            // Step 3: migrate or merge matched orphans into discovered folder_ids (SHI-84)
             for item in scanned {
-                if guard.folders.contains_key(&item.folder_id) {
-                    continue;
-                }
                 let Some(ref fp) = item.fingerprint else {
                     continue;
                 };
-                if let Some((old_id, _)) = orphan_by_fp.remove(fp)
-                    && let Some(mut old_record) = guard.folders.remove(&old_id)
-                {
-                    old_record.folder_id.clone_from(&item.folder_id);
-                    if let Some(ref mut prog) = old_record.progress {
-                        prog.folder_id.clone_from(&item.folder_id);
+                let Some((old_id, _)) = orphan_by_fp.remove(fp) else {
+                    continue;
+                };
+                if old_id == item.folder_id {
+                    continue;
+                }
+                if let Some(mut old_record) = guard.folders.remove(&old_id) {
+                    if let Some(existing) = guard.folders.get_mut(&item.folder_id) {
+                        merge_folder_metadata(existing, old_record);
+                    } else {
+                        rebind_folder_metadata_id(&mut old_record, &item.folder_id);
+                        guard.folders.insert(item.folder_id.clone(), old_record);
                     }
-                    for bm in &mut old_record.bookmarks {
-                        bm.folder_id.clone_from(&item.folder_id);
-                    }
-                    guard.folders.insert(item.folder_id.clone(), old_record);
                     migrated += 1;
                     changed = true;
                 }
@@ -960,27 +1022,35 @@ impl MetadataStore {
     /// Explicitly transfers metadata from `old_folder_id` to `new_folder_id` (used when
     /// Shiori itself renames or moves a folder via SHI-7).
     pub fn relocate_folder_id(&self, old_folder_id: &str, new_folder_id: &str) {
-        if old_folder_id == new_folder_id {
-            return;
-        }
-        let moved = {
+        self.relocate_folder_ids(&[(old_folder_id.to_string(), new_folder_id.to_string())]);
+    }
+
+    /// Batch-transfers (and merges if needed) metadata for a folder and all of its
+    /// descendants in a single lock acquisition and disk flush (SHI-84).
+    pub fn relocate_folder_ids(&self, pairs: &[(String, String)]) {
+        let mut moved_any = false;
+        {
             let mut guard = self.state.write().expect("metadata lock poisoned");
-            if let Some(mut record) = guard.folders.remove(old_folder_id) {
-                record.folder_id = new_folder_id.to_string();
-                if let Some(ref mut prog) = record.progress {
-                    prog.folder_id = new_folder_id.to_string();
+            for (old_id, new_id) in pairs {
+                if old_id == new_id {
+                    continue;
                 }
-                for bm in &mut record.bookmarks {
-                    bm.folder_id = new_folder_id.to_string();
+                if let Some(fp) = guard.known_fingerprints.remove(old_id) {
+                    guard.known_fingerprints.insert(new_id.clone(), fp);
                 }
-                guard.folders.insert(new_folder_id.to_string(), record);
-                guard.dirty = true;
-                true
-            } else {
-                false
+                if let Some(mut record) = guard.folders.remove(old_id) {
+                    if let Some(existing) = guard.folders.get_mut(new_id) {
+                        merge_folder_metadata(existing, record);
+                    } else {
+                        rebind_folder_metadata_id(&mut record, new_id);
+                        guard.folders.insert(new_id.clone(), record);
+                    }
+                    guard.dirty = true;
+                    moved_any = true;
+                }
             }
-        };
-        if moved {
+        }
+        if moved_any {
             let _ = self.flush();
         }
     }
@@ -2040,5 +2110,60 @@ mod tests {
             s3.get_folder_metadata("fld_precious")
                 .is_some_and(|m| m.favorite)
         );
+    }
+
+    #[test]
+    fn attaches_fingerprint_on_create_and_merges_orphan_into_existing_record() {
+        let dir = tempdir().expect("tempdir");
+        let store =
+            MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("init");
+
+        // Initial scan registers fingerprint for fld_old (before any user metadata exists)
+        let fp = Some("fp_chapter_unique_123456".to_string());
+        let active1: HashSet<String> = ["fld_old".to_string()].into_iter().collect();
+        store.reconcile_folders(
+            &[ScannedFolderFingerprint {
+                folder_id: "fld_old".to_string(),
+                fingerprint: fp.clone(),
+            }],
+            &active1,
+        );
+
+        // First read creates the record -> fingerprint must be attached immediately (no extra scan)
+        store.update_progress("fld_old", 12, 24).expect("progress");
+        store.set_favorite("fld_old", true).expect("fav");
+        store
+            .set_tags("fld_old", vec!["Action".to_string()])
+            .expect("tags");
+        let created = store.get_folder_metadata("fld_old").expect("created");
+        assert_eq!(created.fingerprint, fp);
+
+        // Simulate a fresh partial record already existing on the new folder_id before reconciliation
+        store.set_rating("fld_new", Some(5)).expect("new rating");
+
+        // Reconcile after rename/move -> orphan fld_old must merge into fld_new (preserving both!)
+        let active2: HashSet<String> = ["fld_new".to_string()].into_iter().collect();
+        let migrated = store.reconcile_folders(
+            &[ScannedFolderFingerprint {
+                folder_id: "fld_new".to_string(),
+                fingerprint: fp,
+            }],
+            &active2,
+        );
+        assert_eq!(migrated, 1);
+        assert!(store.get_folder_metadata("fld_old").is_none());
+
+        let merged = store.get_folder_metadata("fld_new").expect("merged");
+        assert_eq!(
+            merged.progress.as_ref().map(|p| p.last_page_index),
+            Some(12)
+        );
+        assert_eq!(
+            merged.progress.as_ref().map(|p| p.folder_id.as_str()),
+            Some("fld_new")
+        );
+        assert!(merged.favorite);
+        assert_eq!(merged.tags, vec!["Action".to_string()]);
+        assert_eq!(merged.rating, Some(5));
     }
 }
