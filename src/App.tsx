@@ -174,6 +174,7 @@ import {
   subscribeFolderLoadProgressEvents,
   subscribeLibraryChangedEvents,
   subscribeScanEvents,
+  subscribeUpdateProgressEvents,
   takePendingExternalOpen,
   trashFolder,
   trashImages,
@@ -192,6 +193,7 @@ import {
   type FolderMetadata,
   type FolderViewMode,
   type PageBookmark,
+  type UpdateProgressEvent,
 } from "./types/catalog";
 
 export const STATUS_BANNER_AUTO_HIDE_MS = 4500;
@@ -252,6 +254,8 @@ export function App() {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<UpdateProgressEvent | null>(null);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -2470,15 +2474,47 @@ export function App() {
     }
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    let cleanup: (() => void) | null = null;
+    void subscribeUpdateProgressEvents((event) => {
+      if (!active) return;
+      setUpdateProgress(event);
+    }).then((unlisten) => {
+      if (!active) {
+        unlisten();
+      } else {
+        cleanup = unlisten;
+      }
+    });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
+
   const handleInstallUpdate = useCallback(async () => {
     setInstallingUpdate(true);
+    setUpdateProgress({
+      phase: "downloading",
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: null,
+    });
     setErrorMessage(null);
     try {
       const res = await installLatestUpdate();
+      setUpdateProgress({
+        phase: "installing",
+        percent: 100,
+        downloadedBytes: 0,
+        totalBytes: null,
+      });
       setStatusBanner(
-        `Installeur v${res.latestVersion} vérifié (SHA-256) et lancé…`,
+        `Mise à jour v${res.latestVersion} vérifiée — installation silencieuse et redémarrage automatique…`,
       );
     } catch (err: unknown) {
+      setUpdateProgress(null);
       setErrorMessage(`Échec de l'installation de la mise à jour : ${String(err)}`);
     } finally {
       setInstallingUpdate(false);
@@ -3100,13 +3136,47 @@ export function App() {
             aria-label="Mise à jour disponible"
             className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-500/30 bg-emerald-500/10 px-6 py-2.5 text-xs text-emerald-200"
           >
-            <div className="flex items-center gap-2">
-              <Download className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-              <span>
-                Nouvelle version{" "}
-                <strong className="text-white">v{availableUpdate.latestVersion}</strong>{" "}
-                disponible (actuelle : v{availableUpdate.currentVersion}).
-              </span>
+            <div className="flex flex-1 flex-col gap-1.5 min-w-0">
+              <div className="flex items-center gap-2">
+                <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                <span>
+                  {installingUpdate && updateProgress ? (
+                    updateProgress.phase === "verifying" ? (
+                      <>Vérification cryptographique de la mise à jour v{availableUpdate.latestVersion}…</>
+                    ) : updateProgress.phase === "installing" ? (
+                      <>Installation silencieuse de v{availableUpdate.latestVersion} et redémarrage…</>
+                    ) : (
+                      <>
+                        Téléchargement de v{availableUpdate.latestVersion}
+                        {updateProgress.percent !== null
+                          ? ` (${updateProgress.percent} %)`
+                          : "…"}
+                      </>
+                    )
+                  ) : (
+                    <>
+                      Nouvelle version{" "}
+                      <strong className="text-white">v{availableUpdate.latestVersion}</strong>{" "}
+                      disponible (actuelle : v{availableUpdate.currentVersion}).
+                    </>
+                  )}
+                </span>
+              </div>
+              {installingUpdate && updateProgress && (
+                <div
+                  role="progressbar"
+                  aria-label="Progression de la mise à jour"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={updateProgress.percent ?? 0}
+                  className="h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-emerald-950/80"
+                >
+                  <div
+                    className="h-full rounded-full bg-emerald-400 transition-all duration-150"
+                    style={{ width: `${updateProgress.percent ?? 100}%` }}
+                  />
+                </div>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -3116,7 +3186,11 @@ export function App() {
                 className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
               >
                 {installingUpdate
-                  ? "Téléchargement et vérification…"
+                  ? updateProgress?.phase === "verifying"
+                    ? "Vérification…"
+                    : updateProgress?.phase === "installing"
+                      ? "Redémarrage…"
+                      : "Téléchargement…"
                   : "Télécharger et installer"}
               </button>
               <button

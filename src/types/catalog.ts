@@ -243,3 +243,10 @@ export interface DuplicateGroup {
   totalBytes: number;
   items: DuplicateItem[];
 }
+
+export interface UpdateProgressEvent {
+  phase: "downloading" | "verifying" | "installing" | string;
+  percent: number | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+}

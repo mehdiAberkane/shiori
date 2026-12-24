@@ -74,6 +74,7 @@ import type {
   ScanProgressEvent,
   ThumbnailCacheStats,
   UpdateInfo,
+  UpdateProgressEvent,
 } from "../types/catalog";
 
 export type {
@@ -684,6 +685,23 @@ export async function subscribeFolderLoadProgressEvents(
   }
   const unlisten = await listen<FolderLoadProgressEvent>(
     "folder-load-progress",
+    (event) => {
+      handler(event.payload);
+    },
+  );
+  return () => {
+    unlisten();
+  };
+}
+
+export async function subscribeUpdateProgressEvents(
+  handler: (event: UpdateProgressEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  const unlisten = await listen<UpdateProgressEvent>(
+    "update-progress",
     (event) => {
       handler(event.payload);
     },

@@ -12,6 +12,20 @@ pub const OFFICIAL_DOWNLOAD_PREFIX: &str =
 /// Build-time embedded minisign public key (`RW...`) used to verify `SHA256SUMS.txt.minisig`
 /// before executing any downloaded installer (SHI-48).
 pub const EMBEDDED_MINISIGN_PUBLIC_KEY: Option<&str> = option_env!("SHIORI_UPDATER_PUBLIC_KEY");
+/// Silent in-place NSIS flags supported by Tauri v2's `installer.nsi` (SHI-129):
+/// - `/S`: silent mode (no interactive Windows wizard)
+/// - `/UPDATE`: in-place update mode (preserves existing shortcuts & Windows taskbar pin)
+/// - `/R`: automatically relaunches Shiori once the binary replacement completes
+pub const SILENT_UPDATE_INSTALLER_ARGS: &[&str] = &["/S", "/UPDATE", "/R"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub phase: String,
+    pub percent: Option<u8>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,13 +223,31 @@ fn parse_release_json(current_version: &str, raw_json: &str) -> Result<UpdateInf
 }
 
 /// Downloads the latest verified NSIS installer from official GitHub Releases, validates its
-/// SHA-256 digest against `SHA256SUMS.txt`, and launches the Windows installer.
+/// Minisign 2 signature and SHA-256 digest against `SHA256SUMS.txt`, and launches an in-place
+/// silent update (`/S /UPDATE /R`) that preserves the Windows taskbar pin and relaunches Shiori.
 ///
 /// # Errors
 ///
 /// Returns an error if no update is available, URLs are untrusted, download fails,
-/// SHA-256 verification fails, or the installer cannot be launched.
+/// signature/SHA-256 verification fails, or the installer cannot be launched.
 pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String> {
+    download_and_launch_update_with_progress(data_dir, |_| {})
+}
+
+/// Same as [`download_and_launch_update`] while emitting [`UpdateProgressEvent`] updates
+/// for the in-app progress bar (`downloading`, `verifying`, `installing`).
+///
+/// # Errors
+///
+/// Returns an error if no update is available, URLs are untrusted, download fails,
+/// signature/SHA-256 verification fails, or the installer cannot be launched.
+pub fn download_and_launch_update_with_progress<F>(
+    data_dir: &Path,
+    on_progress: F,
+) -> Result<UpdateInfo, String>
+where
+    F: Fn(UpdateProgressEvent),
+{
     let info = check_for_update()?;
     if !info.update_available {
         return Err("Shiori is already up to date".to_string());
@@ -264,9 +296,25 @@ pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String>
     let signature_path = updates_dir.join("SHA256SUMS.txt.minisig");
     let installer_path = updates_dir.join(installer_name);
 
+    on_progress(UpdateProgressEvent {
+        phase: "downloading".to_string(),
+        percent: Some(0),
+        downloaded_bytes: 0,
+        total_bytes: None,
+    });
+
     download_https_file(checksums_url, &checksums_path)?;
     download_https_file(signature_url, &signature_path)?;
-    download_https_file(installer_url, &installer_path)?;
+    download_https_file_with_progress(installer_url, &installer_path, |downloaded, total| {
+        on_progress(build_download_progress_event(downloaded, total));
+    })?;
+
+    on_progress(UpdateProgressEvent {
+        phase: "verifying".to_string(),
+        percent: Some(100),
+        downloaded_bytes: 0,
+        total_bytes: None,
+    });
 
     let manifest_text = fs::read_to_string(&checksums_path)
         .map_err(|e| format!("failed to read downloaded SHA256SUMS.txt: {e}"))?;
@@ -286,14 +334,61 @@ pub fn download_and_launch_update(data_dir: &Path) -> Result<UpdateInfo, String>
         return Err(err);
     }
 
+    on_progress(UpdateProgressEvent {
+        phase: "installing".to_string(),
+        percent: Some(100),
+        downloaded_bytes: installer_bytes.len() as u64,
+        total_bytes: Some(installer_bytes.len() as u64),
+    });
+
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         Command::new(&installer_path)
+            .args(SILENT_UPDATE_INSTALLER_ARGS)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("failed to launch update installer: {e}"))?;
     }
 
     Ok(info)
+}
+
+#[must_use]
+pub fn build_download_progress_event(
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+) -> UpdateProgressEvent {
+    let percent = total_bytes.and_then(|total| {
+        if total == 0 {
+            None
+        } else {
+            let pct = downloaded_bytes
+                .saturating_mul(100)
+                .checked_div(total)
+                .unwrap_or(0)
+                .min(100);
+            u8::try_from(pct).ok()
+        }
+    });
+    UpdateProgressEvent {
+        phase: "downloading".to_string(),
+        percent,
+        downloaded_bytes,
+        total_bytes,
+    }
+}
+
+#[must_use]
+pub fn parse_download_progress_line(line: &str) -> Option<(u64, Option<u64>)> {
+    let rest = line.trim().strip_prefix("PROGRESS:")?;
+    let (dl_raw, total_raw) = rest.split_once(':')?;
+    let downloaded = dl_raw.parse::<u64>().ok()?;
+    let total = total_raw
+        .parse::<i64>()
+        .ok()
+        .and_then(|v| if v > 0 { u64::try_from(v).ok() } else { None });
+    Some((downloaded, total))
 }
 
 #[cfg(windows)]
@@ -334,27 +429,75 @@ fn fetch_official_latest_release_json(current_version: &str) -> Result<String, S
 }
 
 fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
+    download_https_file_with_progress(url, dest, |_, _| {})
+}
+
+fn download_https_file_with_progress<F>(url: &str, dest: &Path, on_chunk: F) -> Result<(), String>
+where
+    F: Fn(u64, Option<u64>),
+{
     if !is_official_download_url(url) {
         return Err("download URL rejected by origin policy".to_string());
     }
     #[cfg(windows)]
     {
+        use std::io::{BufRead, BufReader};
         use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
         let dest_str = dest.to_string_lossy();
-        let output = Command::new(crate::folder_ops::resolve_windows_powershell_path())
+        let mut child = Command::new(crate::folder_ops::resolve_windows_powershell_path())
             .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
                 "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-                 Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 \
-                 -Uri $env:SHIORI_DL_URL -OutFile $env:SHIORI_DL_OUT",
+                 $req = [Net.HttpWebRequest]::Create($env:SHIORI_DL_URL); \
+                 $req.Timeout = 120000; \
+                 $req.ReadWriteTimeout = 120000; \
+                 $req.UserAgent = 'Shiori-Updater'; \
+                 $resp = $req.GetResponse(); \
+                 try { \
+                   $total = $resp.ContentLength; \
+                   $inStream = $resp.GetResponseStream(); \
+                   $outStream = [System.IO.File]::Create($env:SHIORI_DL_OUT); \
+                   try { \
+                     $buf = New-Object byte[] 65536; \
+                     $done = [int64]0; \
+                     $lastPct = -1; \
+                     while (($read = $inStream.Read($buf, 0, $buf.Length)) -gt 0) { \
+                       $outStream.Write($buf, 0, $read); \
+                       $done += $read; \
+                       if ($total -gt 0) { \
+                         $pct = [int]([math]::Floor(($done * 100) / $total)); \
+                         if ($pct -ne $lastPct) { $lastPct = $pct; [Console]::Out.WriteLine(\"PROGRESS:$done`:$total\") } \
+                       } else { \
+                         [Console]::Out.WriteLine(\"PROGRESS:$done`:-1\") \
+                       } \
+                     } \
+                     [Console]::Out.WriteLine(\"PROGRESS:$done`:$total\"); \
+                   } finally { $outStream.Dispose(); $inStream.Dispose() } \
+                 } finally { $resp.Dispose() }",
             ])
             .env("SHIORI_DL_URL", url)
             .env("SHIORI_DL_OUT", dest_str.as_ref())
-            .output()
+            .spawn()
             .map_err(|e| format!("failed to download update asset: {e}"))?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some((downloaded, total)) = parse_download_progress_line(&line) {
+                    on_chunk(downloaded, total);
+                }
+            }
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("failed to wait for update download: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("update download failed: {}", stderr.trim()));
@@ -363,7 +506,7 @@ fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = dest;
+        let _ = (dest, on_chunk);
         Err("in-app update download is only supported on Windows".to_string())
     }
 }
@@ -503,5 +646,32 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
             err.contains("minisign"),
             "expected minisign verification failure, got: {err}"
         );
+    }
+
+    #[test]
+    fn silent_update_installer_args_preserve_taskbar_pin_and_relaunch() {
+        assert_eq!(SILENT_UPDATE_INSTALLER_ARGS, &["/S", "/UPDATE", "/R"]);
+    }
+
+    #[test]
+    fn parses_progress_lines_from_downloader_stream() {
+        assert_eq!(
+            parse_download_progress_line("PROGRESS:512000:1024000"),
+            Some((512_000, Some(1_024_000)))
+        );
+        assert_eq!(
+            parse_download_progress_line("PROGRESS:12345:-1"),
+            Some((12_345, None))
+        );
+        assert_eq!(parse_download_progress_line("noise"), None);
+
+        let ev = build_download_progress_event(512_000, Some(1_024_000));
+        assert_eq!(ev.phase, "downloading");
+        assert_eq!(ev.percent, Some(50));
+        assert_eq!(ev.downloaded_bytes, 512_000);
+        assert_eq!(ev.total_bytes, Some(1_024_000));
+
+        let unknown = build_download_progress_event(512_000, None);
+        assert_eq!(unknown.percent, None);
     }
 }
