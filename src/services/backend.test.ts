@@ -83,8 +83,11 @@ describe("backend protocol URLs", () => {
       (await setFolderCustomCover("fld_1", "img_9")).customCoverImageId,
     ).toBe("img_9");
     expect(await getFolderComicInfo("fld_1")).toBeNull();
-    expect(await exportReadingDataViaDialog()).toBeNull();
-    expect(await importReadingDataViaDialog()).toBeNull();
+    const exported = await exportReadingDataViaDialog();
+    expect(exported).not.toBeNull();
+    expect(typeof exported?.folderCount).toBe("number");
+    const imported = await importReadingDataViaDialog();
+    expect(imported).not.toBeNull();
     expect(await cancelPendingViews([])).toBe(0);
   });
 });
