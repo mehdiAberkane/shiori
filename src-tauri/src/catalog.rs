@@ -791,9 +791,20 @@ impl CatalogService {
             affected_library_ids.push(lib_id);
         }
 
+        let source_folder_id = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            guard
+                .images_by_id
+                .get(&CompactImageId::from_str_id(image_id))
+                .map_or_else(
+                    || rec.library_id.to_string(),
+                    |loc| loc.folder_id.to_string(),
+                )
+        };
+
         Ok(FolderOpResult {
             operation: "quick_copy_image".to_string(),
-            source_folder_id: rec.library_id.to_string(),
+            source_folder_id,
             affected_library_ids,
             files_processed: 1,
             skipped: false,
@@ -2278,7 +2289,10 @@ impl CatalogService {
                 final_name: valid_name,
             });
         }
-        if target_dir.exists() {
+        let is_case_only_rename = abs_dir
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&target_dir.to_string_lossy());
+        if target_dir.exists() && !is_case_only_rename {
             return Err(format!("a folder named '{valid_name}' already exists"));
         }
 
@@ -2414,25 +2428,39 @@ impl CatalogService {
             targets.push((rec.library_id.to_string(), rec.absolute_path, file_name));
         }
 
+        let mut trashed_library_ids: Vec<String> = Vec::new();
+        let mut trash_error: Option<String> = None;
         {
             let _warmup_guard = self
                 .cache_purge_lock
                 .write()
                 .expect("cache purge lock poisoned");
-            for (_, abs_path, _) in &targets {
-                self.trash.trash_file(abs_path)?;
+            for (lib_id, abs_path, _) in &targets {
+                match self.trash.trash_file(abs_path) {
+                    Ok(()) => {
+                        if !trashed_library_ids.contains(lib_id) {
+                            trashed_library_ids.push(lib_id.clone());
+                        }
+                    }
+                    Err(err) => {
+                        trash_error = Some(err);
+                        break;
+                    }
+                }
             }
         }
 
-        let mut affected_library_ids: Vec<String> = Vec::new();
-        for (lib_id, _, _) in &targets {
-            if !affected_library_ids.contains(lib_id) {
-                affected_library_ids.push(lib_id.clone());
-            }
-        }
-        for lib_id in &affected_library_ids {
+        // Always rescan libraries where at least one image was already moved to trash,
+        // even if a subsequent image failed mid-batch (SHI-99).
+        for lib_id in &trashed_library_ids {
             let _ = self.rescan_library(lib_id);
         }
+
+        if let Some(err) = trash_error {
+            return Err(err);
+        }
+
+        let affected_library_ids = trashed_library_ids;
 
         let final_name = if targets.len() == 1 {
             targets[0].2.clone()
@@ -2826,6 +2854,7 @@ impl CatalogService {
                         name: d.name.clone(),
                         relative_path: d.relative_path.clone(),
                         dir_modified_ms: d.dir_modified_ms,
+                        added_at_ms: d.dir_added_at_ms,
                         images: d.images.iter().map(StoredImage::to_persisted).collect(),
                     })
                     .collect(),
@@ -2965,7 +2994,7 @@ fn hydrated_dirs_from_persisted(
             name: dir.name,
             relative_path: dir.relative_path,
             dir_modified_ms: dir.dir_modified_ms,
-            dir_added_at_ms: dir.dir_modified_ms,
+            dir_added_at_ms: dir.added_at_ms,
             images: Arc::new(
                 dir.images
                     .into_iter()
@@ -3301,6 +3330,7 @@ struct DirIndexSnapshot {
     name: String,
     relative_path: String,
     dir_modified_ms: u64,
+    dir_added_at_ms: u64,
     images: Arc<Vec<StoredImage>>,
 }
 
@@ -3333,6 +3363,7 @@ fn persist_library_index_snapshot(
                 name: meta.name.clone(),
                 relative_path: rel_path.clone(),
                 dir_modified_ms: meta.dir_modified_ms,
+                dir_added_at_ms: meta.dir_added_at_ms,
                 images,
             });
         }
@@ -3352,6 +3383,7 @@ fn persist_library_index_snapshot(
                 name: dir.name,
                 relative_path: dir.relative_path,
                 dir_modified_ms: dir.dir_modified_ms,
+                added_at_ms: dir.dir_added_at_ms,
                 images: dir.images.iter().map(StoredImage::to_persisted).collect(),
             })
             .collect(),
@@ -4659,6 +4691,7 @@ mod tests {
             name: "HugeLibrary".to_string(),
             relative_path: String::new(),
             dir_modified_ms: 1_760_000_000_000,
+            added_at_ms: 1_760_000_000_000,
             images: Vec::new(),
         });
         for d in 0..400usize {
@@ -4682,6 +4715,7 @@ mod tests {
                 name: format!("Chapter {d}"),
                 relative_path: format!("Chapter {d}"),
                 dir_modified_ms: 1_760_000_000_000,
+                added_at_ms: 1_760_000_000_000,
                 images,
             });
         }
@@ -5988,6 +6022,7 @@ mod tests {
             name: "HugeLib".to_string(),
             relative_path: String::new(),
             dir_modified_ms: 1_700_000_000_000,
+            added_at_ms: 1_700_000_000_000,
             images: Vec::new(),
         });
         let mut sample_image_id = String::new();
@@ -6019,6 +6054,7 @@ mod tests {
                 name: format!("Chapter {f_idx:04}"),
                 relative_path: rel,
                 dir_modified_ms: 1_700_000_000_000,
+                added_at_ms: 1_700_000_000_000,
                 images: imgs,
             });
         }

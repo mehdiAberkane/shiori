@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-const INDEX_MAGIC: &[u8; 8] = b"SHIORI01";
+const INDEX_MAGIC: &[u8; 8] = b"SHIORI02";
 const INDEXES_DIR_NAME: &str = "indexes";
 const MAX_PERSISTED_DIRS: usize = 500_000;
 const MAX_PERSISTED_IMAGES_PER_DIR: usize = 1_000_000;
@@ -33,6 +33,7 @@ pub struct PersistedDir {
     pub name: String,
     pub relative_path: String,
     pub dir_modified_ms: u64,
+    pub added_at_ms: u64,
     pub images: Vec<PersistedImage>,
 }
 
@@ -115,6 +116,7 @@ fn encode_index<W: Write>(w: &mut W, index: &PersistedLibraryIndex) -> std::io::
         write_str(w, &dir.name)?;
         write_str(w, &dir.relative_path)?;
         w.write_all(&dir.dir_modified_ms.to_le_bytes())?;
+        w.write_all(&dir.added_at_ms.to_le_bytes())?;
         write_u32(w, dir.images.len())?;
 
         for img in &dir.images {
@@ -224,6 +226,7 @@ fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
         let name = r.read_string()?;
         let relative_path = r.read_string()?;
         let dir_modified_ms = r.read_u64()?;
+        let added_at_ms = r.read_u64()?;
         let img_count = usize::try_from(r.read_u32()?).ok()?;
         if img_count > MAX_PERSISTED_IMAGES_PER_DIR {
             return None;
@@ -270,6 +273,7 @@ fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
             name,
             relative_path,
             dir_modified_ms,
+            added_at_ms,
             images,
         });
     }
@@ -297,6 +301,7 @@ mod tests {
                 name: "Chapitre 1".to_string(),
                 relative_path: "One Piece/Chapitre 1".to_string(),
                 dir_modified_ms: 1_760_000_000_000,
+                added_at_ms: 1_750_000_000_000,
                 images: vec![
                     PersistedImage {
                         id: "img_1".to_string(),
