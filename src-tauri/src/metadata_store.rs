@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +31,17 @@ pub struct BackupSummary {
     pub folder_count: usize,
     pub bookmark_count: usize,
     pub exported_at_ms: u64,
+}
+
+/// Warning surfaced to the user when `metadata.json` could not be loaded cleanly at startup (SHI-85).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataLoadWarning {
+    /// `"io_error"`, `"newer_version"`, or `"corrupt"`.
+    pub kind: String,
+    pub message: String,
+    pub has_backup: bool,
+    pub writes_blocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +180,8 @@ struct MetadataState {
     preferences: HashMap<String, serde_json::Value>,
     dirty: bool,
     last_flush: Instant,
+    writes_blocked: bool,
+    load_warning: Option<MetadataLoadWarning>,
 }
 
 enum FlushSignal {
@@ -187,6 +200,7 @@ pub struct MetadataStore {
     coalesce_interval: Duration,
     state: Arc<RwLock<MetadataState>>,
     flush_count: Arc<AtomicUsize>,
+    session_backup_done: Arc<AtomicBool>,
     flush_tx: Option<mpsc::Sender<FlushSignal>>,
 }
 
@@ -194,9 +208,16 @@ fn flush_shared_state(
     file_path: &Path,
     state: &RwLock<MetadataState>,
     flush_count: &AtomicUsize,
+    session_backup_done: &AtomicBool,
 ) -> Result<(), String> {
     let payload = {
         let mut guard = state.write().expect("metadata lock poisoned");
+        if guard.writes_blocked {
+            guard.dirty = false;
+            return Err(
+                "metadata writes are paused to protect unreadable metadata.json".to_string(),
+            );
+        }
         if !guard.dirty {
             return Ok(());
         }
@@ -208,7 +229,7 @@ fn flush_shared_state(
             preferences: guard.preferences.clone(),
         }
     };
-    save_metadata_atomic(file_path, &payload)?;
+    save_metadata_atomic(file_path, &payload, Some(session_backup_done))?;
     flush_count.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
@@ -248,23 +269,27 @@ impl MetadataStore {
         let file_path = Arc::new(data_dir.join(METADATA_FILE_NAME));
         let legacy_path = data_dir.join(LEGACY_PROGRESS_FILE_NAME);
 
-        let (folders, preferences, needs_initial_save) = load_or_migrate(&file_path, &legacy_path);
+        let loaded = load_or_migrate(&file_path, &legacy_path);
 
         let state = Arc::new(RwLock::new(MetadataState {
-            folders,
-            preferences,
-            dirty: needs_initial_save,
+            folders: loaded.folders,
+            preferences: loaded.preferences,
+            dirty: loaded.needs_initial_save,
             last_flush: Instant::now()
                 .checked_sub(coalesce_interval)
                 .unwrap_or_else(Instant::now),
+            writes_blocked: loaded.writes_blocked,
+            load_warning: loaded.load_warning,
         }));
         let flush_count = Arc::new(AtomicUsize::new(0));
+        let session_backup_done = Arc::new(AtomicBool::new(false));
 
         let flush_tx = if coalesce_interval > Duration::ZERO {
             let (tx, rx) = mpsc::channel::<FlushSignal>();
             let bg_path = Arc::clone(&file_path);
             let bg_state = Arc::clone(&state);
             let bg_count = Arc::clone(&flush_count);
+            let bg_backup_done = Arc::clone(&session_backup_done);
             let _ = std::thread::Builder::new()
                 .name("shiori-metadata-flusher".to_string())
                 .spawn(move || {
@@ -286,7 +311,12 @@ impl MetadataStore {
                                         Err(mpsc::RecvTimeoutError::Timeout) => break,
                                     }
                                 }
-                                let _ = flush_shared_state(&bg_path, &bg_state, &bg_count);
+                                let _ = flush_shared_state(
+                                    &bg_path,
+                                    &bg_state,
+                                    &bg_count,
+                                    &bg_backup_done,
+                                );
                                 if shutdown {
                                     break;
                                 }
@@ -304,14 +334,103 @@ impl MetadataStore {
             coalesce_interval,
             state,
             flush_count,
+            session_backup_done,
             flush_tx,
         };
 
-        if needs_initial_save {
+        if loaded.needs_initial_save {
             let _ = store.flush();
         }
 
         Ok(store)
+    }
+
+    /// Returns any startup load warning (unreadable, newer schema, or quarantined corrupt file).
+    #[must_use]
+    pub fn load_warning(&self) -> Option<MetadataLoadWarning> {
+        self.state
+            .read()
+            .expect("metadata lock poisoned")
+            .load_warning
+            .clone()
+    }
+
+    /// Returns whether disk writes are currently paused to protect an unreadable/newer `metadata.json`.
+    #[must_use]
+    pub fn writes_blocked(&self) -> bool {
+        self.state
+            .read()
+            .expect("metadata lock poisoned")
+            .writes_blocked
+    }
+
+    /// Dismisses the startup warning banner. If the corrupt file was safely quarantined
+    /// (i.e. `metadata.json` no longer exists on disk), unblocks writes so the user can
+    /// continue fresh; if a protected file is still present (`io_error` / `newer_version`),
+    /// writes remain blocked to prevent overwriting it.
+    pub fn dismiss_load_warning(&self) {
+        let mut guard = self.state.write().expect("metadata lock poisoned");
+        guard.load_warning = None;
+        if guard.writes_blocked && !self.file_path.exists() {
+            guard.writes_blocked = false;
+        }
+    }
+
+    /// Restores the most recent valid rolling backup from `<data_dir>/backups/metadata-*.json`,
+    /// lifts any write block, clears the load warning, and commits `metadata.json` atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no valid rolling backup exists or if saving fails.
+    pub fn restore_latest_rolling_backup(&self) -> Result<BackupSummary, String> {
+        let Some(data_dir) = self.file_path.parent() else {
+            return Err("unable to resolve metadata directory".to_string());
+        };
+        let backups = list_rolling_backup_paths(data_dir);
+        let mut restored: Option<PersistedMetadataV2> = None;
+        for candidate in backups.into_iter().rev() {
+            let Ok(raw) = fs::read_to_string(&candidate) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let version = val
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            if matches!(version, Some(1 | METADATA_SCHEMA_VERSION))
+                && let Ok(parsed) = serde_json::from_value::<PersistedMetadataV2>(val)
+            {
+                restored = Some(parsed);
+                break;
+            }
+        }
+
+        let parsed =
+            restored.ok_or_else(|| "aucune sauvegarde automatique valide trouvée".to_string())?;
+        let folder_count = parsed.folders.len();
+        let bookmark_count = parsed.folders.values().map(|f| f.bookmarks.len()).sum();
+
+        // Commit directly without triggering another rolling backup rotation
+        save_metadata_atomic(&self.file_path, &parsed, None)?;
+        self.flush_count.fetch_add(1, Ordering::Relaxed);
+
+        {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            guard.folders = parsed.folders;
+            guard.preferences = parsed.preferences;
+            guard.dirty = false;
+            guard.writes_blocked = false;
+            guard.load_warning = None;
+            guard.last_flush = Instant::now();
+        }
+
+        Ok(BackupSummary {
+            folder_count,
+            bookmark_count,
+            exported_at_ms: now_epoch_ms(),
+        })
     }
 
     /// Returns the total number of atomic disk writes performed by this store instance.
@@ -326,7 +445,12 @@ impl MetadataStore {
     ///
     /// Returns an error if serialization or atomic file replacement fails.
     pub fn flush(&self) -> Result<(), String> {
-        flush_shared_state(&self.file_path, &self.state, &self.flush_count)
+        flush_shared_state(
+            &self.file_path,
+            &self.state,
+            &self.flush_count,
+            &self.session_backup_done,
+        )
     }
 
     fn mark_dirty_and_maybe_flush(&self, force: bool) -> Result<(), String> {
@@ -993,114 +1117,274 @@ impl MetadataStore {
         let Some(data_dir) = self.file_path.parent() else {
             return 0;
         };
-        let backups_dir = data_dir.join(BACKUPS_DIR_NAME);
-        fs::read_dir(backups_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with("metadata-") && n.ends_with(".json"))
-            })
-            .count()
+        list_rolling_backup_paths(data_dir).len()
     }
 }
 
-fn load_or_migrate(
-    metadata_path: &Path,
-    legacy_progress_path: &Path,
-) -> (
-    HashMap<String, FolderMetadata>,
-    HashMap<String, serde_json::Value>,
-    bool,
-) {
-    if metadata_path.exists() {
+struct LoadOutcome {
+    folders: HashMap<String, FolderMetadata>,
+    preferences: HashMap<String, serde_json::Value>,
+    needs_initial_save: bool,
+    writes_blocked: bool,
+    load_warning: Option<MetadataLoadWarning>,
+}
+
+fn list_rolling_backup_paths(data_dir: &Path) -> Vec<PathBuf> {
+    let backups_dir = data_dir.join(BACKUPS_DIR_NAME);
+    let mut entries: Vec<PathBuf> = fs::read_dir(&backups_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("metadata-") && n.ends_with(".json"))
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+fn has_valid_rolling_backup(metadata_path: &Path) -> bool {
+    let Some(data_dir) = metadata_path.parent() else {
+        return false;
+    };
+    !list_rolling_backup_paths(data_dir).is_empty()
+}
+
+fn read_metadata_with_retries(metadata_path: &Path) -> Result<String, std::io::Error> {
+    const RETRY_DELAYS_MS: &[u64] = &[80, 160, 320];
+    let mut last_err = None;
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
         match fs::read_to_string(metadata_path) {
-            Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
-                Ok(val) => {
-                    let version = val
-                        .get("version")
-                        .and_then(serde_json::Value::as_u64)
-                        .and_then(|v| u32::try_from(v).ok());
-                    match version {
-                        Some(METADATA_SCHEMA_VERSION) => {
-                            if let Ok(parsed) = serde_json::from_value::<PersistedMetadataV2>(val) {
-                                return (parsed.folders, parsed.preferences, false);
-                            }
-                        }
-                        Some(1) => {
-                            if let Ok(mut parsed) =
-                                serde_json::from_value::<PersistedMetadataV2>(val)
-                            {
-                                // Migration v1 -> v2: normalize tags & clamp ratings
-                                for record in parsed.folders.values_mut() {
-                                    record.tags.sort();
-                                    record.tags.dedup();
-                                    if let Some(r) = record.rating
-                                        && !(1..=5).contains(&r)
-                                    {
-                                        record.rating = None;
-                                    }
-                                }
-                                return (parsed.folders, parsed.preferences, true);
-                            }
-                        }
-                        _ => {}
-                    }
-                    backup_corrupt_file(metadata_path);
-                    return (HashMap::new(), HashMap::new(), false);
+            Ok(raw) => return Ok(raw),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
+            Err(err) => {
+                last_err = Some(err);
+                if let Some(&delay_ms) = RETRY_DELAYS_MS.get(attempt) {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
                 }
-                Err(_) => {
-                    backup_corrupt_file(metadata_path);
-                    return (HashMap::new(), HashMap::new(), false);
-                }
-            },
-            Err(_) => {
-                backup_corrupt_file(metadata_path);
-                return (HashMap::new(), HashMap::new(), false);
             }
         }
     }
-
-    // Migration v0 -> v2: import legacy `reading-progress.json` from SHI-5 if present
-    if let Ok(raw) = fs::read_to_string(legacy_progress_path)
-        && let Ok(legacy) = serde_json::from_str::<LegacyProgressFileV1>(&raw)
-        && legacy.version == 1
-    {
-        let mut folders = HashMap::with_capacity(legacy.entries.len());
-        for (folder_id, prog) in legacy.entries {
-            let updated_at = prog.updated_at_ms;
-            folders.insert(
-                folder_id.clone(),
-                FolderMetadata {
-                    folder_id,
-                    fingerprint: None,
-                    progress: Some(prog),
-                    favorite: false,
-                    tags: Vec::new(),
-                    rating: None,
-                    bookmarks: Vec::new(),
-                    custom_cover_image_id: None,
-                    updated_at_ms: updated_at,
-                },
-            );
-        }
-        return (folders, HashMap::new(), true);
-    }
-
-    (HashMap::new(), HashMap::new(), false)
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to read metadata.json")))
 }
 
-fn backup_corrupt_file(path: &Path) {
+fn load_or_migrate(metadata_path: &Path, legacy_progress_path: &Path) -> LoadOutcome {
+    match read_metadata_with_retries(metadata_path) {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(val) => {
+                let version = val
+                    .get("version")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                match version {
+                    Some(METADATA_SCHEMA_VERSION) => {
+                        if let Ok(parsed) = serde_json::from_value::<PersistedMetadataV2>(val) {
+                            return LoadOutcome {
+                                folders: parsed.folders,
+                                preferences: parsed.preferences,
+                                needs_initial_save: false,
+                                writes_blocked: false,
+                                load_warning: None,
+                            };
+                        }
+                    }
+                    Some(1) => {
+                        if let Ok(mut parsed) = serde_json::from_value::<PersistedMetadataV2>(val) {
+                            // Migration v1 -> v2: normalize tags & clamp ratings
+                            for record in parsed.folders.values_mut() {
+                                record.tags.sort();
+                                record.tags.dedup();
+                                if let Some(r) = record.rating
+                                    && !(1..=5).contains(&r)
+                                {
+                                    record.rating = None;
+                                }
+                            }
+                            return LoadOutcome {
+                                folders: parsed.folders,
+                                preferences: parsed.preferences,
+                                needs_initial_save: true,
+                                writes_blocked: false,
+                                load_warning: None,
+                            };
+                        }
+                    }
+                    Some(v) if v > METADATA_SCHEMA_VERSION => {
+                        // Never touch or overwrite a file produced by a newer version of Shiori (SHI-85)
+                        let has_backup = has_valid_rolling_backup(metadata_path);
+                        return LoadOutcome {
+                            folders: HashMap::new(),
+                            preferences: HashMap::new(),
+                            needs_initial_save: false,
+                            writes_blocked: true,
+                            load_warning: Some(MetadataLoadWarning {
+                                kind: "newer_version".to_string(),
+                                message: format!(
+                                    "metadata.json provient d'une version plus récente de Shiori (schéma v{v} > v{METADATA_SCHEMA_VERSION}). L'écriture est désactivée pour protéger vos données."
+                                ),
+                                has_backup,
+                                writes_blocked: true,
+                            }),
+                        };
+                    }
+                    _ => {}
+                }
+
+                // Invalid schema or unrecognized version (< current)
+                handle_corrupt_metadata_file(
+                    metadata_path,
+                    "metadata.json contient une structure invalide ou corrompue",
+                )
+            }
+            Err(_) => handle_corrupt_metadata_file(
+                metadata_path,
+                "metadata.json est corrompu (JSON illisible)",
+            ),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Migration v0 -> v2: import legacy `reading-progress.json` from SHI-5 if present
+            if let Ok(raw) = fs::read_to_string(legacy_progress_path)
+                && let Ok(legacy) = serde_json::from_str::<LegacyProgressFileV1>(&raw)
+                && legacy.version == 1
+            {
+                let mut folders = HashMap::with_capacity(legacy.entries.len());
+                for (folder_id, prog) in legacy.entries {
+                    let updated_at = prog.updated_at_ms;
+                    folders.insert(
+                        folder_id.clone(),
+                        FolderMetadata {
+                            folder_id,
+                            fingerprint: None,
+                            progress: Some(prog),
+                            favorite: false,
+                            tags: Vec::new(),
+                            rating: None,
+                            bookmarks: Vec::new(),
+                            custom_cover_image_id: None,
+                            updated_at_ms: updated_at,
+                        },
+                    );
+                }
+                return LoadOutcome {
+                    folders,
+                    preferences: HashMap::new(),
+                    needs_initial_save: true,
+                    writes_blocked: false,
+                    load_warning: None,
+                };
+            }
+
+            LoadOutcome {
+                folders: HashMap::new(),
+                preferences: HashMap::new(),
+                needs_initial_save: false,
+                writes_blocked: false,
+                load_warning: None,
+            }
+        }
+        Err(err) => {
+            // I/O error (locked by antivirus/sync, permissions, etc.): never rename or overwrite (SHI-85)
+            let has_backup = has_valid_rolling_backup(metadata_path);
+            LoadOutcome {
+                folders: HashMap::new(),
+                preferences: HashMap::new(),
+                needs_initial_save: false,
+                writes_blocked: true,
+                load_warning: Some(MetadataLoadWarning {
+                    kind: "io_error".to_string(),
+                    message: format!(
+                        "Impossible de lire metadata.json ({err}). Vos données sont protégées (écriture désactivée)."
+                    ),
+                    has_backup,
+                    writes_blocked: true,
+                }),
+            }
+        }
+    }
+}
+
+fn handle_corrupt_metadata_file(metadata_path: &Path, reason: &str) -> LoadOutcome {
+    let has_backup = has_valid_rolling_backup(metadata_path);
+    match backup_corrupt_file(metadata_path) {
+        Ok(quarantine_path) => {
+            let quarantine_name = quarantine_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("metadata.json.corrupt.bak");
+            let writes_blocked = has_backup;
+            let message = if has_backup {
+                format!(
+                    "{reason}. Le fichier a été mis de côté ({quarantine_name}). Vous pouvez restaurer la dernière sauvegarde automatique."
+                )
+            } else {
+                format!(
+                    "{reason}. Le fichier a été mis de côté ({quarantine_name}) et Shiori a démarré avec un état vide."
+                )
+            };
+            LoadOutcome {
+                folders: HashMap::new(),
+                preferences: HashMap::new(),
+                needs_initial_save: false,
+                writes_blocked,
+                load_warning: Some(MetadataLoadWarning {
+                    kind: "corrupt".to_string(),
+                    message,
+                    has_backup,
+                    writes_blocked,
+                }),
+            }
+        }
+        Err(err) => {
+            // Quarantine rename failed: refuse all writes so the original file is never overwritten (SHI-85)
+            LoadOutcome {
+                folders: HashMap::new(),
+                preferences: HashMap::new(),
+                needs_initial_save: false,
+                writes_blocked: true,
+                load_warning: Some(MetadataLoadWarning {
+                    kind: "io_error".to_string(),
+                    message: format!(
+                        "{reason}, et impossible de le mettre de côté ({err}). L'écriture est désactivée pour ne rien écraser."
+                    ),
+                    has_backup,
+                    writes_blocked: true,
+                }),
+            }
+        }
+    }
+}
+
+fn backup_corrupt_file(path: &Path) -> Result<PathBuf, std::io::Error> {
     let ts = now_epoch_ms();
     let backup = path.with_extension(format!("json.corrupt.{ts}.bak"));
-    let _ = fs::rename(path, backup);
+    fs::rename(path, &backup)?;
+    Ok(backup)
 }
 
-fn rotate_rolling_backup(metadata_path: &Path) {
+fn is_non_empty_valid_metadata_file(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<PersistedMetadataV2>(&raw) else {
+        return false;
+    };
+    !parsed.folders.is_empty() || !parsed.preferences.is_empty()
+}
+
+fn rotate_rolling_backup(metadata_path: &Path, session_backup_done: Option<&AtomicBool>) {
     if !metadata_path.exists() {
+        return;
+    }
+    if let Some(flag) = session_backup_done
+        && flag.load(Ordering::Acquire)
+    {
+        return;
+    }
+    if !is_non_empty_valid_metadata_file(metadata_path) {
         return;
     }
     let Some(data_dir) = metadata_path.parent() else {
@@ -1116,20 +1400,11 @@ fn rotate_rolling_backup(metadata_path: &Path) {
     if fs::copy(metadata_path, &backup_path).is_err() {
         return;
     }
+    if let Some(flag) = session_backup_done {
+        flag.store(true, Ordering::Release);
+    }
 
-    let mut entries: Vec<PathBuf> = fs::read_dir(&backups_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("metadata-") && n.ends_with(".json"))
-        })
-        .collect();
-    entries.sort();
+    let mut entries = list_rolling_backup_paths(data_dir);
     while entries.len() > MAX_ROLLING_BACKUPS {
         if let Some(oldest) = entries.first().cloned() {
             let _ = fs::remove_file(oldest);
@@ -1197,12 +1472,18 @@ fn validate_backup_payload(mut backup: MetadataBackupV1) -> Result<MetadataBacku
     Ok(backup)
 }
 
-fn save_metadata_atomic(path: &Path, payload: &PersistedMetadataV2) -> Result<(), String> {
+fn save_metadata_atomic(
+    path: &Path,
+    payload: &PersistedMetadataV2,
+    session_backup_done: Option<&AtomicBool>,
+) -> Result<(), String> {
     let serialized =
         serde_json::to_string(payload).map_err(|e| format!("failed to serialize metadata: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serialized).map_err(|e| format!("failed to write temporary metadata: {e}"))?;
-    rotate_rolling_backup(path);
+    if session_backup_done.is_some() {
+        rotate_rolling_backup(path, session_backup_done);
+    }
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("failed to commit metadata: {err}"));
@@ -1652,14 +1933,112 @@ mod tests {
     #[test]
     fn maintains_at_most_five_rolling_backups() {
         let dir = tempdir().expect("tempdir");
-        let store = MetadataStore::new(dir.path()).expect("init store");
 
-        for i in 0..8usize {
-            store
-                .set_rating(&format!("fld_{i}"), Some(((i % 5) + 1) as u8))
-                .expect("set rating");
+        // Within a single session, multiple writes trigger at most ONE rolling backup (SHI-85)
+        {
+            let store = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO)
+                .expect("init store");
+            for i in 0..8usize {
+                store
+                    .set_rating(&format!("fld_{i}"), Some(((i % 5) + 1) as u8))
+                    .expect("set rating");
+            }
+            assert_eq!(store.rolling_backups_count(), 1);
         }
 
-        assert_eq!(store.rolling_backups_count(), MAX_ROLLING_BACKUPS);
+        // Across 8 distinct sessions, rolling backups are capped at MAX_ROLLING_BACKUPS (5)
+        for session in 0..8usize {
+            let store = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO)
+                .expect("reopen store");
+            store
+                .set_rating(&format!("fld_s_{session}"), Some(5))
+                .expect("set rating");
+            assert!(store.rolling_backups_count() <= MAX_ROLLING_BACKUPS);
+        }
+
+        let final_store =
+            MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("final");
+        assert_eq!(final_store.rolling_backups_count(), MAX_ROLLING_BACKUPS);
+    }
+
+    #[test]
+    fn newer_schema_version_is_refused_without_modifying_file_and_blocks_writes() {
+        let dir = tempdir().expect("tempdir");
+        let meta_path = dir.path().join(METADATA_FILE_NAME);
+        let future_json =
+            r#"{"version":99,"folders":{"fld_future":{"folderId":"fld_future","favorite":true}}}"#;
+        fs::write(&meta_path, future_json).expect("write future schema");
+
+        let store = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO)
+            .expect("open future schema");
+        let warning = store
+            .load_warning()
+            .expect("expected newer_version warning");
+        assert_eq!(warning.kind, "newer_version");
+        assert!(warning.writes_blocked);
+        assert!(store.writes_blocked());
+
+        // Attempting to write must fail and leave the original file untouched
+        assert!(store.set_favorite("fld_new", true).is_err());
+        assert_eq!(
+            fs::read_to_string(&meta_path).expect("read original"),
+            future_json
+        );
+    }
+
+    #[test]
+    fn io_error_on_metadata_file_never_overwrites_and_sets_warning() {
+        let dir = tempdir().expect("tempdir");
+        let meta_path = dir.path().join(METADATA_FILE_NAME);
+        // Creating a directory at metadata.json triggers a deterministic non-NotFound I/O error
+        fs::create_dir(&meta_path).expect("create dir at metadata.json");
+
+        let store = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO)
+            .expect("open with io error");
+        let warning = store.load_warning().expect("expected io_error warning");
+        assert_eq!(warning.kind, "io_error");
+        assert!(warning.writes_blocked);
+        assert!(meta_path.is_dir(), "must never rename/remove on I/O error");
+        assert!(store.set_favorite("fld_new", true).is_err());
+    }
+
+    #[test]
+    fn corrupt_file_with_existing_rolling_backup_warns_blocks_writes_and_restores_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let meta_path = dir.path().join(METADATA_FILE_NAME);
+
+        // Session 1 & 2: populate valid data and create a rolling backup
+        {
+            let s1 = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("s1");
+            s1.set_favorite("fld_precious", true).expect("fav");
+        }
+        {
+            let s2 = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("s2");
+            s2.set_rating("fld_precious", Some(5)).expect("rating");
+            assert_eq!(s2.rolling_backups_count(), 1);
+        }
+
+        // Corrupt metadata.json
+        fs::write(&meta_path, b"{corrupted json!!!").expect("corrupt");
+
+        // Session 3: detects corruption, quarantines it, blocks writes because a backup exists
+        let s3 = MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("s3");
+        let warning = s3.load_warning().expect("expected corrupt warning");
+        assert_eq!(warning.kind, "corrupt");
+        assert!(warning.has_backup);
+        assert!(warning.writes_blocked);
+        assert!(s3.set_favorite("fld_other", true).is_err());
+
+        // Restore latest rolling backup -> data recovered, writes unblocked, warning cleared
+        let summary = s3
+            .restore_latest_rolling_backup()
+            .expect("restore latest backup");
+        assert_eq!(summary.folder_count, 1);
+        assert!(s3.load_warning().is_none());
+        assert!(!s3.writes_blocked());
+        assert!(
+            s3.get_folder_metadata("fld_precious")
+                .is_some_and(|m| m.favorite)
+        );
     }
 }

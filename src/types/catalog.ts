@@ -250,3 +250,10 @@ export interface UpdateProgressEvent {
   downloadedBytes: number;
   totalBytes: number | null;
 }
+
+export interface MetadataLoadWarning {
+  kind: "io_error" | "newer_version" | "corrupt" | string;
+  message: string;
+  hasBackup: boolean;
+  writesBlocked: boolean;
+}
