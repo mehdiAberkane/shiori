@@ -24,9 +24,65 @@
   color: #0f172a;
 }
 
+/* Keep the full-screen image viewer strictly dark-themed in Light mode (SHI-114) */
+:root[data-theme="light"] [data-viewer-surface="dark"] {
+  color-scheme: dark;
+  --color-zinc-950: #09090b;
+  --color-zinc-900: #18181b;
+  --color-zinc-800: #27272a;
+  --color-zinc-700: #3f3f46;
+  --color-zinc-600: #52525b;
+  --color-zinc-500: #71717a;
+  --color-zinc-400: #a1a1aa;
+  --color-zinc-300: #d4d4d8;
+  --color-zinc-200: #e4e4e7;
+  --color-zinc-100: #f4f4f5;
+  --color-zinc-50: #fafafa;
+}
+
+:root[data-theme="light"] [data-viewer-surface="dark"] .text-white {
+  color: #ffffff;
+}
+
+/* Readable banner and status tones in Light mode (SHI-114) */
+:root[data-theme="light"] .text-rose-200,
+:root[data-theme="light"] .text-rose-100 {
+  color: #9f1239;
+}
+
+:root[data-theme="light"] .text-emerald-200,
+:root[data-theme="light"] .text-emerald-100 {
+  color: #065f46;
+}
+
+:root[data-theme="light"] .text-amber-100,
+:root[data-theme="light"] .text-amber-200 {
+  color: #78350f;
+}
+
+:root[data-theme="light"] .text-sky-200,
+:root[data-theme="light"] .text-sky-100 {
+  color: #075985;
+}
+
+:root[data-theme="light"] [data-viewer-surface="dark"] .text-rose-200 {
+  color: #fecdd3;
+}
+
+:root[data-theme="light"] [data-viewer-surface="dark"] .text-emerald-200 {
+  color: #a7f3d0;
+}
+
+:root[data-theme="light"] [data-viewer-surface="dark"] .text-amber-100,
+:root[data-theme="light"] [data-viewer-surface="dark"] .text-amber-200 {
+  color: #fef3c7;
+}
+
 :root[data-theme="light"] .bg-rose-600,
 :root[data-theme="light"] .bg-rose-500,
+:root[data-theme="light"] .bg-emerald-600,
 :root[data-theme="light"] .bg-emerald-600\/95,
+:root[data-theme="light"] .bg-amber-600,
 :root[data-theme="light"] .bg-rose-600\/95 {
   color: #ffffff;
 }

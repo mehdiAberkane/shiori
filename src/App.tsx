@@ -1125,18 +1125,32 @@ export function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    const resolveTheme = (): "dark" | "light" => {
-      if (appSettings.theme === "system") {
-        const prefersLight =
-          typeof window !== "undefined" &&
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-color-scheme: light)").matches;
-        return prefersLight ? "light" : "dark";
-      }
-      return appSettings.theme;
-    };
-    root.dataset.theme = resolveTheme();
     root.dataset.accent = appSettings.accent;
+
+    if (appSettings.theme !== "system") {
+      root.dataset.theme = appSettings.theme;
+      return;
+    }
+
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      root.dataset.theme = "dark";
+      return;
+    }
+
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: light)");
+    const applySystemTheme = () => {
+      root.dataset.theme = mediaQuery.matches ? "light" : "dark";
+    };
+    applySystemTheme();
+
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", applySystemTheme);
+      return () => mediaQuery.removeEventListener("change", applySystemTheme);
+    }
+    return undefined;
   }, [appSettings.accent, appSettings.theme]);
 
   useEffect(() => {
