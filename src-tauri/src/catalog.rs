@@ -2866,6 +2866,7 @@ impl CatalogService {
                             name: d.name.clone(),
                             relative_path: d.relative_path.clone(),
                             dir_modified_ms: d.dir_modified_ms,
+                            added_at_ms: d.dir_added_at_ms,
                             images: d.images.iter().map(StoredImage::to_persisted).collect(),
                         })
                         .collect(),
