@@ -593,22 +593,25 @@ impl MetadataStore {
         } else {
             0
         };
-        let completed = total_pages > 0 && clamped_page + 1 >= total_pages;
         let now = now_epoch_ms();
-        let entry = ReadingProgress {
-            folder_id: folder_id.to_string(),
-            last_page_index: clamped_page,
-            total_pages,
-            completed,
-            updated_at_ms: now,
-        };
-
-        {
+        let entry = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
             let record = guard.get_or_create_folder(folder_id, now);
+            // Completed status is sticky: browsing/rereading a finished chapter never
+            // resets `completed` to false (only explicit `set_read_status(..., false)` does, SHI-90).
+            let was_completed = record.progress.as_ref().is_some_and(|p| p.completed);
+            let completed = was_completed || (total_pages > 0 && clamped_page + 1 >= total_pages);
+            let entry = ReadingProgress {
+                folder_id: folder_id.to_string(),
+                last_page_index: clamped_page,
+                total_pages,
+                completed,
+                updated_at_ms: now,
+            };
             record.progress = Some(entry.clone());
             record.updated_at_ms = now;
-        }
+            entry
+        };
 
         // Coalesced write (non-forced unless interval elapsed; Drop guarantees flush on shutdown)
         self.mark_dirty_and_maybe_flush(false)?;
@@ -2224,5 +2227,32 @@ mod tests {
                 assert_eq!(rec.progress.as_ref().map(|p| p.last_page_index), Some(i));
             }
         }
+    }
+
+    #[test]
+    fn reopening_completed_folder_never_clears_completed_status() {
+        let dir = tempdir().expect("tempdir");
+        let store =
+            MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("init store");
+
+        // Mark folder as read (completed = true)
+        let marked = store
+            .set_read_status("fld_done", 20, true)
+            .expect("mark read")
+            .expect("progress");
+        assert!(marked.completed);
+
+        // Reopen at page 0 and browse to page 3 -> completed MUST stay true
+        let p0 = store.update_progress("fld_done", 0, 20).expect("page 0");
+        assert!(p0.completed);
+        let p3 = store.update_progress("fld_done", 3, 20).expect("page 3");
+        assert!(p3.completed);
+        assert_eq!(p3.last_page_index, 3);
+
+        // Only explicit mark-unread clears completed status
+        let cleared = store
+            .set_read_status("fld_done", 20, false)
+            .expect("mark unread");
+        assert!(cleared.is_none());
     }
 }

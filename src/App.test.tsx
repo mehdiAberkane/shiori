@@ -453,4 +453,39 @@ describe("App folder navigation history", () => {
     });
     expect(screen.queryByText(/metadata\.json est illisible/i)).toBeNull();
   });
+
+  it("keeps read/completed status when reopening and browsing a finished chapter (SHI-90)", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Open One Piece -> Chapitre 1 (3 pages)
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    const ch1Btn = await screen.findByRole("button", { name: /^Chapitre 1\b/i });
+    fireEvent.click(ch1Btn);
+    expect(await screen.findByText(/Pages de « Chapitre 1 »/i)).toBeTruthy();
+
+    // Mark as read
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Marquer comme lu/i }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Marquer comme non lu/i }),
+    ).toBeTruthy();
+
+    // Reopen via "Relire" (starts at page 1/3) and close viewer
+    fireEvent.click(await screen.findByRole("button", { name: /Relire/i }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByText("1 / 3")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Retour/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // Status MUST remain read ("Marquer comme non lu" & "Relire"), never demoted to "Reprendre"
+    expect(
+      await screen.findByRole("button", { name: /Marquer comme non lu/i }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Relire/i })).toBeTruthy();
+  });
 });

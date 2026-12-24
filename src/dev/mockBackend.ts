@@ -591,7 +591,8 @@ export function mockUpdateReadingProgress(
   totalPages: number,
 ): ReadingProgress {
   const clamped = totalPages > 0 ? Math.max(0, Math.min(pageIndex, totalPages - 1)) : 0;
-  const completed = totalPages > 0 && clamped + 1 >= totalPages;
+  const wasCompleted = Boolean(mockProgressByFolder[folderId]?.completed);
+  const completed = wasCompleted || (totalPages > 0 && clamped + 1 >= totalPages);
   const entry: ReadingProgress = {
     folderId,
     lastPageIndex: clamped,
