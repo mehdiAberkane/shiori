@@ -206,8 +206,13 @@ describe("App folder navigation history", () => {
       expect(backBtn.disabled).toBe(true);
     });
 
-    // Remove the demo library
+    // Remove the demo library (two-step confirmation, SHI-113)
     fireEvent.click(screen.getByRole("button", { name: /Retirer Collection Manga/i }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Confirmer le retrait de Collection Manga/i,
+      }),
+    );
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /Retirer Collection Manga/i })).toBeNull();
     });
@@ -383,9 +388,14 @@ describe("App folder navigation history", () => {
     render(<App />);
     await waitForLoadedExplorer();
 
-    // Trigger status banner by removing library -> can be dismissed immediately via close button
+    // Trigger status banner by removing library (with confirmation) -> can be dismissed immediately via close button
     fireEvent.click(
       screen.getByRole("button", { name: /Retirer Collection Manga/i }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Confirmer le retrait de Collection Manga/i,
+      }),
     );
     expect(await screen.findByText("Bibliothèque retirée de Shiori.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Fermer le message" }));

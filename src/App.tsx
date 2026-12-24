@@ -1864,6 +1864,40 @@ export function App() {
     }
   }, [refreshLibraryKeepingLocation, trashImageTargets]);
 
+  const preserveTreeSelectionForFolderIdRef = useRef<string | null>(null);
+
+  // Clear folder & image selections whenever the user navigates to another folder
+  // or changes search/filter criteria so Delete can never target invisible items (SHI-113).
+  useEffect(() => {
+    const preservedId = preserveTreeSelectionForFolderIdRef.current;
+    preserveTreeSelectionForFolderIdRef.current = null;
+    setFolderSelection((prev) => {
+      if (
+        preservedId !== null &&
+        preservedId === currentFolderId &&
+        prev.selectedIds.size === 1 &&
+        prev.selectedIds.has(preservedId)
+      ) {
+        return prev;
+      }
+      return prev.selectedIds.size === 0 && prev.anchorId === null
+        ? prev
+        : createEmptyFolderSelection();
+    });
+    setImageSelection((prev) =>
+      prev.selectedIds.size === 0 && prev.anchorId === null
+        ? prev
+        : createEmptyFolderSelection(),
+    );
+  }, [
+    currentFolderId,
+    deferredSearchQuery,
+    favoritesOnly,
+    unreadOnly,
+    selectedTag,
+    combinedFilter,
+  ]);
+
   const handleClearFolderSelection = useCallback(() => {
     setFolderSelection((prev) =>
       prev.selectedIds.size === 0 && prev.anchorId === null
@@ -2049,8 +2083,15 @@ export function App() {
           return;
         }
         if (folderSelection.selectedIds.size > 0) {
+          const allowedVisibleIds = new Set<string>([
+            ...visibleFolderIds,
+            ...visibleTreeFolderIds,
+          ]);
           const targets: FolderEntry[] = [];
           for (const id of folderSelection.selectedIds) {
+            if (!allowedVisibleIds.has(id)) {
+              continue;
+            }
             const entry = folderIndex.byId.get(id);
             if (entry && entry.parentId !== null) {
               targets.push(entry);
@@ -2085,6 +2126,7 @@ export function App() {
     viewerPageIndex,
     visibleFolderIds,
     visibleImageIds,
+    visibleTreeFolderIds,
     folderIndex,
   ]);
 
@@ -2964,6 +3006,8 @@ export function App() {
       setSeriesOpen(false);
       setStatsOpen(false);
       setDuplicatesOpen(false);
+      preserveTreeSelectionForFolderIdRef.current =
+        folder.parentId !== null ? folder.id : null;
       setFolderSelection(
         folder.parentId !== null
           ? { selectedIds: new Set<string>([folder.id]), anchorId: folder.id }

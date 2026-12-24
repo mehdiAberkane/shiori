@@ -150,6 +150,7 @@ export function SettingsModal({
   onUpdateCustomShortcuts,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const [capturingAction, setCapturingAction] =
     useState<CustomizableShortcutAction | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -707,14 +708,39 @@ export function SettingsModal({
                 )}
 
                 <section className="border-t border-zinc-800 pt-4">
-                  <button
-                    type="button"
-                    onClick={onResetSettings}
-                    className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-rose-500/60 hover:text-white"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                    Réinitialiser les paramètres par défaut
-                  </button>
+                  {confirmingReset ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-amber-200">
+                        Réinitialiser tous les paramètres ?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmingReset(false);
+                          onResetSettings();
+                        }}
+                        className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-500"
+                      >
+                        Confirmer la réinitialisation
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingReset(false)}
+                        className="rounded-xl border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
+                      >
+                        Annuler
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingReset(true)}
+                      className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-rose-500/60 hover:text-white"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                      Réinitialiser les paramètres par défaut
+                    </button>
+                  )}
                 </section>
               </>
             )}
