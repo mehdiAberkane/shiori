@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Bookmark, Search, Trash2, X } from "lucide-react";
+import { Modal } from "./Modal";
 import { getThumbnailUrl } from "../services/backend";
 import type { PageBookmark } from "../types/catalog";
 
@@ -30,14 +31,10 @@ export function BookmarksModal({
   }, [bookmarks, filter]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Mes marque-pages"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+    <Modal
+      ariaLabel="Mes marque-pages"
+      onClose={onClose}
+      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
     >
       <div className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl">
         <header className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
@@ -162,6 +159,6 @@ export function BookmarksModal({
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

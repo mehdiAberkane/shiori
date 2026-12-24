@@ -88,6 +88,7 @@ export function CommandPalette({
   const [imageHits, setImageHits] = useState<ImageSearchHit[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
   const deferredQuery = useDeferredValue(query);
 
   useEffect(() => {
@@ -245,6 +246,14 @@ export function CommandPalette({
   const safeActiveIndex =
     options.length > 0 ? Math.min(activeIndex, options.length - 1) : 0;
 
+  useEffect(() => {
+    if (!open) return;
+    const activeEl = listboxRef.current?.querySelector<HTMLElement>(
+      "[role='option'][aria-selected='true']",
+    );
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }, [open, safeActiveIndex]);
+
   const executeOption = (opt: PaletteOption) => {
     onClose();
     if (opt.kind === "action") {
@@ -328,6 +337,7 @@ export function CommandPalette({
         </div>
 
         <div
+          ref={listboxRef}
           role="listbox"
           aria-label="Résultats de la palette"
           className="flex-1 overflow-y-auto p-2"

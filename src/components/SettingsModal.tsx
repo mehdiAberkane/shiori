@@ -10,6 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Modal } from "./Modal";
 import {
   type CustomizableShortcutAction,
   DEFAULT_SHORTCUTS,
@@ -49,6 +50,8 @@ interface SettingsModalProps {
   onExportReadingData?: () => void;
   onImportReadingData?: () => void;
   backupFeedback?: string | null;
+  errorMessage?: string | null;
+  onDismissError?: () => void;
   customShortcuts?: ShortcutMap;
   onUpdateCustomShortcuts?: (next: ShortcutMap) => void;
 }
@@ -146,6 +149,8 @@ export function SettingsModal({
   onExportReadingData,
   onImportReadingData,
   backupFeedback,
+  errorMessage,
+  onDismissError,
   customShortcuts = DEFAULT_SHORTCUTS,
   onUpdateCustomShortcuts,
 }: SettingsModalProps) {
@@ -156,34 +161,27 @@ export function SettingsModal({
   const [shortcutError, setShortcutError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !capturingAction) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (capturingAction) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.key === "Escape") {
-          setCapturingAction(null);
-          setShortcutError(null);
-          return;
-        }
-        const result = assignShortcut(customShortcuts, capturingAction, event.key);
-        if (result.ok) {
-          onUpdateCustomShortcuts?.(result.shortcuts);
-          setCapturingAction(null);
-          setShortcutError(null);
-        } else {
-          setShortcutError(result.reason);
-        }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setCapturingAction(null);
+        setShortcutError(null);
         return;
       }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
+      const result = assignShortcut(customShortcuts, capturingAction, event.key);
+      if (result.ok) {
+        onUpdateCustomShortcuts?.(result.shortcuts);
+        setCapturingAction(null);
+        setShortcutError(null);
+      } else {
+        setShortcutError(result.reason);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, capturingAction, customShortcuts, onUpdateCustomShortcuts]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, capturingAction, customShortcuts, onUpdateCustomShortcuts]);
 
   if (!open) return null;
 
@@ -192,11 +190,11 @@ export function SettingsModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Paramètres globaux"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+    <Modal
+      ariaLabel="Paramètres globaux"
+      onClose={onClose}
+      closeOnBackdrop={false}
+      closeOnEscape={capturingAction === null}
     >
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
@@ -215,6 +213,24 @@ export function SettingsModal({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-950/60 px-5 py-2.5 text-xs text-rose-200"
+          >
+            <span className="min-w-0 break-words">{errorMessage}</span>
+            {onDismissError && (
+              <button
+                type="button"
+                aria-label="Fermer l'erreur"
+                onClick={onDismissError}
+                className="shrink-0 rounded p-0.5 text-rose-300 hover:bg-rose-500/20 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <nav
@@ -747,6 +763,6 @@ export function SettingsModal({
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

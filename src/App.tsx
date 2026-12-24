@@ -1667,14 +1667,30 @@ export function App() {
     [clipboard, refreshLibraryKeepingLocation],
   );
 
+  const isAnyModalOpen =
+    settingsOpen ||
+    paletteOpen ||
+    shortcutsOpen ||
+    bookmarksOpen ||
+    renameTarget !== null ||
+    trashTargets.length > 0 ||
+    trashImageTargets.length > 0 ||
+    quickCopyConflict !== null;
+
   useEffect(() => {
     if (viewerPageIndex !== null) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!isAnyModalOpen || paletteOpen) {
+          event.preventDefault();
+          setPaletteOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (isAnyModalOpen) {
         return;
       }
 
@@ -1772,7 +1788,9 @@ export function App() {
     handleHistoryForward,
     handlePasteIntoFolder,
     handleToggleFavorite,
+    isAnyModalOpen,
     openFolderById,
+    paletteOpen,
     searchQuery,
     viewerPageIndex,
   ]);
@@ -2137,14 +2155,7 @@ export function App() {
     const onSelectionKeyDown = (event: KeyboardEvent) => {
       if (
         viewerPageIndex !== null ||
-        settingsOpen ||
-        paletteOpen ||
-        shortcutsOpen ||
-        bookmarksOpen ||
-        renameTarget !== null ||
-        trashTargets.length > 0 ||
-        trashImageTargets.length > 0 ||
-        quickCopyConflict !== null ||
+        isAnyModalOpen ||
         homeOpen ||
         seriesOpen ||
         statsOpen ||
@@ -2228,22 +2239,15 @@ export function App() {
     window.addEventListener("keydown", onSelectionKeyDown);
     return () => window.removeEventListener("keydown", onSelectionKeyDown);
   }, [
-    bookmarksOpen,
     canTrashCurrentImages,
     duplicatesOpen,
     folderSelection.selectedIds,
     homeOpen,
     imageSelection.selectedIds,
     images,
-    paletteOpen,
-    renameTarget,
+    isAnyModalOpen,
     seriesOpen,
-    settingsOpen,
-    shortcutsOpen,
     statsOpen,
-    trashImageTargets.length,
-    trashTargets.length,
-    quickCopyConflict,
     viewerPageIndex,
     visibleFolderIds,
     visibleImageIds,
@@ -4217,6 +4221,8 @@ export function App() {
         onExportReadingData={() => void handleExportReadingData()}
         onImportReadingData={() => void handleImportReadingData()}
         backupFeedback={backupFeedback}
+        errorMessage={settingsOpen ? errorMessage : null}
+        onDismissError={() => setErrorMessage(null)}
         customShortcuts={customShortcuts}
         onUpdateCustomShortcuts={handleUpdateCustomShortcuts}
       />
