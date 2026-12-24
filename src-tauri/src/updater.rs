@@ -511,7 +511,8 @@ fn fetch_official_latest_release_json(current_version: &str) -> Result<String, S
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let output = Command::new(crate::folder_ops::resolve_windows_powershell_path())
+        let ps = crate::folder_ops::resolve_windows_powershell_path()?;
+        let output = Command::new(ps)
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
@@ -564,7 +565,8 @@ where
         use std::process::Stdio;
         let dest_str = dest.to_string_lossy();
         let max_bytes_str = max_bytes.to_string();
-        let mut child = Command::new(crate::folder_ops::resolve_windows_powershell_path())
+        let ps = crate::folder_ops::resolve_windows_powershell_path()?;
+        let mut child = Command::new(ps)
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -272,8 +272,14 @@ impl SettingsStore {
     ) -> Result<Option<String>, String> {
         let canonical = match dir {
             Some(p) => {
+                if crate::folder_ops::is_unc_network_path(&p) {
+                    return Err("quick-copy destination cannot be a network UNC share".to_string());
+                }
                 let c = fs::canonicalize(&p)
                     .map_err(|e| format!("invalid quick-copy destination: {e}"))?;
+                if crate::folder_ops::is_unc_network_path(&c) {
+                    return Err("quick-copy destination cannot be a network UNC share".to_string());
+                }
                 if !c.is_dir() {
                     return Err("quick-copy destination must be a directory".to_string());
                 }
@@ -326,13 +332,12 @@ fn load_or_default(file_path: &Path) -> (AppSettings, Option<PathBuf>) {
     match serde_json::from_str::<PersistedSettingsFile>(&raw) {
         Ok(mut parsed) if parsed.schema_version == SETTINGS_SCHEMA_VERSION => {
             parsed.settings.sanitize_in_place();
-            (
-                parsed.settings,
-                parsed
-                    .quick_copy_dir
-                    .filter(|s| !s.trim().is_empty())
-                    .map(PathBuf::from),
-            )
+            let validated_quick_copy = parsed
+                .quick_copy_dir
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .filter(|p| !crate::folder_ops::is_unc_network_path(p));
+            (parsed.settings, validated_quick_copy)
         }
         _ => {
             backup_corrupted_file(file_path);
@@ -510,5 +515,11 @@ mod tests {
             store.quick_copy_destination(),
             Some(PathBuf::from(r"D:\QuickCopy"))
         );
+
+        // UNC network paths in settings.json must be rejected on load (SHI-105)
+        let unc_raw = raw.replace(r"D:\\QuickCopy", r"\\\\evil-server\\share");
+        fs::write(&file, unc_raw).expect("write unc settings");
+        let unc_store = SettingsStore::new(dir.path()).expect("load unc settings");
+        assert_eq!(unc_store.quick_copy_destination(), None);
     }
 }

@@ -8,9 +8,12 @@ const MAX_FOLDER_NAME_LEN: usize = 200;
 pub const MAX_COPY_DEPTH: usize = 64;
 
 /// Resolves the absolute path to Windows PowerShell under `%SystemRoot%` so Shiori never
-/// relies on `PATH` lookup when spawning `powershell.exe` (SHI-59).
-#[must_use]
-pub fn resolve_windows_powershell_path() -> PathBuf {
+/// relies on `PATH` lookup when spawning `powershell.exe` (SHI-59 / SHI-105).
+///
+/// # Errors
+///
+/// Returns an error if the System32 PowerShell binary is not found (never falls back to `PATH`).
+pub fn resolve_windows_powershell_path() -> Result<PathBuf, String> {
     let system_root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -21,10 +24,24 @@ pub fn resolve_windows_powershell_path() -> PathBuf {
         .join("v1.0")
         .join("powershell.exe");
     if candidate.is_file() {
-        candidate
+        Ok(candidate)
     } else {
-        PathBuf::from("powershell.exe")
+        Err("System32 Windows PowerShell binary not found".to_string())
     }
+}
+
+/// Returns `true` if `path` points to a Windows UNC network share (`\\host\share` or `\\?\UNC\...`).
+#[must_use]
+pub fn is_unc_network_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.starts_with(r"\\?\UNC\") || trimmed.starts_with(r"\\?\unc\") {
+        return true;
+    }
+    if trimmed.starts_with(r"\\?\") {
+        return false;
+    }
+    trimmed.starts_with(r"\\") || trimmed.starts_with("//")
 }
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON",
@@ -159,18 +176,29 @@ pub trait TrashHandler: Send + Sync {
     fn trash_file(&self, file: &Path) -> Result<(), String>;
 }
 
-/// Native Windows Recycle Bin implementation using the modern COM `IFileOperation` API
-/// (via the `trash` crate): zero PowerShell process spawning, native Unicode & long-path
-/// support, works for both directories and archive files, and never permanently deletes
-/// files silently (`FOFX_RECYCLEONDELETE` + `FOF_WANTNUKEWARNING`).
+/// Native Windows Recycle Bin implementation using the COM `IFileOperation` API
+/// via `trash >= 5.4.2`: zero PowerShell process spawning, native Unicode & long-path
+/// support, works for both directories and archive files, and explicitly rejects UNC
+/// network shares so deletion can never silently become permanent (SHI-105).
 pub struct NativeTrashHandler;
 
 impl NativeTrashHandler {
     fn invoke_windows_recycle_bin(target: &Path) -> Result<(), String> {
+        if is_unc_network_path(target) {
+            return Err(
+                "Recycle Bin refused on network UNC path to prevent permanent deletion".to_string(),
+            );
+        }
         #[cfg(windows)]
         {
             let clean = strip_windows_verbatim_prefix(target);
             let clean_path = Path::new(&clean);
+            if is_unc_network_path(clean_path) {
+                return Err(
+                    "Recycle Bin refused on network UNC path to prevent permanent deletion"
+                        .to_string(),
+                );
+            }
             match trash::delete(clean_path) {
                 Ok(()) => Ok(()),
                 Err(first_err) => {
