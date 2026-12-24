@@ -3434,6 +3434,14 @@ struct ScannedDir {
     images: Arc<Vec<StoredImage>>,
 }
 
+fn extract_modified_ms(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 fn extract_added_at_ms(meta: &fs::Metadata, fallback_ms: u64) -> u64 {
     meta.created()
         .ok()
@@ -3441,11 +3449,8 @@ fn extract_added_at_ms(meta: &fs::Metadata, fallback_ms: u64) -> u64 {
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .filter(|&ms| ms > 0)
         .or_else(|| {
-            meta.modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .and_then(|d| u64::try_from(d.as_millis()).ok())
-                .filter(|&ms| ms > 0)
+            let m = extract_modified_ms(meta);
+            (m > 0).then_some(m)
         })
         .unwrap_or(fallback_ms)
 }
@@ -3963,18 +3968,13 @@ fn scan_single_dir_flat_images_only(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if is_reparse_point(&meta) {
+            if is_reparse_point(&meta) || meta.len() == 0 {
                 continue;
             }
             let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let modified_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .and_then(|d| u64::try_from(d.as_millis()).ok())
-                .unwrap_or(0);
+            let modified_ms = extract_modified_ms(&meta);
             let image_id = CompactImageId::from_hash_input(&format!("{library_id}:{file_name}"));
             images.push(StoredImage {
                 id: image_id,

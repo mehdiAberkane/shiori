@@ -11,7 +11,6 @@ pub mod metadata_store;
 pub mod models;
 pub mod natural_sort;
 pub mod protocol;
-pub mod reading_progress;
 pub mod settings;
 pub mod thumb_queue;
 pub mod thumbnails;
