@@ -455,6 +455,8 @@ export function App() {
   }, []);
 
   const folderIndex = useMemo(() => buildFolderIndex(folders), [folders]);
+  const folderIndexRef = useRef(folderIndex);
+  folderIndexRef.current = folderIndex;
 
   const currentFolder = useMemo(
     () =>
@@ -964,6 +966,121 @@ export function App() {
     void openFolderById(target, folderIndex, { recordHistory: false });
   }, [commitFolderHistory, folderIndex, openFolderById, validFolderIds]);
 
+  const refreshLibraryKeepingLocation = useCallback(
+    async (
+      libraryId: string,
+      options?: {
+        followRenamed?: {
+          oldId: string;
+          parentId: string | null;
+          finalName: string;
+        };
+      },
+    ) => {
+      const libSeq = ++libraryRequestSeqRef.current;
+      const folderSeq = ++folderRequestSeqRef.current;
+
+      const nextFolders = await listLibraryFolders(libraryId);
+      if (libSeq !== libraryRequestSeqRef.current) {
+        return;
+      }
+
+      const prevIndex = folderIndexRef.current;
+      const nextIndex = buildFolderIndex(nextFolders);
+      const activeFolderId = currentFolderIdRef.current;
+
+      let resolvedFolder: FolderEntry | null = null;
+      let remappedFromId: string | null = null;
+
+      if (
+        options?.followRenamed &&
+        activeFolderId === options.followRenamed.oldId
+      ) {
+        const siblings = options.followRenamed.parentId
+          ? (nextIndex.childrenByParent.get(options.followRenamed.parentId) ??
+            [])
+          : nextFolders.filter((f) => f.parentId === null);
+        const match =
+          siblings.find((f) => f.name === options.followRenamed!.finalName) ??
+          null;
+        if (match) {
+          resolvedFolder = match;
+          remappedFromId = options.followRenamed.oldId;
+        }
+      }
+
+      if (!resolvedFolder && activeFolderId) {
+        resolvedFolder = nextIndex.byId.get(activeFolderId) ?? null;
+      }
+
+      if (!resolvedFolder && activeFolderId) {
+        let cursor = prevIndex.byId.get(activeFolderId)?.parentId ?? null;
+        while (cursor) {
+          const surviving = nextIndex.byId.get(cursor);
+          if (surviving) {
+            resolvedFolder = surviving;
+            break;
+          }
+          cursor = prevIndex.byId.get(cursor)?.parentId ?? null;
+        }
+      }
+
+      if (!resolvedFolder) {
+        resolvedFolder = nextIndex.rootFolder ?? nextFolders[0] ?? null;
+      }
+
+      setFolders(nextFolders);
+
+      if (resolvedFolder && resolvedFolder.id !== activeFolderId) {
+        setCurrentFolderId(resolvedFolder.id);
+        currentFolderIdRef.current = resolvedFolder.id;
+        if (remappedFromId) {
+          const prevHistory = folderHistoryRef.current;
+          commitFolderHistory({
+            entries: prevHistory.entries.map((id) =>
+              id === remappedFromId ? resolvedFolder.id : id,
+            ),
+            index: prevHistory.index,
+          });
+        } else {
+          setViewerPageIndex(null);
+          commitFolderHistory(
+            pushFolderHistory(folderHistoryRef.current, resolvedFolder.id),
+          );
+        }
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          let cursor: FolderEntry | undefined = resolvedFolder;
+          while (cursor) {
+            next.add(cursor.id);
+            cursor = cursor.parentId
+              ? nextIndex.byId.get(cursor.parentId)
+              : undefined;
+          }
+          return next;
+        });
+      } else if (!resolvedFolder) {
+        setCurrentFolderId(null);
+        currentFolderIdRef.current = null;
+        setViewerPageIndex(null);
+      }
+
+      if (resolvedFolder && resolvedFolder.imageCount > 0) {
+        const nextImages = await listFolderImages(resolvedFolder.id);
+        if (
+          libSeq !== libraryRequestSeqRef.current ||
+          folderSeq !== folderRequestSeqRef.current
+        ) {
+          return;
+        }
+        setImages(nextImages);
+      } else {
+        setImages([]);
+      }
+    },
+    [commitFolderHistory],
+  );
+
   const loadLibraryDetails = useCallback(
     async (libraryId: string) => {
       const libSeq = ++libraryRequestSeqRef.current;
@@ -1387,7 +1504,7 @@ export function App() {
         setLibraries(libs);
         setFavoriteIds(new Set(refreshedFavorites));
         if (selectedLibraryIdRef.current) {
-          await loadLibraryDetails(selectedLibraryIdRef.current);
+          await refreshLibraryKeepingLocation(selectedLibraryIdRef.current);
         }
         setStatusBanner(
           res.skipped
@@ -1400,7 +1517,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [clipboard, loadLibraryDetails],
+    [clipboard, refreshLibraryKeepingLocation],
   );
 
   useEffect(() => {
@@ -1699,11 +1816,7 @@ export function App() {
       const libs = await listLibraries();
       setLibraries(libs);
       if (selectedLibraryIdRef.current) {
-        await loadLibraryDetails(selectedLibraryIdRef.current);
-      }
-      if (currentFolderIdRef.current) {
-        const refreshed = await listFolderImages(currentFolderIdRef.current);
-        setImages(refreshed);
+        await refreshLibraryKeepingLocation(selectedLibraryIdRef.current);
       }
       setStatusBanner(
         res.filesProcessed > 1
@@ -1715,7 +1828,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [loadLibraryDetails, trashImageTargets]);
+  }, [refreshLibraryKeepingLocation, trashImageTargets]);
 
   const handleClearFolderSelection = useCallback(() => {
     setFolderSelection((prev) =>
@@ -1776,7 +1889,13 @@ export function App() {
       try {
         const res = await renameFolder(target.id, newName);
         if (selectedLibraryIdRef.current) {
-          await loadLibraryDetails(selectedLibraryIdRef.current);
+          await refreshLibraryKeepingLocation(selectedLibraryIdRef.current, {
+            followRenamed: {
+              oldId: target.id,
+              parentId: target.parentId,
+              finalName: res.finalName,
+            },
+          });
         }
         const savedProgress = await listReadingProgress();
         setProgressByFolder(savedProgress);
@@ -1787,7 +1906,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [loadLibraryDetails, renameTarget],
+    [refreshLibraryKeepingLocation, renameTarget],
   );
 
   const handleConfirmTrash = useCallback(async () => {
@@ -1811,7 +1930,7 @@ export function App() {
       const libs = await listLibraries();
       setLibraries(libs);
       if (selectedLibraryIdRef.current) {
-        await loadLibraryDetails(selectedLibraryIdRef.current);
+        await refreshLibraryKeepingLocation(selectedLibraryIdRef.current);
       }
       setStatusBanner(
         targets.length > 1
@@ -1823,7 +1942,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [clipboard, loadLibraryDetails, trashTargets]);
+  }, [clipboard, refreshLibraryKeepingLocation, trashTargets]);
 
   useEffect(() => {
     const onSelectionKeyDown = (event: KeyboardEvent) => {
@@ -2405,7 +2524,7 @@ export function App() {
             selectedLibraryIdRef.current &&
             res.affectedLibraryIds.includes(selectedLibraryIdRef.current)
           ) {
-            await loadLibraryDetails(selectedLibraryIdRef.current);
+            await refreshLibraryKeepingLocation(selectedLibraryIdRef.current);
           }
         }
         setStatusBanner(
@@ -2417,7 +2536,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [loadLibraryDetails],
+    [refreshLibraryKeepingLocation],
   );
 
   const handleConfirmQuickCopyDuplicate = useCallback(async () => {
@@ -2582,7 +2701,7 @@ export function App() {
         const updatedLibs = await listLibraries();
         setLibraries(updatedLibs);
         if (selectedLibraryIdRef.current === libraryId) {
-          await loadLibraryDetails(libraryId);
+          await refreshLibraryKeepingLocation(libraryId);
         }
         setStatusBanner(
           `Index actualisé en ${result.scanDurationMs} ms (${result.library.imageCount} images).`,
@@ -2593,7 +2712,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [loadLibraryDetails],
+    [refreshLibraryKeepingLocation],
   );
 
   const handleRemoveLibrary = useCallback(
@@ -2981,12 +3100,12 @@ export function App() {
       setStatusBanner(`« ${item.name} » envoyé à la corbeille.`);
       const activeLibId = selectedLibraryIdRef.current;
       if (activeLibId === item.libraryId) {
-        await loadLibraryDetails(activeLibId);
+        await refreshLibraryKeepingLocation(activeLibId);
       }
     } catch (err: unknown) {
       setErrorMessage(String(err));
     }
-  }, [loadLibraryDetails]);
+  }, [refreshLibraryKeepingLocation]);
   const handleConvertFolderToCbz = useCallback(
     async (folder: FolderEntry) => {
       setErrorMessage(null);
@@ -3005,7 +3124,7 @@ export function App() {
         setMetadataByFolder(nextMeta);
         const activeLibId = selectedLibraryIdRef.current;
         if (activeLibId && res.affectedLibraryIds.includes(activeLibId)) {
-          await loadLibraryDetails(activeLibId);
+          await refreshLibraryKeepingLocation(activeLibId);
         }
       } catch (err: unknown) {
         setErrorMessage(String(err));
@@ -3013,7 +3132,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [loadLibraryDetails],
+    [refreshLibraryKeepingLocation],
   );
   const handleExtractArchiveFolder = useCallback(
     async (folder: FolderEntry) => {
@@ -3033,7 +3152,7 @@ export function App() {
         setMetadataByFolder(nextMeta);
         const activeLibId = selectedLibraryIdRef.current;
         if (activeLibId && res.affectedLibraryIds.includes(activeLibId)) {
-          await loadLibraryDetails(activeLibId);
+          await refreshLibraryKeepingLocation(activeLibId);
         }
       } catch (err: unknown) {
         setErrorMessage(String(err));
@@ -3041,7 +3160,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [loadLibraryDetails],
+    [refreshLibraryKeepingLocation],
   );
   const handleClearReadingStats = useCallback(() => {
     clearReadingLog();
