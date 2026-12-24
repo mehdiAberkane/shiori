@@ -10,6 +10,7 @@ import {
   Columns2,
   Film,
   GalleryVertical,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Pause,
@@ -68,8 +69,14 @@ import {
   cancelPendingViews,
   detectImageMargins,
   getImageUrl,
+  getThumbnailUrl,
   getViewImageUrl,
 } from "../services/backend";
+import {
+  type ScrubberPreviewPosition,
+  computeScrubberPageIndex,
+  computeScrubberPreviewPercent,
+} from "../lib/viewerScrubber";
 import { computeTargetDisplayWidth } from "../lib/viewerScale";
 import { getWindowFullscreen, setWindowFullscreen } from "../services/window";
 import type { ImageEntry, PageBookmark } from "../types/catalog";
@@ -201,6 +208,12 @@ export function ImageViewer({
   const [fitMode, setFitMode] = useState<FitMode>(defaultFitMode);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [scrubPreview, setScrubPreview] =
+    useState<ScrubberPreviewPosition | null>(null);
+  const isScrubbingRef = useRef(false);
+  const sliderTrackRef = useRef<HTMLDivElement | null>(null);
+  const [thumbnailStripOpen, setThumbnailStripOpen] = useState(false);
+  const activeThumbBtnRef = useRef<HTMLButtonElement | null>(null);
   const [webtoonJump, setWebtoonJump] = useState<{ index: number; token: number } | null>(() =>
     defaultReadingMode === "webtoon" ? { index: safeInitial, token: 0 } : null,
   );
@@ -222,6 +235,23 @@ export function ImageViewer({
   const [webtoonAutoAdvance, setWebtoonAutoAdvance] = useState(
     initialWebtoonAutoAdvance,
   );
+
+  useEffect(() => {
+    setScrubPreview(null);
+    isScrubbingRef.current = false;
+  }, [images]);
+
+  useEffect(() => {
+    if (!thumbnailStripOpen) return;
+    const activeBtn = activeThumbBtnRef.current;
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({
+        inline: "center",
+        block: "nearest",
+        behavior: "smooth",
+      });
+    }
+  }, [pageIndex, thumbnailStripOpen]);
 
   useEffect(() => {
     onSessionChange?.({
@@ -1693,11 +1723,73 @@ export function ImageViewer({
         <button
           type="button"
           onClick={onNextChapter}
-          className="absolute right-4 bottom-16 z-20 inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-rose-500"
+          className={`absolute right-4 z-20 inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-rose-500 ${
+            thumbnailStripOpen ? "bottom-44" : "bottom-16"
+          }`}
         >
           Chapitre suivant : {nextChapterName}
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
         </button>
+      )}
+
+      {thumbnailStripOpen && totalPages > 0 && (
+        <div
+          data-testid="viewer-thumbnail-strip"
+          aria-label="Bande de vignettes des pages"
+          onWheel={(e) => {
+            e.stopPropagation();
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              e.currentTarget.scrollLeft += e.deltaY;
+            }
+          }}
+          className={`absolute inset-x-0 bottom-14 z-20 flex items-center gap-2 overflow-x-auto border-t border-zinc-800/80 bg-zinc-950/92 px-4 py-2.5 backdrop-blur-md transition-opacity duration-200 ${barsOpacity}`}
+        >
+          {images.map((img, idx) => {
+            const isCurrent = idx === pageIndex;
+            const isBookmarked = sortedBookmarkIndices.includes(idx);
+            return (
+              <button
+                key={img.id}
+                ref={isCurrent ? activeThumbBtnRef : undefined}
+                type="button"
+                data-testid="thumbnail-strip-item"
+                aria-label={`Aller à la page ${idx + 1}`}
+                aria-current={isCurrent ? "page" : undefined}
+                onClick={() => goToPage(idx)}
+                className={`group relative flex h-24 w-16 shrink-0 flex-col overflow-hidden rounded-lg border transition-all ${
+                  isCurrent
+                    ? "border-2 border-rose-400 bg-rose-500/20 ring-2 ring-rose-400/60"
+                    : "border-zinc-800 bg-zinc-900/80 opacity-75 hover:border-zinc-500 hover:opacity-100"
+                }`}
+              >
+                <div className="relative w-full flex-1 overflow-hidden bg-zinc-950">
+                  <img
+                    src={getThumbnailUrl(img.id, "grid", img)}
+                    alt={`Page ${idx + 1}`}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-full w-full object-cover"
+                  />
+                  {isBookmarked && (
+                    <Bookmark
+                      aria-hidden="true"
+                      className="absolute top-1 right-1 h-3 w-3 fill-amber-400 text-amber-400 drop-shadow"
+                    />
+                  )}
+                </div>
+                <span
+                  className={`w-full py-0.5 text-center text-[10px] tabular-nums ${
+                    isCurrent
+                      ? "bg-rose-500/30 font-semibold text-white"
+                      : "bg-zinc-900/90 text-zinc-400"
+                  }`}
+                >
+                  {idx + 1}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       <footer
@@ -1724,14 +1816,92 @@ export function ImageViewer({
           </button>
         </div>
 
-        <div className="relative flex flex-1 items-center">
+        <div
+          ref={sliderTrackRef}
+          onMouseMove={(e) => {
+            if (totalPages <= 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const hoveredIdx = computeScrubberPageIndex(
+              e.clientX,
+              rect.left,
+              rect.width,
+              totalPages,
+            );
+            const pct = computeScrubberPreviewPercent(hoveredIdx, totalPages);
+            setScrubPreview((prev) =>
+              prev && prev.pageIndex === hoveredIdx && prev.percent === pct
+                ? prev
+                : { pageIndex: hoveredIdx, percent: pct },
+            );
+          }}
+          onMouseLeave={() => {
+            if (!isScrubbingRef.current) {
+              setScrubPreview(null);
+            }
+          }}
+          className="relative flex flex-1 items-center"
+        >
+          {scrubPreview && images[scrubPreview.pageIndex] && (
+            <div
+              data-testid="scrubber-page-preview"
+              style={{ left: `${scrubPreview.percent}%` }}
+              className="pointer-events-none absolute bottom-full z-30 mb-3 flex w-32 -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-zinc-700/90 bg-zinc-950/95 shadow-2xl ring-1 ring-white/10"
+            >
+              <div className="relative flex h-40 w-full items-center justify-center overflow-hidden bg-zinc-950">
+                <img
+                  src={getThumbnailUrl(
+                    images[scrubPreview.pageIndex].id,
+                    "grid",
+                    images[scrubPreview.pageIndex],
+                  )}
+                  alt={`Aperçu page ${scrubPreview.pageIndex + 1}`}
+                  decoding="async"
+                  className="h-full w-full object-contain"
+                />
+                {sortedBookmarkIndices.includes(scrubPreview.pageIndex) && (
+                  <Bookmark
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 h-3.5 w-3.5 fill-amber-400 text-amber-400 drop-shadow"
+                  />
+                )}
+              </div>
+              <div className="border-t border-zinc-800 px-2 py-1 text-center">
+                <p className="text-[11px] font-semibold text-zinc-100 tabular-nums">
+                  Page {scrubPreview.pageIndex + 1} / {totalPages}
+                </p>
+                <p className="truncate text-[10px] text-zinc-400">
+                  {images[scrubPreview.pageIndex].name}
+                </p>
+              </div>
+            </div>
+          )}
           <input
             type="range"
             min={1}
             max={totalPages}
             value={pageIndex + 1}
             aria-label="Aller à la page"
-            onChange={(e) => goToPage(Number(e.target.value) - 1)}
+            onPointerDown={() => {
+              isScrubbingRef.current = true;
+            }}
+            onPointerUp={() => {
+              isScrubbingRef.current = false;
+              setScrubPreview(null);
+            }}
+            onBlur={() => {
+              isScrubbingRef.current = false;
+              setScrubPreview(null);
+            }}
+            onChange={(e) => {
+              const nextIdx = Number(e.target.value) - 1;
+              goToPage(nextIdx);
+              if (totalPages > 0) {
+                setScrubPreview({
+                  pageIndex: nextIdx,
+                  percent: computeScrubberPreviewPercent(nextIdx, totalPages),
+                });
+              }
+            }}
             className="h-1.5 w-full cursor-pointer accent-rose-500"
           />
           {sortedBookmarkIndices.length > 0 && totalPages > 1 && (
@@ -1792,6 +1962,30 @@ export function ImageViewer({
             </button>
           </div>
         )}
+
+        <button
+          type="button"
+          data-testid="toggle-thumbnail-strip"
+          aria-pressed={thumbnailStripOpen}
+          aria-label={
+            thumbnailStripOpen
+              ? "Masquer la bande de vignettes"
+              : "Afficher la bande de vignettes"
+          }
+          title={
+            thumbnailStripOpen
+              ? "Masquer la bande de vignettes"
+              : "Afficher la bande de vignettes"
+          }
+          onClick={() => setThumbnailStripOpen((open) => !open)}
+          className={`rounded-lg p-1.5 transition ${
+            thumbnailStripOpen
+              ? "bg-rose-500/25 text-rose-300 ring-1 ring-rose-500/50"
+              : "text-zinc-300 hover:bg-zinc-800 hover:text-white"
+          }`}
+        >
+          <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+        </button>
 
         <span className="min-w-[88px] text-center text-xs font-medium text-zinc-200 tabular-nums">
           {pageCounterText}
