@@ -880,6 +880,7 @@ export function ImageViewer({
       role="dialog"
       aria-modal="true"
       aria-label={`Visionneuse — ${folderName}`}
+      data-viewer-surface="dark"
       data-fullscreen={isFullscreen ? "true" : "false"}
       data-fit-mode={fitMode}
       data-reading-mode={readingMode}

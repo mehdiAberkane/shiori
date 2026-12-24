@@ -71,4 +71,51 @@ describe("Global settings modal (SHI-40)", () => {
       expect(document.documentElement.dataset.accent).toBe("rose");
     });
   });
+
+  it("follows prefers-color-scheme changes live in system theme mode (SHI-114)", async () => {
+    let prefersLight = false;
+    const listeners: Array<() => void> = [];
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return query === "(prefers-color-scheme: light)" ? prefersLight : false;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, cb: () => void) => {
+        listeners.push(cb);
+      },
+      removeEventListener: (_type: string, cb: () => void) => {
+        const idx = listeners.indexOf(cb);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("button", { name: /^Paramètres$/i }));
+      const dialog = await screen.findByRole("dialog", { name: /Paramètres globaux/i });
+      await user.click(within(dialog).getByRole("button", { name: /^Système$/i }));
+
+      await waitFor(() => {
+        expect(document.documentElement.dataset.theme).toBe("dark");
+      });
+
+      // Simulate Windows switching to light mode mid-session
+      prefersLight = true;
+      for (const cb of listeners) cb();
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      // Switch back to dark mode
+      prefersLight = false;
+      for (const cb of listeners) cb();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });
