@@ -342,6 +342,7 @@ export function App() {
     totalPages: number;
   } | null>(null);
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const progressFirstPendingAtRef = useRef<number | null>(null);
 
   const lastViewerProgressRef = useRef<ReadingProgress | null>(null);
   const readingSessionRef = useRef<{
@@ -402,6 +403,7 @@ export function App() {
       clearTimeout(progressTimerRef.current);
       progressTimerRef.current = null;
     }
+    progressFirstPendingAtRef.current = null;
     const latestUi = lastViewerProgressRef.current;
     if (commitUiState && latestUi) {
       lastViewerProgressRef.current = null;
@@ -440,6 +442,20 @@ export function App() {
     [flushPendingProgress, flushReadingLog],
   );
 
+  // Flush pending reading progress immediately when the window/page is closing (SHI-91).
+  useEffect(() => {
+    const flushNow = () => {
+      flushPendingProgress(false);
+      flushReadingLog(false);
+    };
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
+    };
+  }, [flushPendingProgress, flushReadingLog]);
+
   useEffect(() => {
     if (!statusBanner) {
       return;
@@ -450,13 +466,8 @@ export function App() {
     return () => clearTimeout(timer);
   }, [statusBanner]);
 
-  useEffect(() => {
-    selectedLibraryIdRef.current = selectedLibraryId;
-  }, [selectedLibraryId]);
-
-  useEffect(() => {
-    currentFolderIdRef.current = currentFolderId;
-  }, [currentFolderId]);
+  selectedLibraryIdRef.current = selectedLibraryId;
+  currentFolderIdRef.current = currentFolderId;
 
   useEffect(() => {
     foldersCountRef.current = folders.length;
@@ -704,21 +715,32 @@ export function App() {
         updatedAtMs: Date.now(),
       };
 
+      const now = Date.now();
       pendingProgressRef.current = { folderId, pageIndex, totalPages };
       lastViewedPageRef.current = { folderId, pageIndex };
+
+      // Bounded throttle/debounce (1.5s quiet, max 3s wait) so rapid page turning or
+      // background refreshes can never postpone saving progress indefinitely (SHI-91).
+      const PROGRESS_DEBOUNCE_MS = 1500;
+      const PROGRESS_MAX_WAIT_MS = 3000;
+      if (progressFirstPendingAtRef.current === null) {
+        progressFirstPendingAtRef.current = now;
+      }
+      const elapsed = now - progressFirstPendingAtRef.current;
+      const remainingMax = Math.max(0, PROGRESS_MAX_WAIT_MS - elapsed);
+      const delay = Math.min(PROGRESS_DEBOUNCE_MS, remainingMax);
       if (progressTimerRef.current !== null) {
         clearTimeout(progressTimerRef.current);
       }
       progressTimerRef.current = setTimeout(() => {
         flushPendingProgress(false);
-      }, 1500);
+      }, delay);
 
       // Deferred local reading log tracking (SHI-68): zero React re-renders during reading.
-      const now = Date.now();
-      const folder = folderIndex.byId.get(folderId);
+      const folder = folderIndexRef.current.byId.get(folderId);
       const folderName = folder?.name ?? "Chapitre";
       const parentFolder =
-        folder?.parentId ? folderIndex.byId.get(folder.parentId) : null;
+        folder?.parentId ? folderIndexRef.current.byId.get(folder.parentId) : null;
       const seriesName =
         parentFolder && parentFolder.parentId !== null
           ? parentFolder.name
@@ -763,7 +785,19 @@ export function App() {
         flushReadingLog(false);
       }, 2000);
     },
-    [flushPendingProgress, flushReadingLog, folderIndex],
+    [flushPendingProgress, flushReadingLog],
+  );
+
+  // Stable callback passed to ImageViewer so App re-renders during reading never
+  // re-trigger ImageViewer's onPageChange effect or reset the save timer (SHI-91).
+  const handleActiveViewerPageChange = useCallback(
+    (pageIndex: number, totalPages: number) => {
+      const fid = currentFolderIdRef.current;
+      if (fid) {
+        handleViewerPageChange(fid, pageIndex, totalPages);
+      }
+    },
+    [handleViewerPageChange],
   );
 
   const handleCloseViewer = useCallback(() => {
@@ -4032,9 +4066,7 @@ export function App() {
             void handleUpdateBookmarkNote(idx, img, note)
           }
           onClose={handleCloseViewer}
-          onPageChange={(pageIndex, totalPages) =>
-            handleViewerPageChange(currentFolder.id, pageIndex, totalPages)
-          }
+          onPageChange={handleActiveViewerPageChange}
           previousChapterName={previousReadableChapter?.name ?? null}
           nextChapterName={nextReadableChapter?.name ?? null}
           onPreviousChapter={
