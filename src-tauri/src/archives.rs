@@ -510,6 +510,9 @@ pub fn inspect_7z_archive(archive_path: &Path) -> Result<Vec<ArchiveImageEntry>,
         .map_err(|_| "7z archive inspection panicked on malformed data".to_string())?
 }
 
+/// Maximum memory budget (in KiB) allowed for 7z header and dictionary decompression (256 MiB).
+pub const MAX_7Z_MEMORY_LIMIT_KB: usize = 256 * 1024;
+
 fn inspect_7z_archive_inner(archive_path: &Path) -> Result<Vec<ArchiveImageEntry>, String> {
     let mut file =
         File::open(archive_path).map_err(|e| format!("failed to open 7z archive: {e}"))?;
@@ -517,17 +520,21 @@ fn inspect_7z_archive_inner(archive_path: &Path) -> Result<Vec<ArchiveImageEntry
         .metadata()
         .map_err(|e| format!("failed to stat 7z archive: {e}"))?
         .len();
-    let archive = sevenz_rust2::Archive::read(&mut file, &sevenz_rust2::Password::empty())
-        .map_err(|e| {
-            let msg = e.to_string();
-            if msg.to_ascii_lowercase().contains("password")
-                || msg.to_ascii_lowercase().contains("encrypt")
-            {
-                "encrypted archives are not supported".to_string()
-            } else {
-                format!("invalid 7z archive: {msg}")
-            }
-        })?;
+    let archive = sevenz_rust2::Archive::read_with_memory_limit(
+        &mut file,
+        &sevenz_rust2::Password::empty(),
+        MAX_7Z_MEMORY_LIMIT_KB,
+    )
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.to_ascii_lowercase().contains("password")
+            || msg.to_ascii_lowercase().contains("encrypt")
+        {
+            "encrypted archives are not supported".to_string()
+        } else {
+            format!("invalid 7z archive: {msg}")
+        }
+    })?;
 
     let entry_count = archive.files.len();
     if entry_count > MAX_ARCHIVE_ENTRIES {
@@ -639,9 +646,13 @@ fn read_7z_entry_bytes_with_budget(
         .map_err(|e| format!("failed to stat 7z archive: {e}"))?
         .len();
 
-    let mut reader =
-        sevenz_rust2::ArchiveReader::open(archive_path, sevenz_rust2::Password::empty())
-            .map_err(|e| format!("failed to open 7z archive: {e}"))?;
+    let file = File::open(archive_path).map_err(|e| format!("failed to open 7z archive: {e}"))?;
+    let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+        file,
+        sevenz_rust2::Password::empty(),
+        MAX_7Z_MEMORY_LIMIT_KB,
+    )
+    .map_err(|e| format!("failed to open 7z archive: {e}"))?;
 
     let files = &reader.archive().files;
     if files.len() > MAX_ARCHIVE_ENTRIES {

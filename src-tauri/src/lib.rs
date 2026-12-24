@@ -329,15 +329,33 @@ async fn set_tag_color(
 ) -> Result<HashMap<String, String>, String> {
     let store = Arc::clone(&metadata);
     tauri::async_runtime::spawn_blocking(move || {
-        let clean_tag = tag.trim().to_string();
+        const MAX_TAG_LEN_CHARS: usize = 48;
+        const MAX_COLOR_LEN_CHARS: usize = 24;
+        const MAX_TAG_COLORS: usize = 256;
+
+        let clean_tag: String = tag.trim().chars().take(MAX_TAG_LEN_CHARS).collect();
         if clean_tag.is_empty() {
             return Err("tag name cannot be empty".to_string());
+        }
+        let clean_color = color.trim().to_string();
+        if clean_color.is_empty()
+            || clean_color.len() > MAX_COLOR_LEN_CHARS
+            || !clean_color
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'#' || b == b'-')
+        {
+            return Err("invalid tag color value".to_string());
         }
         let mut colors = store
             .get_preference("tagColors")
             .and_then(|val| serde_json::from_value::<HashMap<String, String>>(val).ok())
             .unwrap_or_default();
-        colors.insert(clean_tag, color);
+        if !colors.contains_key(&clean_tag) && colors.len() >= MAX_TAG_COLORS {
+            return Err(format!(
+                "tag color table limit reached ({MAX_TAG_COLORS} entries)"
+            ));
+        }
+        colors.insert(clean_tag, clean_color);
         let json_val = serde_json::to_value(&colors)
             .map_err(|e| format!("failed to serialize tag colors: {e}"))?;
         store.set_preference("tagColors", json_val)?;
@@ -732,9 +750,13 @@ fn cancel_pending_views(
     catalog: State<'_, Arc<CatalogService>>,
     keep_image_ids: Vec<String>,
 ) -> usize {
-    catalog
-        .thumb_queue()
-        .cancel_pending_views_except(&keep_image_ids)
+    const MAX_KEEP_IMAGE_IDS: usize = 512;
+    let bounded = if keep_image_ids.len() > MAX_KEEP_IMAGE_IDS {
+        &keep_image_ids[..MAX_KEEP_IMAGE_IDS]
+    } else {
+        &keep_image_ids
+    };
+    catalog.thumb_queue().cancel_pending_views_except(bounded)
 }
 
 #[tauri::command]
