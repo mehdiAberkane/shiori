@@ -69,7 +69,9 @@ pub fn save_library_index_atomic(
         .map_err(|e| format!("failed to create indexes directory: {e}"))?;
 
     let target = library_index_path(data_dir, &index.library_id);
-    let tmp = target.with_extension("bin.tmp");
+    static INDEX_TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = INDEX_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = target.with_extension(format!("bin.{}.{seq}.tmp", std::process::id()));
 
     {
         let file = fs::File::create(&tmp)
