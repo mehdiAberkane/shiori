@@ -2,7 +2,6 @@ name: Dependabot Auto-Merge
 
 on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] -- no checkout, no untrusted code executed, gated on Dependabot numeric actor_id
-    types: [opened, reopened, synchronize]
 
 permissions: {}
 
@@ -15,7 +14,17 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Enable auto-merge (squash) on Dependabot PR
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Enable auto-merge (squash) on safe minor/patch Dependabot PRs
+        if: |
+          steps.metadata.outputs.package-ecosystem != 'github-actions' &&
+          (steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch') &&
+          !contains(steps.metadata.outputs.dependency-names, 'tauri')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
