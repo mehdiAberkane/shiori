@@ -93,4 +93,59 @@ mod tests {
             inspector.violations.join("\n")
         );
     }
+
+    #[test]
+    fn all_tauri_commands_are_declared_in_build_manifest_and_capabilities() {
+        struct CommandCollector {
+            names: Vec<String>,
+        }
+        impl<'ast> Visit<'ast> for CommandCollector {
+            fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+                if is_tauri_command(&node.attrs) {
+                    self.names.push(node.sig.ident.to_string());
+                }
+                syn::visit::visit_item_fn(self, node);
+            }
+        }
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src_dir = manifest_dir.join("src");
+        let mut collector = CommandCollector { names: Vec::new() };
+
+        for entry in WalkDir::new(src_dir).into_iter().flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("rs") {
+                let content = fs::read_to_string(entry.path()).expect("read rust source");
+                let ast = syn::parse_file(&content).expect("parse rust source");
+                collector.visit_file(&ast);
+            }
+        }
+
+        let build_rs = fs::read_to_string(manifest_dir.join("build.rs")).expect("read build.rs");
+        let cap_json = fs::read_to_string(manifest_dir.join("capabilities").join("default.json"))
+            .expect("read capabilities/default.json");
+
+        let mut missing = Vec::new();
+        for cmd in &collector.names {
+            let quoted_cmd = format!("\"{cmd}\"");
+            if !build_rs.contains(&quoted_cmd) {
+                missing.push(format!("build.rs missing command {quoted_cmd}"));
+            }
+            let allow_perm = format!("\"allow-{}\"", cmd.replace('_', "-"));
+            if !cap_json.contains(&allow_perm) {
+                missing.push(format!(
+                    "capabilities/default.json missing permission {allow_perm}"
+                ));
+            }
+        }
+
+        assert!(
+            !collector.names.is_empty(),
+            "expected at least one #[tauri::command]"
+        );
+        assert!(
+            missing.is_empty(),
+            "Tauri ACL drift detected:\n{}",
+            missing.join("\n")
+        );
+    }
 }
