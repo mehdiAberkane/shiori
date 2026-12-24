@@ -200,8 +200,12 @@ fn read_comic_info_from_zip(archive_path: &Path) -> Option<ComicInfo> {
 fn read_comic_info_from_7z(archive_path: &Path) -> Option<ComicInfo> {
     let file = File::open(archive_path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut reader =
-        sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty()).ok()?;
+    let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+        file,
+        sevenz_rust2::Password::empty(),
+        crate::archives::MAX_7Z_MEMORY_LIMIT_KB,
+    )
+    .ok()?;
     if len == 0 {
         return None;
     }

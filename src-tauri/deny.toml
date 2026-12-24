@@ -4,8 +4,8 @@
 targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
-unmaintained = "workspace"
-unsound = "workspace"
+unmaintained = "all"
+unsound = "all"
 yanked = "deny"
 ignore = []
 

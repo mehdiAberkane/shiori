@@ -642,8 +642,8 @@ impl MetadataStore {
         page_index: usize,
         total_pages: usize,
     ) -> Result<ReadingProgress, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         let clamped_page = if total_pages > 0 {
             page_index.min(total_pages - 1)
@@ -686,8 +686,8 @@ impl MetadataStore {
         total_pages: usize,
         read: bool,
     ) -> Result<Option<ReadingProgress>, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         let now = now_epoch_ms();
         let result = {
@@ -763,8 +763,8 @@ impl MetadataStore {
     ///
     /// Returns an error if `folder_id` is empty or persistence fails.
     pub fn set_favorite(&self, folder_id: &str, favorite: bool) -> Result<FolderMetadata, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         let now = now_epoch_ms();
         let updated = {
@@ -784,8 +784,8 @@ impl MetadataStore {
     ///
     /// Returns an error if `folder_id` is empty or persistence fails.
     pub fn set_tags(&self, folder_id: &str, tags: Vec<String>) -> Result<FolderMetadata, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         let mut normalized: Vec<String> = tags
             .into_iter()
@@ -818,8 +818,8 @@ impl MetadataStore {
         folder_id: &str,
         rating: Option<u8>,
     ) -> Result<FolderMetadata, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         if let Some(r) = rating
             && !(1..=5).contains(&r)
@@ -848,13 +848,18 @@ impl MetadataStore {
         folder_id: &str,
         image_id: Option<String>,
     ) -> Result<FolderMetadata, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         let now = now_epoch_ms();
         let cleaned = image_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
+        if let Some(ref cid) = cleaned
+            && !is_safe_identifier(cid)
+        {
+            return Err("invalid image identifier".to_string());
+        }
         let updated = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
             let known_cover_name = cleaned.as_ref().and_then(|cid| {
@@ -904,11 +909,11 @@ impl MetadataStore {
     ///
     /// Returns an error if `folder_id` or `image_id` is empty, or if persistence fails.
     pub fn upsert_bookmark(&self, mut bookmark: PageBookmark) -> Result<PageBookmark, String> {
-        if bookmark.folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(&bookmark.folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
-        if bookmark.image_id.is_empty() {
-            return Err("image identifier cannot be empty".to_string());
+        if !is_safe_identifier(&bookmark.image_id) {
+            return Err("invalid image identifier".to_string());
         }
         bookmark.note = bookmark
             .note
@@ -954,8 +959,8 @@ impl MetadataStore {
     ///
     /// Returns an error if `folder_id` is empty or if persistence fails.
     pub fn remove_bookmark(&self, folder_id: &str, page_index: usize) -> Result<bool, String> {
-        if folder_id.is_empty() {
-            return Err("folder identifier cannot be empty".to_string());
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
         }
         let now = now_epoch_ms();
         let removed = {

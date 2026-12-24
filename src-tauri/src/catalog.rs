@@ -2390,8 +2390,14 @@ impl CatalogService {
     /// Returns an error if the list is empty, any image is unknown, belongs to a temporary
     /// session or archive, fails confinement/symlink checks, or cannot be moved to the trash.
     pub fn trash_images(&self, image_ids: &[String]) -> Result<FolderOpResult, String> {
+        const MAX_TRASH_IMAGES_BATCH: usize = 5_000;
         if image_ids.is_empty() {
             return Err("no images specified".to_string());
+        }
+        if image_ids.len() > MAX_TRASH_IMAGES_BATCH {
+            return Err(format!(
+                "too many images specified (max {MAX_TRASH_IMAGES_BATCH})"
+            ));
         }
 
         let mut unique_ids: Vec<&str> = Vec::with_capacity(image_ids.len());
