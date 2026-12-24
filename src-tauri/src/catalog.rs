@@ -1271,8 +1271,8 @@ impl CatalogService {
                     .into_iter()
                     .map(|item| {
                         let img_id = CompactImageId::from_hash_input(&format!(
-                            "{temp_id_scope}:{archive_name}::{}",
-                            item.internal_name
+                            "{temp_id_scope}:{archive_name}#{}",
+                            item.entry_index
                         ));
                         StoredImage {
                             id: img_id,
@@ -2853,6 +2853,12 @@ impl CatalogService {
                 ScannedFolderFingerprint {
                     folder_id: dir.folder_id.clone(),
                     fingerprint: compute_folder_fingerprint(&parts),
+                    folder_name: dir.name.clone(),
+                    images: dir
+                        .images
+                        .iter()
+                        .map(|img| (img.id.to_string_id(), img.name.to_string()))
+                        .collect(),
                 }
             })
             .collect();
@@ -3834,8 +3840,8 @@ fn scan_dirs_bfs_limited(
                     .into_iter()
                     .map(|item| {
                         let img_id = CompactImageId::from_hash_input(&format!(
-                            "{library_id}:{arc_rel}::{}",
-                            item.internal_name
+                            "{library_id}:{arc_rel}#{}",
+                            item.entry_index
                         ));
                         StoredImage {
                             id: img_id,
