@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "shiori"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "image",
  "minisign-verify",
