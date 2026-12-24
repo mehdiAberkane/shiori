@@ -87,6 +87,8 @@ pub struct FolderMetadata {
     pub bookmarks: Vec<PageBookmark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_cover_image_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_cover_image_name: Option<String>,
     #[serde(default)]
     pub updated_at_ms: u64,
 }
@@ -102,6 +104,7 @@ impl FolderMetadata {
             rating: None,
             bookmarks: Vec::new(),
             custom_cover_image_id: None,
+            custom_cover_image_name: None,
             updated_at_ms: now_ms,
         }
     }
@@ -124,6 +127,56 @@ fn rebind_folder_metadata_id(record: &mut FolderMetadata, new_folder_id: &str) {
     for bm in &mut record.bookmarks {
         bm.folder_id = new_folder_id.to_string();
     }
+}
+
+/// Remaps `custom_cover_image_id` (via filename) and updates bookmark `folder_name` +
+/// `image_id` (via `page_index`) when a folder is scanned or migrated after a rename/move (SHI-98).
+fn reconcile_record_image_refs(
+    record: &mut FolderMetadata,
+    item: &ScannedFolderFingerprint,
+) -> bool {
+    let mut changed = false;
+
+    if !item.images.is_empty() {
+        // Populate or remap custom cover image ID using its filename
+        if let Some(ref cover_id) = record.custom_cover_image_id {
+            if let Some((_, name)) = item.images.iter().find(|(id, _)| id == cover_id) {
+                if record.custom_cover_image_name.as_deref() != Some(name.as_str()) {
+                    record.custom_cover_image_name = Some(name.clone());
+                    changed = true;
+                }
+            } else if let Some(ref cover_name) = record.custom_cover_image_name
+                && let Some((new_id, _)) = item.images.iter().find(|(_, name)| name == cover_name)
+                && record.custom_cover_image_id.as_deref() != Some(new_id.as_str())
+            {
+                record.custom_cover_image_id = Some(new_id.clone());
+                changed = true;
+            }
+        }
+
+        // Update bookmark folder_name and image_id for each bookmarked page
+        for bm in &mut record.bookmarks {
+            if !item.folder_name.is_empty() && bm.folder_name != item.folder_name {
+                bm.folder_name.clone_from(&item.folder_name);
+                changed = true;
+            }
+            if let Some((new_img_id, _)) = item.images.get(bm.page_index)
+                && bm.image_id != *new_img_id
+            {
+                bm.image_id.clone_from(new_img_id);
+                changed = true;
+            }
+        }
+    } else if !item.folder_name.is_empty() {
+        for bm in &mut record.bookmarks {
+            if bm.folder_name != item.folder_name {
+                bm.folder_name.clone_from(&item.folder_name);
+                changed = true;
+            }
+        }
+    }
+
+    changed
 }
 
 /// Merges an orphaned or relocated `old` metadata record into `dst` without losing
@@ -190,6 +243,8 @@ pub struct ImageFingerprintPart<'a> {
 pub struct ScannedFolderFingerprint {
     pub folder_id: String,
     pub fingerprint: Option<String>,
+    pub folder_name: String,
+    pub images: Vec<(String, String)>,
 }
 
 /// Computes a deterministic, path-independent fingerprint (`fp_<24 hex>`) from a folder's
@@ -241,6 +296,7 @@ struct MetadataState {
     folders: HashMap<String, FolderMetadata>,
     preferences: HashMap<String, serde_json::Value>,
     known_fingerprints: HashMap<String, String>,
+    known_images_by_folder: HashMap<String, Vec<(String, String)>>,
     dirty: bool,
     last_flush: Instant,
     writes_blocked: bool,
@@ -364,6 +420,7 @@ impl MetadataStore {
             folders: loaded.folders,
             preferences: loaded.preferences,
             known_fingerprints: HashMap::new(),
+            known_images_by_folder: HashMap::new(),
             dirty: loaded.needs_initial_save,
             last_flush: Instant::now()
                 .checked_sub(coalesce_interval)
@@ -800,8 +857,16 @@ impl MetadataStore {
             .filter(|id| !id.is_empty());
         let updated = {
             let mut guard = self.state.write().expect("metadata lock poisoned");
+            let known_cover_name = cleaned.as_ref().and_then(|cid| {
+                guard
+                    .known_images_by_folder
+                    .get(folder_id)
+                    .and_then(|imgs| imgs.iter().find(|(id, _)| id == cid))
+                    .map(|(_, name)| name.clone())
+            });
             let record = guard.get_or_create_folder(folder_id, now);
             record.custom_cover_image_id = cleaned;
+            record.custom_cover_image_name = known_cover_name;
             record.updated_at_ms = now;
             let snapshot = record.clone();
             if !record.is_meaningful() {
@@ -972,20 +1037,27 @@ impl MetadataStore {
         {
             let mut guard = self.state.write().expect("metadata lock poisoned");
 
-            // Step 1: cache known fingerprints for all scanned folders (SHI-84) and refresh
-            // stored fingerprints for already-known folder_ids
+            // Step 1: cache known fingerprints & image maps for all scanned folders (SHI-84, SHI-98)
+            // and refresh stored fingerprints + image references for already-known folder_ids
             for item in scanned {
                 if let Some(ref fp) = item.fingerprint {
                     guard
                         .known_fingerprints
                         .insert(item.folder_id.clone(), fp.clone());
                 }
-                if let Some(record) = guard.folders.get_mut(&item.folder_id)
-                    && item.fingerprint.is_some()
-                    && record.fingerprint != item.fingerprint
-                {
-                    record.fingerprint.clone_from(&item.fingerprint);
-                    changed = true;
+                if !item.images.is_empty() {
+                    guard
+                        .known_images_by_folder
+                        .insert(item.folder_id.clone(), item.images.clone());
+                }
+                if let Some(record) = guard.folders.get_mut(&item.folder_id) {
+                    if item.fingerprint.is_some() && record.fingerprint != item.fingerprint {
+                        record.fingerprint.clone_from(&item.fingerprint);
+                        changed = true;
+                    }
+                    if reconcile_record_image_refs(record, item) {
+                        changed = true;
+                    }
                 }
             }
 
@@ -1019,8 +1091,10 @@ impl MetadataStore {
                 if let Some(mut old_record) = guard.folders.remove(&old_id) {
                     if let Some(existing) = guard.folders.get_mut(&item.folder_id) {
                         merge_folder_metadata(existing, old_record);
+                        reconcile_record_image_refs(existing, item);
                     } else {
                         rebind_folder_metadata_id(&mut old_record, &item.folder_id);
+                        reconcile_record_image_refs(&mut old_record, item);
                         guard.folders.insert(item.folder_id.clone(), old_record);
                     }
                     migrated += 1;
@@ -1355,6 +1429,7 @@ fn load_or_migrate(metadata_path: &Path, legacy_progress_path: &Path) -> LoadOut
                             rating: None,
                             bookmarks: Vec::new(),
                             custom_cover_image_id: None,
+                            custom_cover_image_name: None,
                             updated_at_ms: updated_at,
                         },
                     );
@@ -1685,6 +1760,8 @@ mod tests {
             &[ScannedFolderFingerprint {
                 folder_id: "fld_old".to_string(),
                 fingerprint: Some(fp.clone()),
+                folder_name: "Old Folder".to_string(),
+                images: Vec::new(),
             }],
             &active_initial,
         );
@@ -1697,6 +1774,8 @@ mod tests {
             &[ScannedFolderFingerprint {
                 folder_id: "fld_renamed".to_string(),
                 fingerprint: Some(fp),
+                folder_name: "Renamed Folder".to_string(),
+                images: Vec::new(),
             }],
             &active_after_rename,
         );
@@ -2146,6 +2225,8 @@ mod tests {
             &[ScannedFolderFingerprint {
                 folder_id: "fld_old".to_string(),
                 fingerprint: fp.clone(),
+                folder_name: "Old".to_string(),
+                images: Vec::new(),
             }],
             &active1,
         );
@@ -2168,6 +2249,8 @@ mod tests {
             &[ScannedFolderFingerprint {
                 folder_id: "fld_new".to_string(),
                 fingerprint: fp,
+                folder_name: "New".to_string(),
+                images: Vec::new(),
             }],
             &active2,
         );
@@ -2254,5 +2337,71 @@ mod tests {
             .set_read_status("fld_done", 20, false)
             .expect("mark unread");
         assert!(cleared.is_none());
+    }
+
+    #[test]
+    fn reconcile_migrates_custom_cover_and_bookmark_image_ids_on_rename() {
+        let dir = tempdir().expect("tempdir");
+        let store =
+            MetadataStore::with_coalesce_interval(dir.path(), Duration::ZERO).expect("init store");
+
+        let fp = Some("fp_rename_cover_bm_123456".to_string());
+        let old_images = vec![
+            ("img_old_1".to_string(), "01.png".to_string()),
+            ("img_old_2".to_string(), "02.png".to_string()),
+            ("img_old_3".to_string(), "03.png".to_string()),
+        ];
+        let active1: HashSet<String> = ["fld_old".to_string()].into_iter().collect();
+        store.reconcile_folders(
+            &[ScannedFolderFingerprint {
+                folder_id: "fld_old".to_string(),
+                fingerprint: fp.clone(),
+                folder_name: "Chapitre 1".to_string(),
+                images: old_images,
+            }],
+            &active1,
+        );
+
+        // User sets custom cover to 03.png and bookmarks page 1 (02.png)
+        store
+            .set_custom_cover("fld_old", Some("img_old_3".to_string()))
+            .expect("custom cover");
+        store
+            .upsert_bookmark(PageBookmark {
+                library_id: "lib_1".to_string(),
+                folder_id: "fld_old".to_string(),
+                folder_name: "Chapitre 1".to_string(),
+                page_index: 1,
+                image_id: "img_old_2".to_string(),
+                note: Some("Scene cle".to_string()),
+                created_at_ms: 0,
+            })
+            .expect("bookmark");
+
+        // Folder is renamed -> new folder_id + new image_ids for same filenames
+        let new_images = vec![
+            ("img_new_1".to_string(), "01.png".to_string()),
+            ("img_new_2".to_string(), "02.png".to_string()),
+            ("img_new_3".to_string(), "03.png".to_string()),
+        ];
+        let active2: HashSet<String> = ["fld_new".to_string()].into_iter().collect();
+        let migrated = store.reconcile_folders(
+            &[ScannedFolderFingerprint {
+                folder_id: "fld_new".to_string(),
+                fingerprint: fp,
+                folder_name: "Chapitre 1 Renomme".to_string(),
+                images: new_images,
+            }],
+            &active2,
+        );
+        assert_eq!(migrated, 1);
+
+        let meta = store.get_folder_metadata("fld_new").expect("migrated meta");
+        assert_eq!(meta.custom_cover_image_id.as_deref(), Some("img_new_3"));
+        assert_eq!(meta.custom_cover_image_name.as_deref(), Some("03.png"));
+        assert_eq!(meta.bookmarks.len(), 1);
+        assert_eq!(meta.bookmarks[0].folder_id, "fld_new");
+        assert_eq!(meta.bookmarks[0].folder_name, "Chapitre 1 Renomme");
+        assert_eq!(meta.bookmarks[0].image_id, "img_new_2");
     }
 }
