@@ -21,6 +21,12 @@ You will receive an initial acknowledgement within **7 days**, and we will coord
 
 ## Verifying Official Releases
 
-All official Windows installers (`.exe` NSIS and `.msi`) and the CycloneDX SBOM published on GitHub Releases include:
-- `SHA256SUMS.txt` checksums (and Minisign signature verification for in-app updates).
+All official Windows installers (`.exe` NSIS and `.msi`) and the CycloneDX SBOM (`Shiori_<version>_sbom.cdx.json`) published on GitHub Releases include:
+- `SHA256SUMS.txt` checksums covering the `.exe`, `.msi`, and SBOM, signed as `SHA256SUMS.txt.minisig`.
+- Minisign verification (requires **minisign 2.x**) against Shiori's official release public key:
+
+```bash
+minisign -Vm SHA256SUMS.txt -P U0wmizR3SYD6so/piyrNioSx9+Uw+lROT1Ptz+eRK2ai3i6hd3BoYw6T
+```
+
 - Signed GitHub Actions SLSA build provenance attestations verifiable via `gh attestation verify`.
