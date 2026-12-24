@@ -498,4 +498,27 @@ describe("App folder navigation history", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: /Relire/i })).toBeTruthy();
   });
+
+  it("flushes pending reading progress immediately on pagehide without waiting for debounce (SHI-91)", async () => {
+    const updateSpy = vi.spyOn(backend, "updateReadingProgress");
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Open One Piece -> Chapitre 1 (3 pages) and open viewer
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    const ch1Btn = await screen.findByRole("button", { name: /^Chapitre 1\b/i });
+    fireEvent.click(ch1Btn);
+    fireEvent.click(await screen.findByRole("button", { name: /Lire le chapitre/i }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    // Turn to page 2 -> debounce timer hasn't fired yet
+    fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+    expect(screen.getByText("2 / 3")).toBeTruthy();
+
+    // Simulate window closing via pagehide -> must flush immediately
+    fireEvent(window, new Event("pagehide"));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(expect.any(String), 1, 3);
+    });
+  });
 });
