@@ -219,6 +219,8 @@ export function App() {
   const [progressByFolder, setProgressByFolder] = useState<
     Record<string, ReadingProgress>
   >({});
+  const progressByFolderRef = useRef(progressByFolder);
+  progressByFolderRef.current = progressByFolder;
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -683,7 +685,13 @@ export function App() {
       }
       // Defer React state update in App until viewer closes (or chapter changes) so
       // turning pages inside ImageViewer triggers zero App / sidebar / grid re-renders (SHI-52).
-      const completed = pageIndex + 1 >= totalPages;
+      // Preserve sticky `completed` status when re-opening a finished chapter (SHI-90).
+      const wasCompleted = Boolean(
+        progressByFolderRef.current[folderId]?.completed ||
+          (lastViewerProgressRef.current?.folderId === folderId &&
+            lastViewerProgressRef.current.completed),
+      );
+      const completed = wasCompleted || pageIndex + 1 >= totalPages;
       lastViewerProgressRef.current = {
         folderId,
         lastPageIndex: pageIndex,
