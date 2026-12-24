@@ -102,17 +102,22 @@ export function VirtualizedGrid<T>({
     return () => observer.disconnect();
   }, [defaultViewportHeight]);
 
-  // Restore exact scrollTop synchronously when mounting or switching scrollKey (SHI-75)
+  const initialScrollTopRef = useRef(initialScrollTop);
+  initialScrollTopRef.current = initialScrollTop;
+  const rowHeightRef = useRef(rowHeight);
+  rowHeightRef.current = rowHeight;
+
+  // Restore exact scrollTop synchronously ONLY when mounting or switching scrollKey (SHI-75, SHI-117)
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const targetTop = Math.max(0, initialScrollTop);
+    const targetTop = Math.max(0, initialScrollTopRef.current);
     isRestoringScrollRef.current = true;
     el.scrollTop = targetTop;
     isRestoringScrollRef.current = false;
-    const nextRow = Math.floor(targetTop / rowHeight);
+    const nextRow = Math.floor(targetTop / rowHeightRef.current);
     setFirstVisibleRow((prev) => (prev === nextRow ? prev : nextRow));
-  }, [scrollKey, initialScrollTop, rowHeight]);
+  }, [scrollKey]);
 
   useEffect(() => {
     const el = scrollRef.current;

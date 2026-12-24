@@ -648,9 +648,9 @@ export function App() {
     );
   }, []);
 
-  const initialFolderScrollTop = readScrollPosition(
-    folderScrollMemoryRef.current,
-    folderScrollKey,
+  const initialFolderScrollTop = useMemo(
+    () => readScrollPosition(folderScrollMemoryRef.current, folderScrollKey),
+    [folderScrollKey],
   );
 
   const handleImageGridScroll = useCallback((top: number) => {
@@ -661,9 +661,9 @@ export function App() {
     );
   }, []);
 
-  const initialImageScrollTop = readScrollPosition(
-    folderScrollMemoryRef.current,
-    imageScrollKey,
+  const initialImageScrollTop = useMemo(
+    () => readScrollPosition(folderScrollMemoryRef.current, imageScrollKey),
+    [imageScrollKey],
   );
 
   const favoritesInLibraryCount = useMemo(
@@ -3479,6 +3479,46 @@ export function App() {
     ? (folderIndex.byId.get(currentFolder.parentId) ?? null)
     : null;
 
+  const handleViewerSessionChange = useCallback(
+    (session: ViewerSessionState) => {
+      viewerSessionRef.current = session;
+    },
+    [],
+  );
+
+  const handleViewerQuickCopyImage = useCallback(
+    (img: ImageEntry) => {
+      void handleQuickCopyImage(img);
+    },
+    [handleQuickCopyImage],
+  );
+
+  const handleViewerToggleBookmark = useCallback(
+    (idx: number, img: ImageEntry) => {
+      void handleToggleBookmark(idx, img);
+    },
+    [handleToggleBookmark],
+  );
+
+  const handleViewerUpdateBookmarkNote = useCallback(
+    (idx: number, img: ImageEntry, note: string) => {
+      void handleUpdateBookmarkNote(idx, img, note);
+    },
+    [handleUpdateBookmarkNote],
+  );
+
+  const handleViewerPreviousChapter = useCallback(() => {
+    if (previousReadableChapter) {
+      void openChapterInViewer(previousReadableChapter, true);
+    }
+  }, [openChapterInViewer, previousReadableChapter]);
+
+  const handleViewerNextChapter = useCallback(() => {
+    if (nextReadableChapter) {
+      void openChapterInViewer(nextReadableChapter, false);
+    }
+  }, [nextReadableChapter, openChapterInViewer]);
+
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
       <LibrarySidebar
@@ -4201,31 +4241,23 @@ export function App() {
           initialWebtoonAutoAdvance={
             viewerSessionRef.current?.webtoonAutoAdvance ?? false
           }
-          onSessionChange={(session) => {
-            viewerSessionRef.current = session;
-          }}
+          onSessionChange={handleViewerSessionChange}
           prefetchEnabled={appSettings.prefetchEnabled}
           prefetchBudgetMb={appSettings.prefetchBudgetMb}
-          onQuickCopyImage={(img) => void handleQuickCopyImage(img)}
+          onQuickCopyImage={handleViewerQuickCopyImage}
           customShortcuts={customShortcuts}
           bookmarks={currentFolderBookmarks}
-          onToggleBookmark={(idx, img) => void handleToggleBookmark(idx, img)}
-          onUpdateBookmarkNote={(idx, img, note) =>
-            void handleUpdateBookmarkNote(idx, img, note)
-          }
+          onToggleBookmark={handleViewerToggleBookmark}
+          onUpdateBookmarkNote={handleViewerUpdateBookmarkNote}
           onClose={handleCloseViewer}
           onPageChange={handleActiveViewerPageChange}
           previousChapterName={previousReadableChapter?.name ?? null}
           nextChapterName={nextReadableChapter?.name ?? null}
           onPreviousChapter={
-            previousReadableChapter
-              ? () => void openChapterInViewer(previousReadableChapter, true)
-              : undefined
+            previousReadableChapter ? handleViewerPreviousChapter : undefined
           }
           onNextChapter={
-            nextReadableChapter
-              ? () => void openChapterInViewer(nextReadableChapter, false)
-              : undefined
+            nextReadableChapter ? handleViewerNextChapter : undefined
           }
         />
       )}
