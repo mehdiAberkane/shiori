@@ -1240,8 +1240,14 @@ impl CatalogService {
             });
         }
 
-        // 2. Open as an ephemeral temporary session (not persisted to libraries.json)
+        // 2. Open as an ephemeral temporary session (not persisted to libraries.json).
+        // Derive a canonical-path-scoped ID prefix so two distinct external folders never
+        // share the same folder/image IDs or overwrite each other's reading progress (SHI-96).
         self.dismiss_temporary_session();
+        let temp_id_scope = hash_prefixed_id(
+            "tmp",
+            &target.root_dir.to_string_lossy().to_ascii_lowercase(),
+        );
 
         let (display_name, scanned_dirs, promotable_root) =
             if let Some(ref archive_name) = target.target_archive_name {
@@ -1265,7 +1271,7 @@ impl CatalogService {
                     .into_iter()
                     .map(|item| {
                         let img_id = CompactImageId::from_hash_input(&format!(
-                            "{TEMP_SESSION_LIBRARY_ID}:{archive_name}::{}",
+                            "{temp_id_scope}:{archive_name}::{}",
                             item.internal_name
                         ));
                         StoredImage {
@@ -1282,8 +1288,7 @@ impl CatalogService {
                         }
                     })
                     .collect();
-                let folder_id =
-                    hash_prefixed_id("fld", &format!("{TEMP_SESSION_LIBRARY_ID}:{archive_name}"));
+                let folder_id = hash_prefixed_id("fld", &format!("{temp_id_scope}:{archive_name}"));
                 let dir = ScannedDir {
                     folder_id,
                     name: archive_name.clone(),
@@ -1312,17 +1317,36 @@ impl CatalogService {
                     // Single image opened from Explorer: scan ONLY direct images in the
                     // parent directory without recursing into subfolders or inspecting archives.
                     let flat_dir = scan_single_dir_flat_images_only(
-                        TEMP_SESSION_LIBRARY_ID,
+                        &temp_id_scope,
                         &target.root_dir,
                         root_modified_ms,
                     );
                     (folder_name, vec![flat_dir], Some(target.root_dir.clone()))
                 } else {
-                    let (dirs, _has_more) = scan_dirs_bfs_limited(
-                        TEMP_SESSION_LIBRARY_ID,
+                    // Full parallel recursive scan so external folders with >30 subfolders
+                    // are never truncated (SHI-96).
+                    let empty_dir_cache = HashMap::new();
+                    let empty_images = HashMap::new();
+                    let discovered = AtomicUsize::new(1);
+                    let scanned = AtomicUsize::new(0);
+                    let changed_counter = AtomicUsize::new(0);
+                    let noop = |_: ScanProgressEvent| {};
+                    let scan_ctx = RecursiveScanCtx {
+                        library_id: &temp_id_scope,
+                        library_name: &folder_name,
+                        prev_dir_cache: &empty_dir_cache,
+                        prev_images_by_folder: &empty_images,
+                        discovered_counter: &discovered,
+                        scanned_counter: &scanned,
+                        any_content_changed: &changed_counter,
+                        on_progress: &noop,
+                    };
+                    let dirs = scan_dir_recursive_par(
+                        &scan_ctx,
                         &target.root_dir,
+                        String::new(),
                         root_modified_ms,
-                        INITIAL_FAST_LOAD_FOLDER_LIMIT + 1,
+                        0,
                     );
                     (folder_name, dirs, Some(target.root_dir.clone()))
                 }
@@ -1377,7 +1401,13 @@ impl CatalogService {
         let folder = folders
             .iter()
             .find(|f| f.relative_path == desired_rel)
-            .or_else(|| folders.first())?;
+            .or_else(|| {
+                if library_id == TEMP_SESSION_LIBRARY_ID {
+                    folders.first()
+                } else {
+                    None
+                }
+            })?;
         let page_index = target_image_name.and_then(|img_name| {
             let needle = img_name.to_ascii_lowercase();
             guard
@@ -6446,5 +6476,89 @@ mod tests {
         );
         assert!(service.list_libraries().is_empty());
         assert!(!library_index_path(&data_dir, &lib_id).exists());
+    }
+
+    #[test]
+    fn external_open_uses_distinct_ids_scans_all_subfolders_and_rescans_registered_lib() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+
+        // 1. Two distinct external folders must get distinct folder IDs (no mixed progress)
+        let ext_a = workspace.path().join("ExtA");
+        let ext_b = workspace.path().join("ExtB");
+        fs::create_dir_all(&ext_a).expect("ext_a");
+        fs::create_dir_all(&ext_b).expect("ext_b");
+        write_tiny_png(&ext_a.join("01.png"));
+        write_tiny_png(&ext_b.join("01.png"));
+
+        // 2. External folder with 35 subfolders (> 30) must expose all 35 subfolders
+        let ext_many = workspace.path().join("ExtMany");
+        for i in 1..=35 {
+            let sub = ext_many.join(format!("Ch_{i:02}"));
+            fs::create_dir_all(&sub).expect("sub");
+            write_tiny_png(&sub.join("01.png"));
+        }
+
+        // 3. Registered library where a new folder is created after initial scan
+        let lib_root = workspace.path().join("RegLib");
+        let existing_ch = lib_root.join("OldChapter");
+        fs::create_dir_all(&existing_ch).expect("old");
+        write_tiny_png(&existing_ch.join("01.png"));
+
+        let service = CatalogService::new(
+            data_dir,
+            Box::new(QueuePicker::new(vec![Some(lib_root.clone())])),
+        )
+        .expect("init");
+        let _added = service
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+
+        let ev_a = service
+            .open_external_target(
+                &crate::external_open::validate_external_open_arg(&ext_a.to_string_lossy())
+                    .expect("valid A"),
+            )
+            .expect("open A");
+        let ev_b = service
+            .open_external_target(
+                &crate::external_open::validate_external_open_arg(&ext_b.to_string_lossy())
+                    .expect("valid B"),
+            )
+            .expect("open B");
+        assert_ne!(
+            ev_a.folder_id, ev_b.folder_id,
+            "two distinct external folders must never share the same folder_id"
+        );
+
+        let ev_many = service
+            .open_external_target(
+                &crate::external_open::validate_external_open_arg(&ext_many.to_string_lossy())
+                    .expect("valid many"),
+            )
+            .expect("open many");
+        let many_folders = service
+            .list_library_folders(&ev_many.library_id)
+            .expect("many folders");
+        assert_eq!(
+            many_folders.len(),
+            36,
+            "root + all 35 subfolders must be indexed without truncation at 30"
+        );
+
+        // Create a brand-new folder inside the registered library without rescanning
+        let new_ch = lib_root.join("BrandNewChapter");
+        fs::create_dir_all(&new_ch).expect("new_ch");
+        write_tiny_png(&new_ch.join("01.png"));
+
+        let ev_reg = service
+            .open_external_target(
+                &crate::external_open::validate_external_open_arg(&new_ch.to_string_lossy())
+                    .expect("valid new_ch"),
+            )
+            .expect("open new_ch in registered library");
+        assert!(!ev_reg.is_temporary);
+        assert_eq!(ev_reg.display_name, "BrandNewChapter");
     }
 }
