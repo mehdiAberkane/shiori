@@ -11,6 +11,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { Modal } from "./Modal";
 import type { FolderEntry, ImageEntry } from "../types/catalog";
 
 export function isArchiveFolderName(name: string): boolean {
@@ -228,16 +229,15 @@ export function RenameFolderDialog({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Renommer ${folder.name}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+    <Modal
+      ariaLabel={`Renommer ${folder.name}`}
+      onClose={onCancel}
+      initialFocusRef={inputRef}
+      closeOnBackdrop={false}
     >
       <form
         onSubmit={(e) => {
@@ -286,7 +286,7 @@ export function RenameFolderDialog({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -308,15 +308,14 @@ export function TrashConfirmDialog({
   const totalImages = allFolders.reduce((acc, f) => acc + f.totalImageCount, 0);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={
+    <Modal
+      ariaLabel={
         isBatch
           ? `Mettre ${allFolders.length} dossiers à la corbeille`
           : `Mettre ${folder.name} à la corbeille`
       }
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      onClose={onCancel}
+      closeOnBackdrop={false}
     >
       <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
         <div className="flex items-center justify-between">
@@ -381,6 +380,7 @@ export function TrashConfirmDialog({
           </button>
           <button
             type="button"
+            data-autofocus="true"
             onClick={onConfirm}
             className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
           >
@@ -388,7 +388,7 @@ export function TrashConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -404,17 +404,10 @@ export function QuickCopyConflictDialog({
   onConfirm,
 }: QuickCopyConflictDialogProps) {
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Confirmer la copie rapide de ${existingName}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          onCancel();
-        }
-      }}
+    <Modal
+      ariaLabel={`Confirmer la copie rapide de ${existingName}`}
+      onClose={onCancel}
+      closeOnBackdrop={false}
     >
       <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
         <div className="flex items-center justify-between">
@@ -445,6 +438,7 @@ export function QuickCopyConflictDialog({
           </button>
           <button
             type="button"
+            data-autofocus="true"
             onClick={onConfirm}
             className="rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-500"
           >
@@ -452,7 +446,7 @@ export function QuickCopyConflictDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -472,21 +466,14 @@ export function TrashImagesConfirmDialog({
   const first = images[0];
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={
+    <Modal
+      ariaLabel={
         isBatch
           ? `Mettre ${images.length} images à la corbeille`
           : `Mettre ${first.name} à la corbeille`
       }
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          onCancel();
-        }
-      }}
+      onClose={onCancel}
+      closeOnBackdrop={false}
     >
       <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
         <div className="flex items-center justify-between">
@@ -539,6 +526,7 @@ export function TrashImagesConfirmDialog({
           </button>
           <button
             type="button"
+            data-autofocus="true"
             onClick={onConfirm}
             className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
           >
@@ -546,6 +534,6 @@ export function TrashImagesConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
