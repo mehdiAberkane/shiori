@@ -338,4 +338,50 @@ describe("ImageViewer", () => {
     expect(screen.getByText("15 / 40")).toBeTruthy();
     expect(reportedPages).not.toContain(0);
   });
+
+  it("restores actual window fullscreen state on remount (chapter switch) so Escape exits fullscreen instead of leaving it orphaned (SHI-89)", async () => {
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <ImageViewer
+        folderName="Chapitre 1"
+        images={sampleImages}
+        initialIndex={0}
+        onClose={onClose}
+      />,
+    );
+
+    // Enter fullscreen
+    fireEvent.click(screen.getByRole("button", { name: "Plein écran" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("dialog").getAttribute("data-fullscreen"),
+      ).toBe("true");
+    });
+
+    // Remount viewer (simulating switching to Chapitre 2 while in fullscreen)
+    unmount();
+    render(
+      <ImageViewer
+        folderName="Chapitre 2"
+        images={sampleImages}
+        initialIndex={0}
+        onClose={onClose}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("dialog").getAttribute("data-fullscreen"),
+      ).toBe("true");
+    });
+
+    // First Escape must exit fullscreen without closing the viewer
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("dialog").getAttribute("data-fullscreen"),
+      ).toBe("false");
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

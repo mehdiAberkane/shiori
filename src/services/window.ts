@@ -1,8 +1,20 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+let logicalFullscreen = false;
+
+export async function getWindowFullscreen(): Promise<boolean> {
+  if (typeof document !== "undefined" && document.fullscreenElement) {
+    logicalFullscreen = true;
+    return true;
+  }
+  return logicalFullscreen;
+}
+
 export async function setWindowFullscreen(enabled: boolean): Promise<boolean> {
   if (isTauri()) {
-    return invoke<boolean>("set_window_fullscreen", { enabled });
+    const actual = await invoke<boolean>("set_window_fullscreen", { enabled });
+    logicalFullscreen = actual;
+    return actual;
   }
 
   if (typeof document !== "undefined") {
@@ -21,5 +33,6 @@ export async function setWindowFullscreen(enabled: boolean): Promise<boolean> {
     }
   }
 
+  logicalFullscreen = enabled;
   return enabled;
 }

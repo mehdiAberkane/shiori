@@ -521,4 +521,79 @@ describe("App folder navigation history", () => {
       expect(updateSpy).toHaveBeenCalledWith(expect.any(String), 1, 3);
     });
   });
+
+  it("persists progress, updates UI state and exits fullscreen when closing viewer via mouse Back button (SHI-89)", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Open One Piece -> Chapitre 1 (3 pages)
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    const ch1Btn = await screen.findByRole("button", { name: /^Chapitre 1\b/i });
+    fireEvent.click(ch1Btn);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Lire le chapitre/i }),
+    );
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    // Go to page 2 and enter fullscreen
+    fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+    expect(screen.getByText("2 / 3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Plein écran" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("dialog").getAttribute("data-fullscreen"),
+      ).toBe("true");
+    });
+
+    // Close viewer via mouse side Back button (button === 3)
+    fireEvent.mouseUp(window, { button: 3 });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // Progress must be reflected in the UI immediately ("Reprendre")
+    expect(
+      await screen.findByRole("button", { name: /Reprendre/i }),
+    ).toBeTruthy();
+    // Window fullscreen state must have been exited
+    const { getWindowFullscreen } = await import("./services/window");
+    await waitFor(async () => {
+      expect(await getWindowFullscreen()).toBe(false);
+    });
+  });
+
+  it("commits chapter progress to UI state when chaining chapters in the viewer (SHI-89)", async () => {
+    render(<App />);
+    await waitForLoadedExplorer();
+
+    // Open One Piece -> Chapitre 1 (3 pages) and read to last page
+    fireEvent.click(screen.getAllByRole("button", { name: /^One Piece\b/i })[0]);
+    const ch1Btn = await screen.findByRole("button", { name: /^Chapitre 1\b/i });
+    fireEvent.click(ch1Btn);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Lire le chapitre/i }),
+    );
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+    fireEvent.click(screen.getByRole("button", { name: "Page suivante" }));
+    expect(screen.getByText("3 / 3")).toBeTruthy();
+
+    // Chain to Chapitre 2 directly from the viewer
+    fireEvent.click(screen.getByRole("button", { name: /Chapitre suivant/i }));
+    expect(await screen.findByText("1 / 2")).toBeTruthy();
+
+    // Close viewer and navigate back to Chapitre 1: it must already show as read ("Relire" & "Marquer comme non lu")
+    fireEvent.click(screen.getByRole("button", { name: /Retour/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /^Chapitre 1\b/i })[0],
+    );
+    expect(
+      await screen.findByRole("button", { name: /Marquer comme non lu/i }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Relire/i })).toBeTruthy();
+  });
 });

@@ -71,7 +71,7 @@ import {
   getViewImageUrl,
 } from "../services/backend";
 import { computeTargetDisplayWidth } from "../lib/viewerScale";
-import { setWindowFullscreen } from "../services/window";
+import { getWindowFullscreen, setWindowFullscreen } from "../services/window";
 import type { ImageEntry, PageBookmark } from "../types/catalog";
 import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
 import {
@@ -333,11 +333,16 @@ export function ImageViewer({
   const cache = prefetchCache ?? ownedCacheRef.current!;
 
   useEffect(() => {
-    if (!defaultOpenFullscreen) return;
     let active = true;
-    void setWindowFullscreen(true).then(() => {
-      if (active) setIsFullscreen(true);
-    });
+    if (defaultOpenFullscreen) {
+      void setWindowFullscreen(true).then((actual) => {
+        if (active) setIsFullscreen(actual);
+      });
+    } else {
+      void getWindowFullscreen().then((actual) => {
+        if (active && actual) setIsFullscreen(true);
+      });
+    }
     return () => {
       active = false;
     };
