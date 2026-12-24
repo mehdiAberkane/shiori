@@ -269,6 +269,45 @@ pub fn get_or_create_thumbnail(
     )
 }
 
+/// Fast existence check for a cached thumbnail without reading or decompressing source files.
+#[must_use]
+pub fn has_cached_thumbnail(
+    cache_dir: &Path,
+    image_id: &str,
+    size_bytes: u64,
+    modified_ms: u64,
+    size: ThumbnailSize,
+) -> bool {
+    let stem = cache_stem_for(image_id, size_bytes, modified_ms, size);
+    let shard_dir = sharded_cache_dir(cache_dir, &stem);
+    let jpg_ok = fs::metadata(shard_dir.join(format!("{stem}.jpg")))
+        .map(|m| m.len() > 0)
+        .unwrap_or(false);
+    if jpg_ok {
+        return true;
+    }
+    fs::metadata(shard_dir.join(format!("{stem}.webp")))
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+}
+
+/// Rate-limited wrapper around [`enforce_cache_size_limit`] running at most once per minute.
+pub fn enforce_cache_size_limit_throttled(thumbnails_root: &Path, max_bytes: u64) -> usize {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static LAST_PURGE: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    let lock = LAST_PURGE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        let now = Instant::now();
+        if guard.is_some_and(|last| now.duration_since(last) < Duration::from_secs(60)) {
+            return 0;
+        }
+        *guard = Some(now);
+    }
+    enforce_cache_size_limit(thumbnails_root, max_bytes)
+}
+
 /// Fast-path disk cache lookup that bypasses any generation queue or concurrency semaphore.
 #[must_use]
 pub fn try_read_cached_thumbnail(
