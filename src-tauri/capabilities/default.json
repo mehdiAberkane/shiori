@@ -24,6 +24,7 @@
     "allow-list-folder-metadata",
     "allow-set-folder-tags",
     "allow-set-folder-rating",
+    "allow-set-folder-custom-cover",
     "allow-list-tag-colors",
     "allow-set-tag-color",
     "allow-detect-image-margins",
@@ -32,6 +33,7 @@
     "allow-remove-bookmark",
     "allow-rename-folder",
     "allow-trash-folder",
+    "allow-trash-images",
     "allow-copy-or-move-folder",
     "allow-export-folder-via-dialog",
     "allow-get-quick-copy-destination",
@@ -49,6 +51,13 @@
     "allow-set-window-fullscreen",
     "allow-take-pending-external-open",
     "allow-promote-temporary-session",
-    "allow-dismiss-temporary-session"
+    "allow-dismiss-temporary-session",
+    "allow-cancel-pending-views",
+    "allow-get-folder-comic-info",
+    "allow-export-reading-data-via-dialog",
+    "allow-import-reading-data-via-dialog",
+    "allow-find-duplicate-folders",
+    "allow-convert-folder-to-cbz-via-dialog",
+    "allow-extract-archive-folder-via-dialog"
   ]
 }

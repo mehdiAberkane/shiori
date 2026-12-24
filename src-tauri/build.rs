@@ -16,6 +16,7 @@ fn main() {
         "list_folder_metadata",
         "set_folder_tags",
         "set_folder_rating",
+        "set_folder_custom_cover",
         "list_tag_colors",
         "set_tag_color",
         "detect_image_margins",
@@ -24,6 +25,7 @@ fn main() {
         "remove_bookmark",
         "rename_folder",
         "trash_folder",
+        "trash_images",
         "copy_or_move_folder",
         "export_folder_via_dialog",
         "get_quick_copy_destination",
@@ -42,6 +44,13 @@ fn main() {
         "take_pending_external_open",
         "promote_temporary_session",
         "dismiss_temporary_session",
+        "cancel_pending_views",
+        "get_folder_comic_info",
+        "export_reading_data_via_dialog",
+        "import_reading_data_via_dialog",
+        "find_duplicate_folders",
+        "convert_folder_to_cbz_via_dialog",
+        "extract_archive_folder_via_dialog",
     ]);
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
