@@ -212,7 +212,7 @@ jobs:
           dependency-snapshot: false
 
   installer:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333)
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
