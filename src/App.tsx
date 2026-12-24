@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { BookmarksModal } from "./components/BookmarksModal";
+import { getWindowFullscreen, setWindowFullscreen } from "./services/window";
 import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
 import { FolderMetadataBar } from "./components/FolderMetadataBar";
@@ -216,7 +217,11 @@ export function App() {
   );
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [images, setImages] = useState<ImageEntry[]>([]);
+  const imagesRef = useRef<ImageEntry[]>(images);
+  imagesRef.current = images;
   const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
+  const viewerPageIndexRef = useRef<number | null>(null);
+  viewerPageIndexRef.current = viewerPageIndex;
   const viewerSessionRef = useRef<ViewerSessionState | null>(null);
   const [temporarySession, setTemporarySession] =
     useState<ExternalOpenEvent | null>(null);
@@ -800,33 +805,51 @@ export function App() {
     [handleViewerPageChange],
   );
 
-  const handleCloseViewer = useCallback(() => {
-    flushPendingProgress(true);
-    flushReadingLog(true);
-    const activeFolderId = currentFolderIdRef.current;
-    const stoppedPage =
-      lastViewedPageRef.current &&
-      lastViewedPageRef.current.folderId === activeFolderId
-        ? lastViewedPageRef.current.pageIndex
-        : viewerPageIndex;
-    readingSessionRef.current = null;
-    viewerSessionRef.current = null;
-    setViewerPageIndex(null);
-    if (stoppedPage !== null && stoppedPage >= 0 && images.length > 0) {
-      const clamped = Math.min(images.length - 1, stoppedPage);
-      setImageScrollToRequest({
-        index: clamped,
-        token: ++imageScrollToTokenRef.current,
+  const closeViewer = useCallback(
+    (options?: { skipScrollToStopped?: boolean }) => {
+      flushPendingProgress(true);
+      flushReadingLog(true);
+      const activeFolderId = currentFolderIdRef.current;
+      const stoppedPage =
+        lastViewedPageRef.current &&
+        lastViewedPageRef.current.folderId === activeFolderId
+          ? lastViewedPageRef.current.pageIndex
+          : viewerPageIndexRef.current;
+      readingSessionRef.current = null;
+      viewerSessionRef.current = null;
+      setViewerPageIndex(null);
+      void getWindowFullscreen().then((isFs) => {
+        if (isFs) {
+          void setWindowFullscreen(false);
+        }
       });
-      const stoppedImg = images[clamped];
-      if (stoppedImg) {
-        setImageSelection({
-          selectedIds: new Set<string>([stoppedImg.id]),
-          anchorId: stoppedImg.id,
+      const currentImages = imagesRef.current;
+      if (
+        !options?.skipScrollToStopped &&
+        stoppedPage !== null &&
+        stoppedPage >= 0 &&
+        currentImages.length > 0
+      ) {
+        const clamped = Math.min(currentImages.length - 1, stoppedPage);
+        setImageScrollToRequest({
+          index: clamped,
+          token: ++imageScrollToTokenRef.current,
         });
+        const stoppedImg = currentImages[clamped];
+        if (stoppedImg) {
+          setImageSelection({
+            selectedIds: new Set<string>([stoppedImg.id]),
+            anchorId: stoppedImg.id,
+          });
+        }
       }
-    }
-  }, [flushPendingProgress, flushReadingLog, images, viewerPageIndex]);
+    },
+    [flushPendingProgress, flushReadingLog],
+  );
+
+  const handleCloseViewer = useCallback(() => {
+    closeViewer();
+  }, [closeViewer]);
 
   const handleToggleCurrentFolderRead = useCallback(async () => {
     if (!currentFolder || images.length === 0) {
@@ -868,7 +891,8 @@ export function App() {
 
   const openChapterInViewer = useCallback(
     async (targetFolder: FolderEntry, startAtEnd = false) => {
-      flushPendingProgress();
+      flushPendingProgress(true);
+      flushReadingLog(true);
       const requestSeq = ++folderRequestSeqRef.current;
       setErrorMessage(null);
 
@@ -901,19 +925,21 @@ export function App() {
               );
           setViewerPageIndex(targetIndex);
         } else {
-          setViewerPageIndex(null);
+          closeViewer({ skipScrollToStopped: true });
         }
       } catch (err: unknown) {
         if (requestSeq !== folderRequestSeqRef.current) {
           return;
         }
         setErrorMessage(String(err));
-        setViewerPageIndex(null);
+        closeViewer({ skipScrollToStopped: true });
       }
     },
     [
+      closeViewer,
       commitFolderHistory,
       flushPendingProgress,
+      flushReadingLog,
       folderIndex,
       progressByFolder,
       recordFolderOpened,
@@ -947,7 +973,9 @@ export function App() {
           pushFolderHistory(folderHistoryRef.current, folder.id),
         );
       }
-      setViewerPageIndex(null);
+      if (viewerPageIndexRef.current !== null) {
+        closeViewer({ skipScrollToStopped: true });
+      }
       setSearchQuery("");
       setImages([]);
 
@@ -985,7 +1013,7 @@ export function App() {
         setFolderLoadState(null);
       }
     },
-    [commitFolderHistory, folderIndex, recordFolderOpened],
+    [closeViewer, commitFolderHistory, folderIndex, recordFolderOpened],
   );
 
   const handleHistoryBack = useCallback(() => {
@@ -1097,7 +1125,9 @@ export function App() {
             index: prevHistory.index,
           });
         } else {
-          setViewerPageIndex(null);
+          if (viewerPageIndexRef.current !== null) {
+            closeViewer({ skipScrollToStopped: true });
+          }
           commitFolderHistory(
             pushFolderHistory(folderHistoryRef.current, resolvedFolder.id),
           );
@@ -1116,7 +1146,9 @@ export function App() {
       } else if (!resolvedFolder) {
         setCurrentFolderId(null);
         currentFolderIdRef.current = null;
-        setViewerPageIndex(null);
+        if (viewerPageIndexRef.current !== null) {
+          closeViewer({ skipScrollToStopped: true });
+        }
       }
 
       if (resolvedFolder && resolvedFolder.imageCount > 0) {
@@ -1132,7 +1164,7 @@ export function App() {
         setImages([]);
       }
     },
-    [commitFolderHistory],
+    [closeViewer, commitFolderHistory],
   );
 
   const loadLibraryDetails = useCallback(
@@ -1148,7 +1180,9 @@ export function App() {
       const nextIndex = buildFolderIndex(nextFolders);
       setFolders(nextFolders);
       setSearchQuery("");
-      setViewerPageIndex(null);
+      if (viewerPageIndexRef.current !== null) {
+        closeViewer({ skipScrollToStopped: true });
+      }
 
       const startFolder = nextIndex.rootFolder ?? nextFolders[0] ?? null;
       setCurrentFolderId(startFolder?.id ?? null);
@@ -1167,7 +1201,7 @@ export function App() {
         setImages(nextImages);
       }
     },
-    [commitFolderHistory],
+    [closeViewer, commitFolderHistory],
   );
 
   useEffect(() => {
@@ -1349,8 +1383,8 @@ export function App() {
               Math.min(event.pageIndex, nextImages.length - 1),
             );
             setViewerPageIndex(clamped);
-          } else {
-            setViewerPageIndex(null);
+          } else if (viewerPageIndexRef.current !== null) {
+            closeViewer({ skipScrollToStopped: true });
           }
         }
         if (event.isTemporary) {
@@ -1364,7 +1398,7 @@ export function App() {
         );
       }
     },
-    [commitFolderHistory, recordFolderOpened],
+    [closeViewer, commitFolderHistory, recordFolderOpened],
   );
 
   const handlePromoteTemporarySession = useCallback(async () => {
@@ -1391,7 +1425,9 @@ export function App() {
 
   const handleDismissTemporarySession = useCallback(async () => {
     setTemporarySession(null);
-    setViewerPageIndex(null);
+    if (viewerPageIndexRef.current !== null) {
+      closeViewer({ skipScrollToStopped: true });
+    }
     try {
       await dismissTemporarySession();
     } catch {
@@ -1406,7 +1442,7 @@ export function App() {
       setCurrentFolderId(null);
       setImages([]);
     }
-  }, [libraries, loadLibraryDetails]);
+  }, [closeViewer, libraries, loadLibraryDetails]);
 
   useEffect(() => {
     let active = true;
