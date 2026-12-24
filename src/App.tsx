@@ -943,6 +943,7 @@ export function App() {
       flushReadingLog(true);
       const requestSeq = ++folderRequestSeqRef.current;
       setErrorMessage(null);
+      chapterChangedInViewerRef.current = true;
 
       try {
         const nextImages = await listFolderImages(targetFolder.id);
@@ -1001,6 +1002,31 @@ export function App() {
       options?: { recordHistory?: boolean },
     ) => {
       const requestSeq = ++folderRequestSeqRef.current;
+      const previousFolderId = currentFolderIdRef.current;
+      if (
+        previousFolderId &&
+        previousFolderId !== folder.id &&
+        preserveTreeSelectionForFolderIdRef.current !== folder.id
+      ) {
+        let cursor = indexOverride.byId.get(previousFolderId) ?? null;
+        let returningChildId: string | null = null;
+        const visited = new Set<string>();
+        while (cursor && !visited.has(cursor.id)) {
+          visited.add(cursor.id);
+          if (cursor.parentId === folder.id) {
+            returningChildId = cursor.id;
+            break;
+          }
+          cursor = cursor.parentId
+            ? (indexOverride.byId.get(cursor.parentId) ?? null)
+            : null;
+        }
+        pendingReturnSelectedFolderRef.current = returningChildId
+          ? { parentFolderId: folder.id, childFolderId: returningChildId }
+          : null;
+      } else {
+        pendingReturnSelectedFolderRef.current = null;
+      }
       setErrorMessage(null);
       setCurrentFolderId(folder.id);
       recordFolderOpened(folder);
@@ -2081,6 +2107,8 @@ export function App() {
     () => visibleFolders.map((f) => f.id),
     [visibleFolders],
   );
+  const visibleFolderIdsRef = useRef<string[]>([]);
+  visibleFolderIdsRef.current = visibleFolderIds;
 
   const visibleTreeFolderIds = useMemo(
     () => collectVisibleTreeFolderIds(folderIndex, expandedIds),
@@ -2198,12 +2226,40 @@ export function App() {
   }, [refreshLibraryKeepingLocation, trashImageTargets]);
 
   const preserveTreeSelectionForFolderIdRef = useRef<string | null>(null);
+  const pendingReturnSelectedFolderRef = useRef<{
+    parentFolderId: string;
+    childFolderId: string;
+  } | null>(null);
+  const chapterChangedInViewerRef = useRef(false);
+  const folderScrollToTokenRef = useRef(0);
+  const [folderScrollToRequest, setFolderScrollToRequest] = useState<{
+    index: number;
+    token: number;
+  } | null>(null);
 
   // Clear folder & image selections whenever the user navigates to another folder
   // or changes search/filter criteria so Delete can never target invisible items (SHI-113).
+  // When returning from a chapter/subfolder to its parent, keep that chapter selected (SHI-128).
   useEffect(() => {
     const preservedId = preserveTreeSelectionForFolderIdRef.current;
     preserveTreeSelectionForFolderIdRef.current = null;
+    const pendingReturn = pendingReturnSelectedFolderRef.current;
+    pendingReturnSelectedFolderRef.current = null;
+    const chapterChangedInViewer = chapterChangedInViewerRef.current;
+
+    let restoredChildIndex = -1;
+    if (
+      pendingReturn !== null &&
+      pendingReturn.parentFolderId === currentFolderId
+    ) {
+      restoredChildIndex = visibleFolderIdsRef.current.indexOf(
+        pendingReturn.childFolderId,
+      );
+      if (restoredChildIndex >= 0) {
+        chapterChangedInViewerRef.current = false;
+      }
+    }
+
     setFolderSelection((prev) => {
       if (
         preservedId !== null &&
@@ -2213,10 +2269,28 @@ export function App() {
       ) {
         return prev;
       }
+      if (pendingReturn !== null && restoredChildIndex >= 0) {
+        return {
+          selectedIds: new Set<string>([pendingReturn.childFolderId]),
+          anchorId: pendingReturn.childFolderId,
+        };
+      }
       return prev.selectedIds.size === 0 && prev.anchorId === null
         ? prev
         : createEmptyFolderSelection();
     });
+
+    if (
+      restoredChildIndex >= 0 &&
+      (chapterChangedInViewer ||
+        !folderScrollMemoryRef.current.has(folderScrollKeyRef.current))
+    ) {
+      setFolderScrollToRequest({
+        index: restoredChildIndex,
+        token: ++folderScrollToTokenRef.current,
+      });
+    }
+
     setImageSelection((prev) =>
       prev.selectedIds.size === 0 && prev.anchorId === null
         ? prev
@@ -4127,6 +4201,7 @@ export function App() {
                         viewMode={appSettings.folderViewMode}
                         scrollKey={folderScrollKey}
                         initialScrollTop={initialFolderScrollTop}
+                        scrollToIndexRequest={folderScrollToRequest}
                         onScrollTopChange={handleFolderGridScroll}
                         onSelectFolder={handleSelectFolderCard}
                         onClearSelection={handleClearFolderSelection}

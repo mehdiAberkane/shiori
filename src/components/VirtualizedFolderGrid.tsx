@@ -26,6 +26,7 @@ interface VirtualizedFolderGridProps {
   viewMode?: FolderViewMode;
   scrollKey?: string | null;
   initialScrollTop?: number;
+  scrollToIndexRequest?: { index: number; token: number } | null;
   onScrollTopChange?: (scrollTop: number) => void;
   onSelectFolder?: (
     folder: FolderEntry,
@@ -115,15 +116,16 @@ const FolderCard = memo(function FolderCard({
           height: `${cardHeight}px`,
           contain: "layout style paint",
         }}
-        className={`group flex items-center gap-2 rounded-lg border px-3 transition-colors ${
+        className={`group flex items-center gap-2 rounded-lg border px-3 transition-all ${
           isHighlighted
-            ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
+            ? "border-2 border-rose-400 bg-rose-500/25 ring-2 ring-rose-400/60 shadow-[0_0_16px_rgba(244,63,94,0.3)]"
             : "border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700"
         }`}
       >
         <button
           type="button"
           aria-selected={selected}
+          data-selected={selected ? "true" : "false"}
           onClick={handleCardClick}
           onDoubleClick={handleCardDoubleClick}
           onKeyDown={handleCardKeyDown}
@@ -137,8 +139,25 @@ const FolderCard = memo(function FolderCard({
           }
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
-          <Folder className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-100">
+          {isHighlighted && (
+            <span
+              aria-hidden="true"
+              className="h-5 w-1 shrink-0 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]"
+            />
+          )}
+          <Folder
+            className={`h-4 w-4 shrink-0 ${
+              isHighlighted ? "text-rose-300" : "text-rose-400"
+            }`}
+            aria-hidden="true"
+          />
+          <span
+            className={`min-w-0 flex-1 truncate text-sm ${
+              isHighlighted
+                ? "font-semibold text-white"
+                : "font-medium text-zinc-100"
+            }`}
+          >
             {folder.name}
             {showRelativePath && folder.relativePath !== folder.name && (
               <span className="ml-2 text-xs font-normal text-zinc-500">
@@ -203,15 +222,16 @@ const FolderCard = memo(function FolderCard({
           height: `${cardHeight}px`,
           contain: "layout style paint",
         }}
-        className={`group flex items-center gap-2 rounded-xl border px-3 transition-colors ${
+        className={`group flex items-center gap-2 rounded-xl border px-3 transition-all ${
           isHighlighted
-            ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
+            ? "border-2 border-rose-400 bg-rose-500/25 ring-2 ring-rose-400/60 shadow-[0_0_18px_rgba(244,63,94,0.35)]"
             : "border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700"
         }`}
       >
         <button
           type="button"
           aria-selected={selected}
+          data-selected={selected ? "true" : "false"}
           onClick={handleCardClick}
           onDoubleClick={handleCardDoubleClick}
           onKeyDown={handleCardKeyDown}
@@ -225,12 +245,33 @@ const FolderCard = memo(function FolderCard({
           }
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
-          <Folder className="h-5 w-5 shrink-0 text-rose-400" aria-hidden="true" />
+          {isHighlighted && (
+            <span
+              aria-hidden="true"
+              className="h-6 w-1 shrink-0 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]"
+            />
+          )}
+          <Folder
+            className={`h-5 w-5 shrink-0 ${
+              isHighlighted ? "text-rose-300" : "text-rose-400"
+            }`}
+            aria-hidden="true"
+          />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-medium text-zinc-100">
+            <p
+              className={`truncate text-xs ${
+                isHighlighted
+                  ? "font-semibold text-white"
+                  : "font-medium text-zinc-100"
+              }`}
+            >
               {folder.name}
             </p>
-            <p className="truncate text-[11px] text-zinc-400">
+            <p
+              className={`truncate text-[11px] ${
+                isHighlighted ? "text-rose-200/90" : "text-zinc-400"
+              }`}
+            >
               {countValue} {countValue > 1 ? "pages" : "page"}
               {isContainer ? ` · ${folder.subfolderCount} doss.` : ""}
             </p>
@@ -272,15 +313,16 @@ const FolderCard = memo(function FolderCard({
         height: `${cardHeight}px`,
         contain: "layout style paint",
       }}
-      className={`group relative flex flex-col overflow-hidden rounded-xl border transition-colors ${
+      className={`group relative flex flex-col overflow-hidden rounded-xl border transition-all ${
         isHighlighted
-          ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
+          ? "border-2 border-rose-400 bg-rose-500/25 ring-2 ring-rose-400/70 ring-offset-2 ring-offset-zinc-950 shadow-[0_0_24px_rgba(244,63,94,0.45)]"
           : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
       }`}
     >
       <button
         type="button"
         aria-selected={selected}
+        data-selected={selected ? "true" : "false"}
         onClick={handleCardClick}
         onDoubleClick={handleCardDoubleClick}
         onKeyDown={handleCardKeyDown}
@@ -294,7 +336,11 @@ const FolderCard = memo(function FolderCard({
         }
         className="flex h-full w-full flex-col text-left"
       >
-        <div className="relative w-full flex-1 overflow-hidden bg-zinc-950">
+        <div
+          className={`relative w-full flex-1 overflow-hidden bg-zinc-950 ${
+            isHighlighted ? "ring-2 ring-inset ring-rose-400/40" : ""
+          }`}
+        >
         {folder.coverImageId ? (
           <img
             src={getThumbnailUrl(folder.coverImageId)}
@@ -307,6 +353,13 @@ const FolderCard = memo(function FolderCard({
           <div className="flex h-full items-center justify-center text-zinc-700">
             <ImageIcon className="h-8 w-8" aria-hidden="true" />
           </div>
+        )}
+
+        {isHighlighted && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-rose-500/10"
+          />
         )}
 
         {status === "read" && (
@@ -349,16 +402,42 @@ const FolderCard = memo(function FolderCard({
         )}
       </div>
 
-      <div className="shrink-0 p-3">
-        <p className="truncate text-sm font-medium text-zinc-100">
-          {folder.name}
-        </p>
+      <div
+        className={`shrink-0 p-3 transition-colors ${
+          isHighlighted ? "border-t border-rose-400/40 bg-rose-500/25" : ""
+        }`}
+      >
+        <div className="flex items-center gap-1.5">
+          {isHighlighted && (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]"
+            />
+          )}
+          <p
+            className={`truncate text-sm ${
+              isHighlighted
+                ? "font-semibold text-white"
+                : "font-medium text-zinc-100"
+            }`}
+          >
+            {folder.name}
+          </p>
+        </div>
         {showRelativePath && folder.relativePath !== folder.name && (
-          <p className="truncate text-[11px] text-zinc-500">
+          <p
+            className={`truncate text-[11px] ${
+              isHighlighted ? "text-rose-200/80" : "text-zinc-500"
+            }`}
+          >
             {folder.relativePath}
           </p>
         )}
-        <p className="mt-1 text-xs text-zinc-400">
+        <p
+          className={`mt-1 text-xs ${
+            isHighlighted ? "text-rose-100/90" : "text-zinc-400"
+          }`}
+        >
           {countValue} {countValue > 1 ? "pages" : "page"}
           {isContainer
             ? ` · ${folder.subfolderCount} ${folder.subfolderCount > 1 ? "dossiers" : "dossier"}`
@@ -408,6 +487,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   viewMode = "grid-md",
   scrollKey = null,
   initialScrollTop = 0,
+  scrollToIndexRequest = null,
   onScrollTopChange,
   onSelectFolder,
   onClearSelection,
@@ -466,6 +546,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         testId="virtualized-folder-grid"
         scrollKey={scrollKey}
         initialScrollTop={initialScrollTop}
+        scrollToIndexRequest={scrollToIndexRequest}
         onScrollTopChange={onScrollTopChange}
         renderItem={renderItem}
       />
