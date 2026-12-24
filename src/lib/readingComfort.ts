@@ -29,9 +29,28 @@ export const DEFAULT_READING_COMFORT: ReadingComfortSettings = {
 };
 
 const GLOBAL_STORAGE_KEY = "shiori:comfort:global";
+const FOLDER_KEYS_INDEX = "shiori:comfort:folder-keys";
+const MAX_STORED_FOLDER_COMFORT = 200;
 
 function folderStorageKey(folderKey: string): string {
   return `shiori:comfort:folder:${folderKey}`;
+}
+
+function recordFolderComfortKey(folderKey: string): void {
+  try {
+    const raw = window.localStorage.getItem(FOLDER_KEYS_INDEX);
+    const prev: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    const next = [folderKey, ...prev.filter((k) => k !== folderKey)];
+    while (next.length > MAX_STORED_FOLDER_COMFORT) {
+      const evicted = next.pop();
+      if (evicted) {
+        window.localStorage.removeItem(folderStorageKey(evicted));
+      }
+    }
+    window.localStorage.setItem(FOLDER_KEYS_INDEX, JSON.stringify(next));
+  } catch {
+    // Ignore storage unavailability
+  }
 }
 
 export function loadReadingComfort(folderKey?: string): ReadingComfortSettings {
@@ -61,6 +80,7 @@ export function saveReadingComfort(
     window.localStorage.setItem(GLOBAL_STORAGE_KEY, serialized);
     if (folderKey) {
       window.localStorage.setItem(folderStorageKey(folderKey), serialized);
+      recordFolderComfortKey(folderKey);
     }
   } catch {
     // Ignore storage unavailability
