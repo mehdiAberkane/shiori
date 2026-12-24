@@ -2720,7 +2720,6 @@ impl CatalogService {
         let scan_ctx = RecursiveScanCtx {
             library_id: &stored.id,
             library_name: &stored.name,
-            scan_now_ms: now_epoch_ms(),
             prev_dir_cache: &prev_dir_cache,
             prev_images_by_folder: &prev_images_by_folder,
             discovered_counter: &discovered_counter,
@@ -3281,7 +3280,6 @@ fn extract_added_at_ms(meta: &fs::Metadata, fallback_ms: u64) -> u64 {
 struct RecursiveScanCtx<'a, F> {
     library_id: &'a str,
     library_name: &'a str,
-    scan_now_ms: u64,
     prev_dir_cache: &'a HashMap<String, CachedDirMeta>,
     prev_images_by_folder: &'a HashMap<String, Arc<Vec<StoredImage>>>,
     discovered_counter: &'a AtomicUsize,
@@ -3310,32 +3308,20 @@ where
         return Vec::new();
     };
 
-    // Skip reading image file metadata only when directory mtime matches AND is at least 2 s old
-    // (prevents coarse-clock / NTFS "racy mtime" misses on recently modified folders).
-    let is_fresh_mtime =
-        dir_modified_ms != 0 && ctx.scan_now_ms.saturating_sub(dir_modified_ms) >= 2_000;
-    let cached_hit = if is_fresh_mtime {
-        ctx.prev_dir_cache
-            .get(&rel_norm)
-            .filter(|c| c.dir_modified_ms == dir_modified_ms)
-    } else {
-        None
-    };
+    // Always inspect file entries in the directory (DirEntry::metadata() is free on Windows
+    // because FindNextFile already returns size & mtime) so in-place file replacements that
+    // leave the parent directory mtime untouched on NTFS are always detected (SHI-97).
+    let cached_dir = ctx.prev_dir_cache.get(&rel_norm);
+    let prev_images_arc: Option<&Arc<Vec<StoredImage>>> =
+        cached_dir.and_then(|c| ctx.prev_images_by_folder.get(&c.folder_id));
+    let prev_images_slice: Option<&[StoredImage]> = prev_images_arc.map(|arc| arc.as_slice());
 
     let mut subdirs: Vec<(PathBuf, String, u64)> = Vec::new();
     let mut images: Vec<StoredImage> = Vec::new();
+    let mut all_reused = prev_images_slice.is_some();
 
-    let prev_images_slice: Option<&[StoredImage]> = if cached_hit.is_none() {
-        ctx.prev_dir_cache
-            .get(&rel_norm)
-            .and_then(|c| ctx.prev_images_by_folder.get(&c.folder_id))
-            .map(|arc| arc.as_slice())
-    } else {
-        None
-    };
-
-    let prev_by_id: HashMap<&CompactImageId, &StoredImage> = prev_images_slice
-        .map(|slice| slice.iter().map(|img| (&img.id, img)).collect())
+    let prev_by_name: HashMap<&str, &StoredImage> = prev_images_slice
+        .map(|slice| slice.iter().map(|img| (img.name.as_ref(), img)).collect())
         .unwrap_or_default();
 
     let mut archive_dirs: Vec<ScannedDir> = Vec::new();
@@ -3446,10 +3432,6 @@ where
             continue;
         }
 
-        if cached_hit.is_some() {
-            continue;
-        }
-
         let Some(ext) = supported_extension(&path) else {
             continue;
         };
@@ -3470,41 +3452,37 @@ where
             .and_then(|d| u64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
 
-        let img_rel = if rel_norm.is_empty() {
-            file_name.to_string()
-        } else {
-            format!("{rel_norm}/{file_name}")
-        };
-        let image_id = CompactImageId::from_hash_input(&format!("{}:{img_rel}", ctx.library_id));
-
-        let reused = prev_by_id
-            .get(&image_id)
+        let reused = prev_by_name
+            .get(file_name)
             .copied()
             .filter(|prev| prev.size_bytes == size_bytes && prev.modified_ms == modified_ms);
 
-        // Lazy GIF animation detection: never open GIF files during scanning.
-        let (is_animated_gif, gif_checked, width, height) = match reused {
-            Some(prev) => (
-                prev.is_animated_gif,
-                prev.gif_checked,
-                prev.width,
-                prev.height,
-            ),
-            None => (false, ext != "gif", None, None),
-        };
+        if let Some(prev) = reused {
+            images.push(prev.clone());
+        } else {
+            all_reused = false;
+            let img_rel = if rel_norm.is_empty() {
+                file_name.to_string()
+            } else {
+                format!("{rel_norm}/{file_name}")
+            };
+            let image_id =
+                CompactImageId::from_hash_input(&format!("{}:{img_rel}", ctx.library_id));
 
-        images.push(StoredImage {
-            id: image_id,
-            name: Box::from(file_name),
-            extension: ext,
-            size_bytes,
-            modified_ms,
-            is_animated_gif,
-            gif_checked,
-            width,
-            height,
-            archive_entry_index: None,
-        });
+            // Lazy GIF animation detection: never open GIF files during scanning.
+            images.push(StoredImage {
+                id: image_id,
+                name: Box::from(file_name),
+                extension: ext,
+                size_bytes,
+                modified_ms,
+                is_animated_gif: false,
+                gif_checked: ext != "gif",
+                width: None,
+                height: None,
+                archive_entry_index: None,
+            });
+        }
     }
 
     if !subdirs.is_empty() {
@@ -3512,28 +3490,31 @@ where
             .fetch_add(subdirs.len(), Ordering::Relaxed);
     }
 
-    let current_dir = if let Some(cached) = cached_hit {
-        let cached_images = ctx
-            .prev_images_by_folder
-            .get(&cached.folder_id)
-            .cloned()
-            .unwrap_or_else(|| Arc::new(Vec::new()));
+    let current_dir = if all_reused
+        && let (Some(cached), Some(prev_arc)) = (cached_dir, prev_images_arc)
+        && images.len() == prev_arc.len()
+    {
         ScannedDir {
             folder_id: cached.folder_id.clone(),
             name: cached.name.clone(),
             relative_path: rel_norm,
-            dir_modified_ms: cached.dir_modified_ms,
+            dir_modified_ms,
             dir_added_at_ms: cached.dir_added_at_ms,
-            images: cached_images,
+            images: Arc::clone(prev_arc),
         }
     } else {
         images.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         if prev_images_slice != Some(images.as_slice()) {
             ctx.any_content_changed.fetch_add(1, Ordering::Relaxed);
         }
-        let dir_added_at_ms = fs::metadata(dir_path).ok().map_or(dir_modified_ms, |m| {
-            extract_added_at_ms(&m, dir_modified_ms)
-        });
+        let dir_added_at_ms = cached_dir
+            .map(|c| c.dir_added_at_ms)
+            .filter(|&ms| ms > 0)
+            .unwrap_or_else(|| {
+                fs::metadata(dir_path).ok().map_or(dir_modified_ms, |m| {
+                    extract_added_at_ms(&m, dir_modified_ms)
+                })
+            });
         let name = dir_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -6276,5 +6257,54 @@ mod tests {
                 .all(|e| e.folder_id == ch_folder.id && e.total == 20)
         );
         assert!(recorded.iter().any(|e| e.loaded == 20));
+    }
+
+    #[test]
+    fn detects_in_place_replaced_image_even_when_dir_mtime_is_unchanged() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("ReplaceLib");
+        let ch_dir = lib_root.join("Chapter 1");
+        fs::create_dir_all(&ch_dir).expect("ch_dir");
+        let page_path = ch_dir.join("001.png");
+        write_tiny_png(&page_path);
+
+        let service =
+            CatalogService::new(data_dir, Box::new(QueuePicker::new(vec![Some(lib_root)])))
+                .expect("init");
+        let summary = service
+            .add_library_via_dialog()
+            .expect("scan")
+            .expect("picked");
+        let lib_id = summary.library.id.clone();
+        let ch_folder = summary
+            .folders
+            .iter()
+            .find(|f| f.name == "Chapter 1")
+            .expect("Chapter 1");
+
+        let before = service.list_folder_images(&ch_folder.id).expect("before");
+        assert_eq!(before.len(), 1);
+        let original_size = before[0].size_bytes;
+
+        // Overwrite the exact same file in place with a larger PNG (NTFS does not bump dir mtime)
+        let bigger = image::RgbImage::from_fn(32, 32, |x, y| {
+            image::Rgb([(x * 7) as u8, (y * 9) as u8, ((x + y) * 3) as u8])
+        });
+        bigger.save(&page_path).expect("overwrite 001.png");
+        let expected_size = fs::metadata(&page_path).expect("meta").len();
+        assert_ne!(expected_size, original_size);
+
+        let (_rescan, changed) = service
+            .rescan_library_with_progress(&lib_id, |_| {})
+            .expect("rescan");
+        assert!(
+            changed,
+            "in-place image replacement must be detected as a content change"
+        );
+
+        let after = service.list_folder_images(&ch_folder.id).expect("after");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].size_bytes, expected_size);
     }
 }
