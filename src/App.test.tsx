@@ -636,4 +636,66 @@ describe("App folder navigation history", () => {
       expect(bookmarksSpy.mock.calls.length).toBeGreaterThan(beforeBookmarks);
     });
   });
+
+  it("surfaces watcher errors, triggers focus recovery rescan, and coalesces library-changed bursts (SHI-88)", async () => {
+    let statusHandler: ((ev: backend.WatcherStatusEvent) => void) | null = null;
+    let changedHandler: ((ev: backend.LibraryChangedEvent) => void) | null =
+      null;
+    vi.spyOn(backend, "subscribeWatcherStatusEvents").mockImplementation(
+      async (handler) => {
+        statusHandler = handler;
+        return () => {};
+      },
+    );
+    vi.spyOn(backend, "subscribeLibraryChangedEvents").mockImplementation(
+      async (handler) => {
+        changedHandler = handler;
+        return () => {};
+      },
+    );
+    const rescanSpy = vi.spyOn(backend, "rescanLibrary");
+    const listFoldersSpy = vi.spyOn(backend, "listLibraryFolders");
+
+    render(<App />);
+    await waitForLoadedExplorer();
+    expect(statusHandler).not.toBeNull();
+    expect(changedHandler).not.toBeNull();
+
+    // Emit watcher error -> banner must show error and window focus must trigger recovery rescan
+    statusHandler!({
+      libraryId: "lib_demo_mangas",
+      state: "error",
+      message: "Débordement tampon",
+      lastSyncMs: null,
+    });
+    expect(await screen.findByText(/Débordement tampon/i)).toBeTruthy();
+
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => {
+      expect(rescanSpy).toHaveBeenCalledWith("lib_demo_mangas");
+    });
+
+    // Rapid burst of library-changed events must coalesce into a single soft refresh
+    const callsBefore = listFoldersSpy.mock.calls.length;
+    changedHandler!({
+      libraryId: "lib_demo_mangas",
+      libraryName: "Collection Manga (Démo)",
+      addedFolderIds: ["fld_new_1"],
+      folderCount: 6,
+      imageCount: 8,
+    });
+    changedHandler!({
+      libraryId: "lib_demo_mangas",
+      libraryName: "Collection Manga (Démo)",
+      addedFolderIds: ["fld_new_2"],
+      folderCount: 6,
+      imageCount: 8,
+    });
+    await waitFor(
+      () => {
+        expect(listFoldersSpy.mock.calls.length).toBe(callsBefore + 1);
+      },
+      { timeout: 1500 },
+    );
+  });
 });
