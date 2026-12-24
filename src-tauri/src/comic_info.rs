@@ -170,7 +170,9 @@ fn read_comic_info_from_zip(archive_path: &Path) -> Option<ComicInfo> {
     let file = File::open(archive_path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
     for idx in 0..zip.len().min(10_000) {
-        let mut entry = zip.by_index(idx).ok()?;
+        let Ok(mut entry) = zip.by_index(idx) else {
+            continue;
+        };
         let Ok(entry_name) = entry.name() else {
             continue;
         };

@@ -446,7 +446,11 @@ fn generate_thumbnail_bytes_from_memory(
             };
 
             let prepared = crop_tall_webtoon_if_needed(decoded);
-            let thumb = prepared.thumbnail(max_dim, max_dim);
+            let thumb = if prepared.width() <= max_dim && prepared.height() <= max_dim {
+                prepared
+            } else {
+                prepared.thumbnail(max_dim, max_dim)
+            };
             if has_real_transparency(&thumb) {
                 let mut cursor = Cursor::new(Vec::new());
                 thumb
