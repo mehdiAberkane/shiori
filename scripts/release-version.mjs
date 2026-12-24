@@ -31,11 +31,22 @@ function readVersions() {
     throw new Error("Cannot find `version` in src-tauri/Cargo.toml.");
   }
 
-  return {
+  const versions = {
     packageJson: String(pkg.version ?? ""),
     tauriConf: String(tauriConf.version ?? ""),
     cargoToml: cargoMatch[1],
   };
+
+  const lockRaw = readOptionalUtf8(PACKAGE_LOCK);
+  if (lockRaw !== null) {
+    const lock = JSON.parse(lockRaw);
+    versions.packageLock = String(lock.version ?? "");
+    if (lock.packages && lock.packages[""]) {
+      versions.packageLockRoot = String(lock.packages[""].version ?? "");
+    }
+  }
+
+  return versions;
 }
 
 function checkVersions(expectedTag) {
