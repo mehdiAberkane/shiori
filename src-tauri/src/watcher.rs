@@ -10,6 +10,13 @@ use serde::Serialize;
 use crate::catalog::CatalogService;
 
 const DEFAULT_DEBOUNCE_DURATION: Duration = Duration::from_millis(600);
+const DEFAULT_MAX_WAIT_DURATION: Duration = Duration::from_millis(2500);
+
+#[derive(Debug, Clone, Copy)]
+struct PendingWindow {
+    first_at: Instant,
+    last_at: Instant,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,14 +50,41 @@ impl LibraryWatcher {
     where
         F: Fn(LibraryChangedEvent) + Send + Sync + 'static,
     {
-        Self::start_with_debounce(catalog, enabled, DEFAULT_DEBOUNCE_DURATION, on_change)
+        Self::start_with_timings(
+            catalog,
+            enabled,
+            DEFAULT_DEBOUNCE_DURATION,
+            DEFAULT_MAX_WAIT_DURATION,
+            on_change,
+        )
     }
 
     /// Creates a watcher with a custom debounce interval (useful in tests).
+    #[cfg(test)]
     pub fn start_with_debounce<F>(
         catalog: Arc<CatalogService>,
         enabled: bool,
         debounce: Duration,
+        on_change: F,
+    ) -> Self
+    where
+        F: Fn(LibraryChangedEvent) + Send + Sync + 'static,
+    {
+        Self::start_with_timings(
+            catalog,
+            enabled,
+            debounce,
+            DEFAULT_MAX_WAIT_DURATION.max(debounce),
+            on_change,
+        )
+    }
+
+    /// Creates a watcher with custom debounce and max-wait durations.
+    pub fn start_with_timings<F>(
+        catalog: Arc<CatalogService>,
+        enabled: bool,
+        debounce: Duration,
+        max_wait: Duration,
         on_change: F,
     ) -> Self
     where
@@ -74,6 +108,7 @@ impl LibraryWatcher {
 
         let worker_roots = Arc::clone(&roots);
         let worker_enabled = Arc::clone(&enabled_flag);
+        let effective_max_wait = max_wait.max(debounce);
         let _ = std::thread::Builder::new()
             .name("shiori-fs-watcher".to_string())
             .spawn(move || {
@@ -83,6 +118,7 @@ impl LibraryWatcher {
                     &worker_roots,
                     &worker_enabled,
                     debounce,
+                    effective_max_wait,
                     &on_change,
                 );
             });
@@ -190,11 +226,12 @@ fn debounce_worker_loop<F>(
     roots: &RwLock<HashMap<String, PathBuf>>,
     enabled: &AtomicBool,
     debounce: Duration,
+    max_wait: Duration,
     on_change: &F,
 ) where
     F: Fn(LibraryChangedEvent),
 {
-    let mut pending: HashMap<String, Instant> = HashMap::new();
+    let mut pending: HashMap<String, PendingWindow> = HashMap::new();
 
     loop {
         let timeout = if pending.is_empty() {
@@ -214,7 +251,14 @@ fn debounce_worker_loop<F>(
                     match_library_for_path(&guard, &path)
                 };
                 if let Some(lib_id) = matched {
-                    pending.insert(lib_id, Instant::now());
+                    let now = Instant::now();
+                    pending
+                        .entry(lib_id)
+                        .and_modify(|w| w.last_at = now)
+                        .or_insert(PendingWindow {
+                            first_at: now,
+                            last_at: now,
+                        });
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -227,7 +271,10 @@ fn debounce_worker_loop<F>(
         let now = Instant::now();
         let ready: Vec<String> = pending
             .iter()
-            .filter(|(_, ts)| now.duration_since(**ts) >= debounce)
+            .filter(|(_, w)| {
+                now.duration_since(w.last_at) >= debounce
+                    || now.duration_since(w.first_at) >= max_wait
+            })
             .map(|(id, _)| id.clone())
             .collect();
 
@@ -388,6 +435,68 @@ mod tests {
         assert!(
             ev_rx.recv_timeout(Duration::from_millis(600)).is_err(),
             "no-op rescan must not emit a library-changed event"
+        );
+
+        drop(watcher);
+    }
+
+    #[test]
+    fn forces_rescan_after_max_wait_during_continuous_write_burst() {
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("app-data");
+        let lib_root = workspace.path().join("BurstWatchLib");
+        let ch1 = lib_root.join("Chapitre 1");
+        fs::create_dir_all(&ch1).expect("ch1");
+        write_tiny_png(&ch1.join("01.png"));
+
+        let catalog = Arc::new(
+            CatalogService::new(
+                data_dir,
+                Box::new(StaticPicker(StdMutex::new(Some(lib_root.clone())))),
+            )
+            .expect("init catalog"),
+        );
+        let added = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let lib_id = added.library.id.clone();
+
+        let (ev_tx, ev_rx) = mpsc::channel::<LibraryChangedEvent>();
+        // Debounce = 300ms, max_wait = 500ms.
+        // We write a new file every 80ms (< 300ms debounce) for ~1.6s:
+        // without max_wait, no event could fire until after all writes stop.
+        let watcher = LibraryWatcher::start_with_timings(
+            Arc::clone(&catalog),
+            true,
+            Duration::from_millis(300),
+            Duration::from_millis(500),
+            move |ev| {
+                let _ = ev_tx.send(ev);
+            },
+        );
+        watcher.sync_roots(catalog.list_library_roots());
+        std::thread::sleep(Duration::from_millis(150));
+
+        let ch2 = lib_root.join("Chapitre 2");
+        fs::create_dir_all(&ch2).expect("ch2");
+
+        let mut received_mid_burst = false;
+        for i in 1..=20u32 {
+            write_tiny_png(&ch2.join(format!("{i:02}.png")));
+            std::thread::sleep(Duration::from_millis(80));
+            if let Ok(ev) = ev_rx.try_recv()
+                && ev.library_id == lib_id
+                && ev.image_count > 1
+            {
+                received_mid_burst = true;
+                break;
+            }
+        }
+
+        assert!(
+            received_mid_burst,
+            "watcher must emit a library-changed event before continuous write burst ends"
         );
 
         drop(watcher);
