@@ -243,7 +243,7 @@ pub fn handle_protocol_request_with_headers(
                     accept_ranges: None,
                     content_range: None,
                     content_length: len,
-                    body: bytes,
+                    body: bytes.to_vec(),
                 };
             }
 

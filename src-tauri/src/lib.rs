@@ -234,13 +234,18 @@ async fn update_reading_progress(
 }
 
 #[tauri::command]
-fn set_folder_read_status(
+async fn set_folder_read_status(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     total_pages: usize,
     read: bool,
 ) -> Result<Option<ReadingProgress>, String> {
-    metadata.set_read_status(&folder_id, total_pages, read)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.set_read_status(&folder_id, total_pages, read)
+    })
+    .await
+    .map_err(|e| format!("set read status task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -249,14 +254,19 @@ fn list_favorite_folders(metadata: State<'_, Arc<MetadataStore>>) -> Vec<String>
 }
 
 #[tauri::command]
-fn set_folder_favorite(
+async fn set_folder_favorite(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     favorite: bool,
 ) -> Result<bool, String> {
-    metadata
-        .set_favorite(&folder_id, favorite)
-        .map(|meta| meta.favorite)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .set_favorite(&folder_id, favorite)
+            .map(|meta| meta.favorite)
+    })
+    .await
+    .map_err(|e| format!("set favorite task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -267,30 +277,39 @@ fn list_folder_metadata(
 }
 
 #[tauri::command]
-fn set_folder_tags(
+async fn set_folder_tags(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     tags: Vec<String>,
 ) -> Result<FolderMetadata, String> {
-    metadata.set_tags(&folder_id, tags)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.set_tags(&folder_id, tags))
+        .await
+        .map_err(|e| format!("set tags task failed: {e}"))?
 }
 
 #[tauri::command]
-fn set_folder_rating(
+async fn set_folder_rating(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     rating: Option<u8>,
 ) -> Result<FolderMetadata, String> {
-    metadata.set_rating(&folder_id, rating)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.set_rating(&folder_id, rating))
+        .await
+        .map_err(|e| format!("set rating task failed: {e}"))?
 }
 
 #[tauri::command]
-fn set_folder_custom_cover(
+async fn set_folder_custom_cover(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     image_id: Option<String>,
 ) -> Result<FolderMetadata, String> {
-    metadata.set_custom_cover(&folder_id, image_id)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.set_custom_cover(&folder_id, image_id))
+        .await
+        .map_err(|e| format!("set custom cover task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -302,24 +321,29 @@ fn list_tag_colors(metadata: State<'_, Arc<MetadataStore>>) -> HashMap<String, S
 }
 
 #[tauri::command]
-fn set_tag_color(
+async fn set_tag_color(
     metadata: State<'_, Arc<MetadataStore>>,
     tag: String,
     color: String,
 ) -> Result<HashMap<String, String>, String> {
-    let clean_tag = tag.trim().to_string();
-    if clean_tag.is_empty() {
-        return Err("tag name cannot be empty".to_string());
-    }
-    let mut colors = metadata
-        .get_preference("tagColors")
-        .and_then(|val| serde_json::from_value::<HashMap<String, String>>(val).ok())
-        .unwrap_or_default();
-    colors.insert(clean_tag, color);
-    let json_val = serde_json::to_value(&colors)
-        .map_err(|e| format!("failed to serialize tag colors: {e}"))?;
-    metadata.set_preference("tagColors", json_val)?;
-    Ok(colors)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_tag = tag.trim().to_string();
+        if clean_tag.is_empty() {
+            return Err("tag name cannot be empty".to_string());
+        }
+        let mut colors = store
+            .get_preference("tagColors")
+            .and_then(|val| serde_json::from_value::<HashMap<String, String>>(val).ok())
+            .unwrap_or_default();
+        colors.insert(clean_tag, color);
+        let json_val = serde_json::to_value(&colors)
+            .map_err(|e| format!("failed to serialize tag colors: {e}"))?;
+        store.set_preference("tagColors", json_val)?;
+        Ok(colors)
+    })
+    .await
+    .map_err(|e| format!("set tag color task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -339,20 +363,26 @@ fn list_bookmarks(metadata: State<'_, Arc<MetadataStore>>) -> Vec<PageBookmark> 
 }
 
 #[tauri::command]
-fn upsert_bookmark(
+async fn upsert_bookmark(
     metadata: State<'_, Arc<MetadataStore>>,
     bookmark: PageBookmark,
 ) -> Result<PageBookmark, String> {
-    metadata.upsert_bookmark(bookmark)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.upsert_bookmark(bookmark))
+        .await
+        .map_err(|e| format!("upsert bookmark task failed: {e}"))?
 }
 
 #[tauri::command]
-fn remove_bookmark(
+async fn remove_bookmark(
     metadata: State<'_, Arc<MetadataStore>>,
     folder_id: String,
     page_index: usize,
 ) -> Result<bool, String> {
-    metadata.remove_bookmark(&folder_id, page_index)
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.remove_bookmark(&folder_id, page_index))
+        .await
+        .map_err(|e| format!("remove bookmark task failed: {e}"))?
 }
 
 #[tauri::command]
