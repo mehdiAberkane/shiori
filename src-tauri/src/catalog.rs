@@ -39,8 +39,9 @@ use crate::settings::ThumbnailCacheStats;
 use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
 use crate::thumbnails::{
     DEFAULT_MAX_THUMB_CACHE_BYTES, ThumbnailSize, cleanup_legacy_thumbnails, detect_animated_gif,
-    enforce_cache_size_limit, get_or_create_thumbnail, get_or_create_thumbnail_from_bytes,
-    library_cache_dir, purge_library_thumbnails, safe_image_dimensions,
+    enforce_cache_size_limit, enforce_cache_size_limit_throttled, get_or_create_thumbnail,
+    get_or_create_thumbnail_from_bytes, has_cached_thumbnail, library_cache_dir,
+    purge_library_thumbnails, safe_image_dimensions,
 };
 use crate::view_cache::ViewVariantCache;
 
@@ -2790,14 +2791,17 @@ impl CatalogService {
             on_progress,
         };
 
-        // Single-pass parallel recursive directory traversal via `rayon` (no WalkDir double pass)
-        let scanned_dirs = scan_dir_recursive_par(
-            &scan_ctx,
-            &stored.canonical_root,
-            String::new(),
-            root_modified_ms,
-            0,
-        );
+        // Single-pass parallel recursive directory traversal on the dedicated scan pool
+        // so filesystem scans never wait behind lower-priority image decodes (SHI-93).
+        let scanned_dirs = crate::cpu_budget::scan_rayon_pool().install(|| {
+            scan_dir_recursive_par(
+                &scan_ctx,
+                &stored.canonical_root,
+                String::new(),
+                root_modified_ms,
+                0,
+            )
+        });
 
         let final_total = discovered_counter.load(Ordering::Relaxed);
         let final_done = scanned_counter.load(Ordering::Relaxed);
@@ -2814,6 +2818,52 @@ impl CatalogService {
         let changed = !had_previous_index
             || dir_count_changed
             || any_content_changed.load(Ordering::Relaxed) > 0;
+
+        // Early exit when nothing on disk changed: avoid recomputing fingerprints,
+        // rebuilding all lookup tables, taking the state write lock, or re-warming covers (SHI-93).
+        if !changed {
+            if !library_index_path(&self.data_dir, &stored.id).exists() {
+                let index = PersistedLibraryIndex {
+                    library_id: stored.id.clone(),
+                    dirs: scanned_dirs
+                        .iter()
+                        .map(|d| PersistedDir {
+                            folder_id: d.folder_id.clone(),
+                            name: d.name.clone(),
+                            relative_path: d.relative_path.clone(),
+                            dir_modified_ms: d.dir_modified_ms,
+                            images: d.images.iter().map(StoredImage::to_persisted).collect(),
+                        })
+                        .collect(),
+                };
+                if save_library_index_atomic(&self.data_dir, &index).is_ok() {
+                    self.clear_library_index_dirty(&stored.id);
+                }
+            }
+            let existing = {
+                let guard = self.state.read().expect("catalog state poisoned");
+                if !guard.libraries.iter().any(|l| l.id == stored.id) {
+                    return Err("library was removed during scan".to_string());
+                }
+                guard
+                    .summaries
+                    .get(&stored.id)
+                    .cloned()
+                    .zip(guard.folders_by_library.get(&stored.id).cloned())
+            };
+            if let Some((library_summary, folder_entries)) = existing {
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                return Ok((
+                    LibraryScanSummary {
+                        library: library_summary,
+                        folders: folder_entries.to_vec(),
+                        scan_duration_ms: elapsed_ms,
+                        thumbnails_warmed: 0,
+                    },
+                    false,
+                ));
+            }
+        }
 
         let should_persist = changed || !library_index_path(&self.data_dir, &stored.id).exists();
         let persisted_index = if should_persist {
@@ -2910,6 +2960,16 @@ impl CatalogService {
                             return;
                         }
                         let lib_cache = library_cache_dir(&thumbs_root, &rec.library_id);
+                        // Check disk cache BEFORE reading/decompressing archive entries (SHI-93).
+                        if has_cached_thumbnail(
+                            &lib_cache,
+                            &rec.image_id,
+                            rec.size_bytes,
+                            rec.modified_ms,
+                            ThumbnailSize::Grid,
+                        ) {
+                            return;
+                        }
                         if let Some(entry_idx) = rec.archive_entry_index {
                             if let Ok(raw) = read_archive_entry_bytes(&rec.absolute_path, entry_idx)
                             {
@@ -2935,7 +2995,7 @@ impl CatalogService {
                         }
                     });
                     if is_still_registered() {
-                        let _ = enforce_cache_size_limit(&thumbs_root, max_bytes);
+                        let _ = enforce_cache_size_limit_throttled(&thumbs_root, max_bytes);
                     }
                 });
         }

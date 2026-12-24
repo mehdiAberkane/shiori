@@ -186,6 +186,21 @@ pub fn init_background_rayon_pool() {
     });
 }
 
+/// Dedicated normal-priority Rayon pool for directory scanning so filesystem traversal
+/// is never queued behind lower-priority image/thumbnail decoding tasks (SHI-93).
+pub fn scan_rayon_pool() -> &'static rayon::ThreadPool {
+    static SCAN_POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    SCAN_POOL.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+        let threads = cpus.clamp(2, 4);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|idx| format!("shiori-scan-{idx}"))
+            .build()
+            .expect("failed to build dedicated scan rayon thread pool")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
