@@ -63,6 +63,38 @@ function saveSidebarWidth(width: number): void {
   }
 }
 
+export type LibrarySyncState = "watching" | "syncing" | "error" | "stopped";
+
+export interface LibrarySyncStatus {
+  state: LibrarySyncState;
+  lastSyncMs: number | null;
+  message?: string | null;
+}
+
+function formatSyncTooltip(
+  state: LibrarySyncState,
+  lastSyncMs: number | null,
+  message?: string | null,
+): string {
+  const base =
+    state === "syncing"
+      ? "Synchronisation en cours…"
+      : state === "error"
+        ? `Surveillance en erreur${message ? ` : ${message}` : ""}`
+        : state === "stopped"
+          ? "Surveillance arrêtée"
+          : "À jour (surveillance active)";
+  if (lastSyncMs === null) {
+    return base;
+  }
+  const timeStr = new Date(lastSyncMs).toLocaleTimeString("fr-FR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  return `${base} · Dernière synchro à ${timeStr}`;
+}
+
 interface LibrarySidebarProps {
   info: AppInfo | null;
   libraries: LibrarySummary[];
@@ -104,6 +136,8 @@ interface LibrarySidebarProps {
   onApplySavedFilter?: (filter: SavedFolderFilter) => void;
   onDeleteSavedFilter?: (filterId: string) => void;
   newCountsByLibrary?: Readonly<Record<string, number>>;
+  syncStatusByLibrary?: Readonly<Record<string, LibrarySyncStatus>>;
+  watchEnabled?: boolean;
 }
 
 export const LibrarySidebar = memo(function LibrarySidebar({
@@ -141,6 +175,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onApplySavedFilter,
   onDeleteSavedFilter,
   newCountsByLibrary,
+  syncStatusByLibrary,
+  watchEnabled = true,
 }: LibrarySidebarProps) {
   const [confirmRemoveLibId, setConfirmRemoveLibId] = useState<string | null>(
     null,
@@ -289,6 +325,33 @@ export const LibrarySidebar = memo(function LibrarySidebar({
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="flex items-center gap-1.5">
+                        {(() => {
+                          const sync = syncStatusByLibrary?.[lib.id];
+                          const effectiveState: LibrarySyncState =
+                            sync?.state ?? (watchEnabled ? "watching" : "stopped");
+                          const tooltip = formatSyncTooltip(
+                            effectiveState,
+                            sync?.lastSyncMs ?? null,
+                            sync?.message,
+                          );
+                          const dotClass =
+                            effectiveState === "syncing"
+                              ? "bg-amber-400 animate-pulse"
+                              : effectiveState === "error"
+                                ? "bg-rose-500"
+                                : effectiveState === "stopped"
+                                  ? "bg-zinc-500"
+                                  : "bg-emerald-400";
+                          return (
+                            <span
+                              data-testid={`library-sync-dot-${lib.id}`}
+                              data-sync-state={effectiveState}
+                              title={tooltip}
+                              aria-hidden="true"
+                              className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
+                            />
+                          );
+                        })()}
                         <HardDrive
                           className="h-3.5 w-3.5 shrink-0 text-zinc-400"
                           aria-hidden="true"
@@ -350,6 +413,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
                             type="button"
                             disabled={busy}
                             aria-label={`Actualiser ${lib.name}`}
+                            title="Actualiser la bibliothèque (F5)"
                             onClick={() => onRescanLibrary(lib.id)}
                             className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
                           >
