@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_VIEW_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024; // 128 MiB
 pub const VIEW_WIDTH_TIERS: &[u32] = &[1280, 1920, 2560, 3840];
@@ -17,7 +17,7 @@ pub fn select_view_width_tier(requested_width: u32) -> u32 {
 }
 
 struct CachedVariant {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     mime: &'static str,
 }
 
@@ -52,15 +52,15 @@ impl ViewVariantCache {
         }
     }
 
-    /// Returns a cloned copy of the cached variant bytes and MIME type, promoting the
-    /// key to most-recently-used on hit.
+    /// Returns a shared reference (`Arc<[u8]>`) to the cached variant bytes and MIME type
+    /// without copying megabytes under the mutex, promoting the key to most-recently-used on hit.
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<(Vec<u8>, &'static str)> {
+    pub fn get(&self, key: &str) -> Option<(Arc<[u8]>, &'static str)> {
         let mut guard = self.inner.lock().expect("view cache poisoned");
         let result = guard
             .entries
             .get(key)
-            .map(|entry| (entry.bytes.clone(), entry.mime));
+            .map(|entry| (Arc::clone(&entry.bytes), entry.mime));
         if result.is_some() {
             if let Some(pos) = guard.lru_order.iter().position(|k| k == key) {
                 guard.lru_order.remove(pos);
@@ -72,7 +72,8 @@ impl ViewVariantCache {
 
     /// Inserts a variant into the cache, evicting least-recently-used entries until the
     /// byte budget is respected. Entries larger than `max_bytes` are not cached.
-    pub fn insert(&self, key: String, bytes: Vec<u8>, mime: &'static str) {
+    pub fn insert(&self, key: String, bytes: impl Into<Arc<[u8]>>, mime: &'static str) {
+        let bytes: Arc<[u8]> = bytes.into();
         let mut guard = self.inner.lock().expect("view cache poisoned");
         let entry_len = bytes.len();
         if entry_len == 0 || entry_len > guard.max_bytes {

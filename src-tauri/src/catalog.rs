@@ -1003,7 +1003,7 @@ impl CatalogService {
     ///
     /// Returns an error if `library_id` does not exist or persistence fails.
     pub fn remove_library(&self, library_id: &str) -> Result<Vec<LibrarySummary>, String> {
-        {
+        let libraries_snapshot = {
             let mut guard = self.state.write().expect("catalog state poisoned");
             let before = guard.libraries.len();
             guard.libraries.retain(|l| l.id != library_id);
@@ -1022,12 +1022,15 @@ impl CatalogService {
             }
             guard.summaries.remove(library_id);
             guard.dir_cache_by_library.remove(library_id);
-            save_stored_libraries_atomic(
-                &self.data_dir.join(LIBRARIES_FILE_NAME),
-                &guard.libraries,
-            )?;
-            remove_library_index(&self.data_dir, library_id);
-        }
+            guard.libraries.clone()
+        };
+        // Perform disk I/O strictly outside the catalog write lock so shiori:// requests
+        // never stall while libraries.json or index files are written/removed (SHI-100).
+        save_stored_libraries_atomic(
+            &self.data_dir.join(LIBRARIES_FILE_NAME),
+            &libraries_snapshot,
+        )?;
+        remove_library_index(&self.data_dir, library_id);
         self.clear_library_index_dirty(library_id);
         let _purge_guard = self
             .cache_purge_lock
@@ -2173,7 +2176,10 @@ impl CatalogService {
             .map_err(|e| format!("failed to deserialize margin rect: {e}"))?;
         let mut guard = self.margin_cache.write().expect("margin cache poisoned");
         if guard.len() > 2_000 {
-            guard.clear();
+            let evict_keys: Vec<String> = guard.keys().take(500).cloned().collect();
+            for key in evict_keys {
+                guard.remove(&key);
+            }
         }
         guard.insert(cache_key, rect);
         Ok(rect)
