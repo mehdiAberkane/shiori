@@ -309,6 +309,16 @@ export function App() {
   const foldersCountRef = useRef<number>(folders.length);
   const folderScrollMemoryRef = useRef<Map<string, number>>(new Map());
   const folderScrollKeyRef = useRef<string>("");
+  const imageScrollKeyRef = useRef<string>("");
+  const lastViewedPageRef = useRef<{
+    folderId: string;
+    pageIndex: number;
+  } | null>(null);
+  const imageScrollToTokenRef = useRef(0);
+  const [imageScrollToRequest, setImageScrollToRequest] = useState<{
+    index: number;
+    token: number;
+  } | null>(null);
   const pendingProgressRef = useRef<{
     folderId: string;
     pageIndex: number;
@@ -540,6 +550,13 @@ export function App() {
   const folderScrollKey = `${selectedLibraryId ?? "none"}:${currentFolder?.id ?? "__root__"}:${sortMode}:${sortDirection}:${favoritesOnly ? 1 : 0}:${unreadOnly ? 1 : 0}:${selectedTag ?? ""}:${deferredSearchQuery.trim()}:${hasActiveFolderFilter(combinedFilter) ? 1 : 0}`;
   folderScrollKeyRef.current = folderScrollKey;
 
+  const imageScrollKey = `img:${selectedLibraryId ?? "none"}:${currentFolder?.id ?? "__root__"}:${appSettings.gridDensity}`;
+  imageScrollKeyRef.current = imageScrollKey;
+
+  useEffect(() => {
+    setImageScrollToRequest(null);
+  }, [imageScrollKey]);
+
   useEffect(() => {
     let active = true;
     let cleanup: (() => void) | null = null;
@@ -590,6 +607,19 @@ export function App() {
   const initialFolderScrollTop = readScrollPosition(
     folderScrollMemoryRef.current,
     folderScrollKey,
+  );
+
+  const handleImageGridScroll = useCallback((top: number) => {
+    recordScrollPosition(
+      folderScrollMemoryRef.current,
+      imageScrollKeyRef.current,
+      top,
+    );
+  }, []);
+
+  const initialImageScrollTop = readScrollPosition(
+    folderScrollMemoryRef.current,
+    imageScrollKey,
   );
 
   const favoritesInLibraryCount = useMemo(
@@ -650,6 +680,7 @@ export function App() {
       };
 
       pendingProgressRef.current = { folderId, pageIndex, totalPages };
+      lastViewedPageRef.current = { folderId, pageIndex };
       if (progressTimerRef.current !== null) {
         clearTimeout(progressTimerRef.current);
       }
@@ -713,9 +744,29 @@ export function App() {
   const handleCloseViewer = useCallback(() => {
     flushPendingProgress(true);
     flushReadingLog(true);
+    const activeFolderId = currentFolderIdRef.current;
+    const stoppedPage =
+      lastViewedPageRef.current &&
+      lastViewedPageRef.current.folderId === activeFolderId
+        ? lastViewedPageRef.current.pageIndex
+        : viewerPageIndex;
     readingSessionRef.current = null;
     setViewerPageIndex(null);
-  }, [flushPendingProgress, flushReadingLog]);
+    if (stoppedPage !== null && stoppedPage >= 0 && images.length > 0) {
+      const clamped = Math.min(images.length - 1, stoppedPage);
+      setImageScrollToRequest({
+        index: clamped,
+        token: ++imageScrollToTokenRef.current,
+      });
+      const stoppedImg = images[clamped];
+      if (stoppedImg) {
+        setImageSelection({
+          selectedIds: new Set<string>([stoppedImg.id]),
+          anchorId: stoppedImg.id,
+        });
+      }
+    }
+  }, [flushPendingProgress, flushReadingLog, images, viewerPageIndex]);
 
   const handleToggleCurrentFolderRead = useCallback(async () => {
     if (!currentFolder || images.length === 0) {
@@ -3450,6 +3501,10 @@ export function App() {
                       gridDensity={appSettings.gridDensity}
                       bookmarkedPageIndices={currentBookmarkedPageIndices}
                       selectedImageIds={imageSelection.selectedIds}
+                      scrollKey={imageScrollKey}
+                      initialScrollTop={initialImageScrollTop}
+                      scrollToIndexRequest={imageScrollToRequest}
+                      onScrollTopChange={handleImageGridScroll}
                       onSelectImage={handleSelectImageCard}
                       onClearSelection={handleClearImageSelection}
                       onOpenPage={setViewerPageIndex}
