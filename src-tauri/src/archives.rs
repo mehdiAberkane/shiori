@@ -92,11 +92,35 @@ pub fn is_safe_archive_entry_name(name: &str) -> bool {
         return false;
     }
     for segment in name.split(['/', '\\']) {
-        if segment == ".." || segment == "__MACOSX" {
+        if segment == ".." || segment == "__MACOSX" || segment.contains(':') {
             return false;
         }
     }
     true
+}
+
+/// Sanitizes an archive entry leaf filename for safe flat output on Windows (SHI-103).
+/// Rejects drive prefixes (`D:page.png`), NTFS alternate data streams (`name:stream.png`),
+/// Windows reserved device names (`NUL.png`, `COM1.png`), path separators, and control chars.
+#[must_use]
+pub fn sanitize_archive_output_filename(raw_name: &str, fallback_ext: &str) -> String {
+    let raw_leaf = raw_name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if !raw_leaf.is_empty()
+        && crate::folder_ops::validate_folder_name(raw_leaf).is_ok()
+        && is_safe_archive_entry_name(raw_leaf)
+    {
+        raw_leaf.to_string()
+    } else {
+        let safe_ext = fallback_ext
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>();
+        if safe_ext.is_empty() {
+            "page.png".to_string()
+        } else {
+            format!("page.{safe_ext}")
+        }
+    }
 }
 
 /// Validates compression ratio and per-entry size bounds to defeat zip bombs.
@@ -995,8 +1019,31 @@ mod tests {
         assert!(!is_safe_archive_entry_name("a/../../evil.png"));
         assert!(!is_safe_archive_entry_name("/etc/passwd"));
         assert!(!is_safe_archive_entry_name(r"C:\Windows\evil.png"));
+        assert!(!is_safe_archive_entry_name("a/D:page.png"));
+        assert!(!is_safe_archive_entry_name("nom:flux.png"));
         assert!(!is_safe_archive_entry_name("page\0.png"));
         assert!(is_safe_archive_entry_name("vol1/001.webp"));
+
+        assert_eq!(
+            sanitize_archive_output_filename("a/D:page.png", "png"),
+            "page.png"
+        );
+        assert_eq!(
+            sanitize_archive_output_filename("nom:flux.png", "png"),
+            "page.png"
+        );
+        assert_eq!(
+            sanitize_archive_output_filename("NUL.png", "png"),
+            "page.png"
+        );
+        assert_eq!(
+            sanitize_archive_output_filename("COM1.png", "webp"),
+            "page.webp"
+        );
+        assert_eq!(
+            sanitize_archive_output_filename("001.png", "png"),
+            "001.png"
+        );
 
         // Bomb: 50 MiB uncompressed from 10 KiB compressed (ratio 5000x > 100x)
         assert!(validate_entry_bounds(50 * 1024 * 1024, 10 * 1024).is_err());

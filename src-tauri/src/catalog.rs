@@ -721,7 +721,7 @@ impl CatalogService {
         let rec = self
             .resolve_verified_image(image_id)
             .map_err(|_| "unknown or inaccessible image identifier".to_string())?;
-        let file_name = if rec.archive_entry_index.is_some() {
+        let raw_file_name = if rec.archive_entry_index.is_some() {
             let guard = self.state.read().expect("catalog state poisoned");
             let compact = CompactImageId::from_str_id(image_id);
             guard
@@ -741,7 +741,12 @@ impl CatalogService {
                 .map(|n| n.to_string_lossy().into_owned())
                 .ok_or_else(|| "invalid image filename".to_string())?
         };
+        let file_name =
+            crate::archives::sanitize_archive_output_filename(&raw_file_name, rec.extension);
         let final_dest = resolve_unique_file_path(&canonical_dest, &file_name);
+        if final_dest.parent() != Some(canonical_dest.as_path()) {
+            return Err("quick-copy output path escaped destination directory".to_string());
+        }
         let final_name = final_dest
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
