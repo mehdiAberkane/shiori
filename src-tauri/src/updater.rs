@@ -58,6 +58,101 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
+/// Maximum allowed download size for the Windows NSIS installer (256 MiB, SHI-104).
+pub const MAX_INSTALLER_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum allowed download size for release checksum/signature metadata files (1 MiB, SHI-104).
+pub const MAX_METADATA_DOWNLOAD_BYTES: u64 = 1024 * 1024;
+
+/// Returns the exact expected Windows installer filename for `version` (`Shiori_{X.Y.Z}_x64-setup.exe`),
+/// binding the signed checksum entry to the release version (SHI-104).
+#[must_use]
+pub fn expected_installer_name(version: &str) -> Option<String> {
+    let (major, minor, patch) = parse_semver(version)?;
+    Some(format!("Shiori_{major}.{minor}.{patch}_x64-setup.exe"))
+}
+
+/// Enforces that `installer_name` matches `target_version` exactly AND that `target_version`
+/// is strictly newer than `current_version`, preventing signed-downgrade attacks (SHI-104).
+///
+/// # Errors
+///
+/// Returns an error if the target version is not strictly newer or the filename does not bind to it.
+pub fn validate_installer_version_binding(
+    current_version: &str,
+    target_version: &str,
+    installer_name: &str,
+) -> Result<(), String> {
+    if !is_newer_version(current_version, target_version) {
+        return Err(format!(
+            "target version '{target_version}' is not newer than current version '{current_version}'"
+        ));
+    }
+    let expected = expected_installer_name(target_version)
+        .ok_or_else(|| format!("invalid target release version '{target_version}'"))?;
+    if installer_name != expected {
+        return Err(format!(
+            "installer filename '{installer_name}' does not match expected '{expected}'"
+        ));
+    }
+    Ok(())
+}
+
+/// Removes stale files from the `updates/` staging directory before a fresh download (SHI-104).
+fn cleanup_updates_dir(updates_dir: &Path) {
+    if let Ok(entries) = fs::read_dir(updates_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// Writes verified installer bytes into a brand-new unique file so no pre-existing predictable
+/// path can be swapped before execution, and returns the path alongside a read-only lock handle
+/// (no write sharing on Windows) held until process launch (SHI-104).
+fn write_verified_installer_locked(
+    updates_dir: &Path,
+    installer_name: &str,
+    verified_bytes: &[u8],
+) -> Result<(std::path::PathBuf, fs::File), String> {
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let verified_path = updates_dir.join(format!("verified-{pid}-{stamp}-{installer_name}"));
+
+    {
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&verified_path)
+            .map_err(|e| format!("failed to create verified installer file: {e}"))?;
+        out.write_all(verified_bytes)
+            .and_then(|()| out.sync_all())
+            .map_err(|e| format!("failed to write verified installer bytes: {e}"))?;
+    }
+
+    // Re-open read-only without write-sharing on Windows so no other process can tamper with
+    // the verified file before `Command::spawn` maps it.
+    let mut read_opts = fs::OpenOptions::new();
+    read_opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ (1) only — denies FILE_SHARE_WRITE (2) and FILE_SHARE_DELETE (4).
+        read_opts.share_mode(1);
+    }
+    let lock_handle = read_opts
+        .open(&verified_path)
+        .map_err(|e| format!("failed to lock verified installer for launch: {e}"))?;
+
+    Ok((verified_path, lock_handle))
+}
+
 /// Parses a `vX.Y.Z` or `X.Y.Z` SemVer string into `(major, minor, patch)`.
 #[must_use]
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -198,8 +293,12 @@ fn parse_release_json(current_version: &str, raw_json: &str) -> Result<UpdateInf
         .unwrap_or(release.tag_name.trim())
         .to_string();
 
-    let installer_asset = release.assets.iter().find(|a| {
-        a.name.ends_with("-setup.exe") && is_official_download_url(&a.browser_download_url)
+    let expected_name = expected_installer_name(&latest_version);
+    let installer_asset = expected_name.as_deref().and_then(|expected| {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name == expected && is_official_download_url(&a.browser_download_url))
     });
     let checksums_asset = release
         .assets
@@ -281,20 +380,20 @@ where
             "updater public key not embedded in this build; install updates manually from GitHub Releases".to_string()
         })?;
 
-    if !installer_name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    {
-        return Err("invalid installer filename".to_string());
-    }
+    validate_installer_version_binding(
+        &info.current_version,
+        &info.latest_version,
+        installer_name,
+    )?;
 
     let updates_dir = data_dir.join("updates");
     fs::create_dir_all(&updates_dir)
         .map_err(|e| format!("failed to create updates directory: {e}"))?;
+    cleanup_updates_dir(&updates_dir);
 
     let checksums_path = updates_dir.join("SHA256SUMS.txt");
     let signature_path = updates_dir.join("SHA256SUMS.txt.minisig");
-    let installer_path = updates_dir.join(installer_name);
+    let installer_path = updates_dir.join(format!("download-{installer_name}"));
 
     on_progress(UpdateProgressEvent {
         phase: "downloading".to_string(),
@@ -303,11 +402,16 @@ where
         total_bytes: None,
     });
 
-    download_https_file(checksums_url, &checksums_path)?;
-    download_https_file(signature_url, &signature_path)?;
-    download_https_file_with_progress(installer_url, &installer_path, |downloaded, total| {
-        on_progress(build_download_progress_event(downloaded, total));
-    })?;
+    download_https_file(checksums_url, &checksums_path, MAX_METADATA_DOWNLOAD_BYTES)?;
+    download_https_file(signature_url, &signature_path, MAX_METADATA_DOWNLOAD_BYTES)?;
+    download_https_file_with_progress(
+        installer_url,
+        &installer_path,
+        MAX_INSTALLER_DOWNLOAD_BYTES,
+        |downloaded, total| {
+            on_progress(build_download_progress_event(downloaded, total));
+        },
+    )?;
 
     on_progress(UpdateProgressEvent {
         phase: "verifying".to_string(),
@@ -322,17 +426,22 @@ where
         .map_err(|e| format!("failed to read downloaded SHA256SUMS.txt.minisig: {e}"))?;
     let installer_bytes = fs::read(&installer_path)
         .map_err(|e| format!("failed to read downloaded installer: {e}"))?;
+    let _ = fs::remove_file(&installer_path);
 
-    if let Err(err) = verify_signed_installer(
+    if installer_bytes.len() as u64 > MAX_INSTALLER_DOWNLOAD_BYTES {
+        return Err("downloaded installer exceeds maximum allowed size".to_string());
+    }
+
+    verify_signed_installer(
         &installer_bytes,
         installer_name,
         &manifest_text,
         &signature_text,
         public_key,
-    ) {
-        let _ = fs::remove_file(&installer_path);
-        return Err(err);
-    }
+    )?;
+
+    let (verified_path, _lock_handle) =
+        write_verified_installer_locked(&updates_dir, installer_name, &installer_bytes)?;
 
     on_progress(UpdateProgressEvent {
         phase: "installing".to_string(),
@@ -344,11 +453,15 @@ where
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        Command::new(&installer_path)
+        Command::new(&verified_path)
             .args(SILENT_UPDATE_INSTALLER_ARGS)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("failed to launch update installer: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = verified_path;
     }
 
     Ok(info)
@@ -428,11 +541,16 @@ fn fetch_official_latest_release_json(current_version: &str) -> Result<String, S
     }
 }
 
-fn download_https_file(url: &str, dest: &Path) -> Result<(), String> {
-    download_https_file_with_progress(url, dest, |_, _| {})
+fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), String> {
+    download_https_file_with_progress(url, dest, max_bytes, |_, _| {})
 }
 
-fn download_https_file_with_progress<F>(url: &str, dest: &Path, on_chunk: F) -> Result<(), String>
+fn download_https_file_with_progress<F>(
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    on_chunk: F,
+) -> Result<(), String>
 where
     F: Fn(u64, Option<u64>),
 {
@@ -445,6 +563,7 @@ where
         use std::os::windows::process::CommandExt;
         use std::process::Stdio;
         let dest_str = dest.to_string_lossy();
+        let max_bytes_str = max_bytes.to_string();
         let mut child = Command::new(crate::folder_ops::resolve_windows_powershell_path())
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::piped())
@@ -454,6 +573,7 @@ where
                 "-NonInteractive",
                 "-Command",
                 "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+                 $maxBytes = [int64]$env:SHIORI_DL_MAX_BYTES; \
                  $req = [Net.HttpWebRequest]::Create($env:SHIORI_DL_URL); \
                  $req.Timeout = 120000; \
                  $req.ReadWriteTimeout = 120000; \
@@ -461,6 +581,7 @@ where
                  $resp = $req.GetResponse(); \
                  try { \
                    $total = $resp.ContentLength; \
+                   if ($total -gt $maxBytes) { throw 'update asset exceeds maximum allowed size' } \
                    $inStream = $resp.GetResponseStream(); \
                    $outStream = [System.IO.File]::Create($env:SHIORI_DL_OUT); \
                    try { \
@@ -468,8 +589,9 @@ where
                      $done = [int64]0; \
                      $lastPct = -1; \
                      while (($read = $inStream.Read($buf, 0, $buf.Length)) -gt 0) { \
-                       $outStream.Write($buf, 0, $read); \
                        $done += $read; \
+                       if ($done -gt $maxBytes) { throw 'update asset exceeds maximum allowed size' } \
+                       $outStream.Write($buf, 0, $read); \
                        if ($total -gt 0) { \
                          $pct = [int]([math]::Floor(($done * 100) / $total)); \
                          if ($pct -ne $lastPct) { $lastPct = $pct; [Console]::Out.WriteLine(\"PROGRESS:$done`:$total\") } \
@@ -483,6 +605,7 @@ where
             ])
             .env("SHIORI_DL_URL", url)
             .env("SHIORI_DL_OUT", dest_str.as_ref())
+            .env("SHIORI_DL_MAX_BYTES", max_bytes_str)
             .spawn()
             .map_err(|e| format!("failed to download update asset: {e}"))?;
 
@@ -499,6 +622,7 @@ where
             .wait_with_output()
             .map_err(|e| format!("failed to wait for update download: {e}"))?;
         if !output.status.success() {
+            let _ = fs::remove_file(dest);
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("update download failed: {}", stderr.trim()));
         }
@@ -506,7 +630,7 @@ where
     }
     #[cfg(not(windows))]
     {
-        let _ = (dest, on_chunk);
+        let _ = (dest, max_bytes, on_chunk);
         Err("in-app update download is only supported on Windows".to_string())
     }
 }
@@ -673,5 +797,70 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 
         let unknown = build_download_progress_event(512_000, None);
         assert_eq!(unknown.percent, None);
+    }
+
+    #[test]
+    fn rejects_downgrade_or_mismatched_installer_version_in_release_json() {
+        // Release claims v9.9.9 but serves an older signed installer Shiori_0.8.0_x64-setup.exe
+        let downgrade_json = r#"{
+            "tag_name": "v9.9.9",
+            "body": "Downgrade attempt",
+            "html_url": "https://github.com/mehdiAberkane/shiori/releases/tag/v9.9.9",
+            "assets": [
+                {
+                    "name": "Shiori_0.8.0_x64-setup.exe",
+                    "browser_download_url": "https://github.com/mehdiAberkane/shiori/releases/download/v9.9.9/Shiori_0.8.0_x64-setup.exe"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/mehdiAberkane/shiori/releases/download/v9.9.9/SHA256SUMS.txt"
+                }
+            ]
+        }"#;
+
+        let info = parse_release_json("0.8.6", downgrade_json).expect("parse");
+        assert!(
+            info.installer_name.is_none(),
+            "installer asset not matching tag version must be ignored"
+        );
+        assert!(
+            validate_installer_version_binding("0.8.6", "9.9.9", "Shiori_0.8.0_x64-setup.exe")
+                .is_err()
+        );
+        assert!(
+            validate_installer_version_binding("0.8.6", "0.8.6", "Shiori_0.8.6_x64-setup.exe")
+                .is_err()
+        );
+        assert!(
+            validate_installer_version_binding("0.8.6", "0.9.0", "Shiori_0.9.0_x64-setup.exe")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn cleans_stale_updates_and_locks_verified_installer_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stale = dir.path().join("Shiori_0.1.0_x64-setup.exe");
+        fs::write(&stale, b"old-installer").expect("write stale");
+
+        cleanup_updates_dir(dir.path());
+        assert!(!stale.exists(), "stale installers must be removed");
+
+        let payload = b"verified-installer-bytes";
+        let (verified_path, _lock) =
+            write_verified_installer_locked(dir.path(), "Shiori_0.9.0_x64-setup.exe", payload)
+                .expect("write verified locked");
+        assert!(verified_path.exists());
+        assert_eq!(fs::read(&verified_path).expect("read"), payload);
+
+        #[cfg(windows)]
+        {
+            // While _lock is held with FILE_SHARE_READ only, opening for write must fail
+            let write_attempt = fs::OpenOptions::new().write(true).open(&verified_path);
+            assert!(
+                write_attempt.is_err(),
+                "verified installer must deny concurrent write handles until launch"
+            );
+        }
     }
 }
