@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+const INDEX_MAGIC_V1: &[u8; 8] = b"SHIORI01";
 const INDEX_MAGIC: &[u8; 8] = b"SHIORI02";
 const INDEXES_DIR_NAME: &str = "indexes";
 const MAX_PERSISTED_DIRS: usize = 500_000;
@@ -210,9 +211,13 @@ impl<'a> Reader<'a> {
 fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
     let mut r = Reader::new(bytes);
     let magic = r.read_exact(INDEX_MAGIC.len())?;
-    if magic != INDEX_MAGIC {
+    let has_added_at = if magic == INDEX_MAGIC {
+        true
+    } else if magic == INDEX_MAGIC_V1 {
+        false
+    } else {
         return None;
-    }
+    };
 
     let library_id = r.read_string()?;
     let dir_count = usize::try_from(r.read_u32()?).ok()?;
@@ -226,7 +231,11 @@ fn decode_index(bytes: &[u8]) -> Option<PersistedLibraryIndex> {
         let name = r.read_string()?;
         let relative_path = r.read_string()?;
         let dir_modified_ms = r.read_u64()?;
-        let added_at_ms = r.read_u64()?;
+        let added_at_ms = if has_added_at {
+            r.read_u64()?
+        } else {
+            dir_modified_ms
+        };
         let img_count = usize::try_from(r.read_u32()?).ok()?;
         if img_count > MAX_PERSISTED_IMAGES_PER_DIR {
             return None;
@@ -346,5 +355,47 @@ mod tests {
         // Invalid magic -> None
         fs::write(&path, b"NOTVALID").expect("write invalid magic");
         assert!(load_library_index(dir.path(), "lib_abc123").is_none());
+    }
+
+    #[test]
+    fn decodes_legacy_shiori01_index_backward_compatibly() {
+        let dir = tempdir().expect("tempdir");
+        let indexes_dir = dir.path().join(INDEXES_DIR_NAME);
+        fs::create_dir_all(&indexes_dir).expect("mkdir indexes");
+
+        // Build a valid legacy SHIORI01 binary buffer (without per-dir added_at_ms)
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(INDEX_MAGIC_V1);
+        write_str(&mut buf, "lib_legacy").expect("lib id");
+        write_u32(&mut buf, 1).expect("dir count");
+        write_str(&mut buf, "fld_legacy").expect("folder id");
+        write_str(&mut buf, "Chapitre 42").expect("name");
+        write_str(&mut buf, "Serie/Chapitre 42").expect("rel");
+        buf.extend_from_slice(&1_760_000_000_000u64.to_le_bytes());
+        write_u32(&mut buf, 1).expect("img count");
+        write_str(&mut buf, "img_legacy").expect("img id");
+        write_str(&mut buf, "001.jpg").expect("img name");
+        write_str(&mut buf, "jpg").expect("ext");
+        buf.extend_from_slice(&50_000u64.to_le_bytes());
+        buf.extend_from_slice(&1_760_000_000_555u64.to_le_bytes());
+        buf.push(FLAG_HAS_DIMENSIONS | FLAG_GIF_CHECKED);
+        buf.extend_from_slice(&1000u32.to_le_bytes());
+        buf.extend_from_slice(&1400u32.to_le_bytes());
+
+        let path = library_index_path(dir.path(), "lib_legacy");
+        fs::write(&path, &buf).expect("write v1 index");
+
+        let loaded = load_library_index(dir.path(), "lib_legacy")
+            .expect("legacy SHIORI01 index must load cleanly after upgrade");
+        assert_eq!(loaded.library_id, "lib_legacy");
+        assert_eq!(loaded.dirs.len(), 1);
+        assert_eq!(loaded.dirs[0].folder_id, "fld_legacy");
+        assert_eq!(loaded.dirs[0].name, "Chapitre 42");
+        assert_eq!(loaded.dirs[0].dir_modified_ms, 1_760_000_000_000);
+        assert_eq!(loaded.dirs[0].added_at_ms, 1_760_000_000_000);
+        assert_eq!(loaded.dirs[0].images.len(), 1);
+        assert_eq!(loaded.dirs[0].images[0].id, "img_legacy");
+        assert_eq!(loaded.dirs[0].images[0].width, Some(1000));
+        assert_eq!(loaded.dirs[0].images[0].height, Some(1400));
     }
 }
