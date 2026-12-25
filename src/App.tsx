@@ -2237,10 +2237,44 @@ export function App() {
     token: number;
   } | null>(null);
 
+  const prevSelectionContextRef = useRef<{
+    currentFolderId: string | null;
+    deferredSearchQuery: string;
+    favoritesOnly: boolean;
+    unreadOnly: boolean;
+    selectedTag: string | null;
+    combinedFilter: FolderFilterCriteria;
+  } | null>(null);
+
   // Clear folder & image selections whenever the user navigates to another folder
   // or changes search/filter criteria so Delete can never target invisible items (SHI-113).
   // When returning from a chapter/subfolder to its parent, keep that chapter selected (SHI-128).
   useEffect(() => {
+    const prevContext = prevSelectionContextRef.current;
+    prevSelectionContextRef.current = {
+      currentFolderId,
+      deferredSearchQuery,
+      favoritesOnly,
+      unreadOnly,
+      selectedTag,
+      combinedFilter,
+    };
+
+    // Initial mount or initial library hydration (null -> root folder): never wipe
+    // a selection the user may have already made before this passive effect flushed.
+    if (
+      prevContext === null ||
+      (prevContext.currentFolderId === null &&
+        currentFolderId !== null &&
+        prevContext.deferredSearchQuery === deferredSearchQuery &&
+        prevContext.favoritesOnly === favoritesOnly &&
+        prevContext.unreadOnly === unreadOnly &&
+        prevContext.selectedTag === selectedTag &&
+        prevContext.combinedFilter === combinedFilter)
+    ) {
+      return;
+    }
+
     const preservedId = preserveTreeSelectionForFolderIdRef.current;
     preserveTreeSelectionForFolderIdRef.current = null;
     const pendingReturn = pendingReturnSelectedFolderRef.current;
@@ -2264,7 +2298,6 @@ export function App() {
       if (
         preservedId !== null &&
         preservedId === currentFolderId &&
-        prev.selectedIds.size === 1 &&
         prev.selectedIds.has(preservedId)
       ) {
         return prev;
