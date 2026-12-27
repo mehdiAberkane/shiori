@@ -1,7 +1,7 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] -- no checkout, no untrusted code executed, gated on Dependabot numeric actor_id
+  pull_request:
 
 permissions: {}
 
