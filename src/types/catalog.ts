@@ -107,6 +107,13 @@ export interface PageBookmark {
   createdAtMs: number;
 }
 
+export interface SeriesReadingPreferences {
+  readingMode: DefaultReadingMode;
+  readingDirection: DefaultReadingDirection;
+  fitMode: DefaultFitMode;
+  isolateCover: boolean;
+}
+
 export interface FolderMetadata {
   folderId: string;
   fingerprint?: string;
@@ -116,6 +123,7 @@ export interface FolderMetadata {
   rating?: number;
   bookmarks?: PageBookmark[];
   customCoverImageId?: string | null;
+  readingPreferences?: SeriesReadingPreferences | null;
   updatedAtMs: number;
 }
 

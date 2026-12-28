@@ -22,6 +22,7 @@ import {
   type ReadingProgress,
   type ScanDoneEvent,
   type ScanProgressEvent,
+  type SeriesReadingPreferences,
   type ThumbnailCacheStats,
   type UpdateInfo,
   type WatcherStatusEvent,
@@ -760,6 +761,22 @@ export function mockSetFolderCustomCover(
     }
   }
   return { ...meta, tags: [...meta.tags] };
+}
+
+export function mockSetFolderReadingPreferences(
+  folderId: string,
+  preferences: SeriesReadingPreferences | null,
+): FolderMetadata {
+  const meta = ensureMockMetadata(folderId);
+  meta.readingPreferences = preferences ? { ...preferences } : null;
+  meta.updatedAtMs = Date.now();
+  return {
+    ...meta,
+    tags: [...meta.tags],
+    readingPreferences: meta.readingPreferences
+      ? { ...meta.readingPreferences }
+      : null,
+  };
 }
 
 export function mockCancelPendingViews(_keepImageIds: string[]): number {

@@ -45,6 +45,7 @@ import {
   mockSetFolderCustomCover,
   mockSetFolderFavorite,
   mockSetFolderRating,
+  mockSetFolderReadingPreferences,
   mockSetFolderReadStatus,
   mockSetFolderTags,
   mockSetTagColor,
@@ -87,6 +88,7 @@ import type {
   ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
+  SeriesReadingPreferences,
   ThumbnailCacheStats,
   UpdateInfo,
   UpdateProgressEvent,
@@ -113,6 +115,7 @@ export type {
   ReadingStatus,
   ScanDoneEvent,
   ScanProgressEvent,
+  SeriesReadingPreferences,
   ThumbnailCacheStats,
   UpdateInfo,
 };
@@ -688,6 +691,19 @@ export async function setFolderCustomCover(
   return invoke<FolderMetadata>("set_folder_custom_cover", {
     folderId,
     imageId,
+  });
+}
+
+export async function setFolderReadingPreferences(
+  folderId: string,
+  preferences: SeriesReadingPreferences | null,
+): Promise<FolderMetadata> {
+  if (!isTauri()) {
+    return mockSetFolderReadingPreferences(folderId, preferences);
+  }
+  return invoke<FolderMetadata>("set_folder_reading_preferences", {
+    folderId,
+    preferences,
   });
 }
 

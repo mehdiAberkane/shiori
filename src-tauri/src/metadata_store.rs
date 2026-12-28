@@ -71,6 +71,36 @@ pub struct PageBookmark {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SeriesReadingPreferences {
+    pub reading_mode: String,
+    pub reading_direction: String,
+    pub fit_mode: String,
+    pub isolate_cover: bool,
+}
+
+impl SeriesReadingPreferences {
+    fn validate(&self) -> Result<(), String> {
+        if !matches!(self.reading_mode.as_str(), "single" | "double" | "webtoon") {
+            return Err(format!("invalid reading mode: {}", self.reading_mode));
+        }
+        if !matches!(self.reading_direction.as_str(), "rtl" | "ltr") {
+            return Err(format!(
+                "invalid reading direction: {}",
+                self.reading_direction
+            ));
+        }
+        if !matches!(
+            self.fit_mode.as_str(),
+            "contain" | "width" | "height" | "actual"
+        ) {
+            return Err(format!("invalid fit mode: {}", self.fit_mode));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FolderMetadata {
     pub folder_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +119,8 @@ pub struct FolderMetadata {
     pub custom_cover_image_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_cover_image_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_preferences: Option<SeriesReadingPreferences>,
     #[serde(default)]
     pub updated_at_ms: u64,
 }
@@ -105,6 +137,7 @@ impl FolderMetadata {
             bookmarks: Vec::new(),
             custom_cover_image_id: None,
             custom_cover_image_name: None,
+            reading_preferences: None,
             updated_at_ms: now_ms,
         }
     }
@@ -116,6 +149,7 @@ impl FolderMetadata {
             || self.rating.is_some()
             || !self.bookmarks.is_empty()
             || self.custom_cover_image_id.is_some()
+            || self.reading_preferences.is_some()
     }
 }
 
@@ -215,6 +249,10 @@ fn merge_folder_metadata(dst: &mut FolderMetadata, old: FolderMetadata) {
 
     if dst.custom_cover_image_id.is_none() {
         dst.custom_cover_image_id = old.custom_cover_image_id;
+    }
+
+    if dst.reading_preferences.is_none() {
+        dst.reading_preferences = old.reading_preferences;
     }
 
     for mut bm in old.bookmarks {
@@ -883,6 +921,38 @@ impl MetadataStore {
         Ok(updated)
     }
 
+    /// Sets or clears per-series reading preferences for `folder_id` and persists immediately (SHI-122).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` or preference values are invalid, or if persistence fails.
+    pub fn set_reading_preferences(
+        &self,
+        folder_id: &str,
+        preferences: Option<SeriesReadingPreferences>,
+    ) -> Result<FolderMetadata, String> {
+        if !is_safe_identifier(folder_id) {
+            return Err("invalid folder identifier".to_string());
+        }
+        if let Some(ref prefs) = preferences {
+            prefs.validate()?;
+        }
+        let now = now_epoch_ms();
+        let updated = {
+            let mut guard = self.state.write().expect("metadata lock poisoned");
+            let record = guard.get_or_create_folder(folder_id, now);
+            record.reading_preferences = preferences;
+            record.updated_at_ms = now;
+            let snapshot = record.clone();
+            if !record.is_meaningful() {
+                guard.folders.remove(folder_id);
+            }
+            snapshot
+        };
+        self.mark_dirty_and_maybe_flush(true)?;
+        Ok(updated)
+    }
+
     /// Lists all persisted page bookmarks across all folders, newest first.
     #[must_use]
     pub fn list_bookmarks(&self) -> Vec<PageBookmark> {
@@ -1435,6 +1505,7 @@ fn load_or_migrate(metadata_path: &Path, legacy_progress_path: &Path) -> LoadOut
                             bookmarks: Vec::new(),
                             custom_cover_image_id: None,
                             custom_cover_image_name: None,
+                            reading_preferences: None,
                             updated_at_ms: updated_at,
                         },
                     );
@@ -2408,5 +2479,62 @@ mod tests {
         assert_eq!(meta.bookmarks[0].folder_id, "fld_new");
         assert_eq!(meta.bookmarks[0].folder_name, "Chapitre 1 Renomme");
         assert_eq!(meta.bookmarks[0].image_id, "img_new_2");
+    }
+
+    #[test]
+    fn persists_validates_and_backs_up_series_reading_preferences() {
+        let dir = tempdir().expect("tempdir");
+        let store = MetadataStore::new(dir.path()).expect("init store");
+
+        let webtoon_prefs = SeriesReadingPreferences {
+            reading_mode: "webtoon".to_string(),
+            reading_direction: "ltr".to_string(),
+            fit_mode: "width".to_string(),
+            isolate_cover: false,
+        };
+        let saved = store
+            .set_reading_preferences("fld_series_webtoon", Some(webtoon_prefs.clone()))
+            .expect("save prefs");
+        assert_eq!(saved.reading_preferences, Some(webtoon_prefs.clone()));
+
+        // Invalid values are rejected
+        assert!(
+            store
+                .set_reading_preferences(
+                    "fld_series_webtoon",
+                    Some(SeriesReadingPreferences {
+                        reading_mode: "invalid".to_string(),
+                        reading_direction: "rtl".to_string(),
+                        fit_mode: "contain".to_string(),
+                        isolate_cover: true,
+                    }),
+                )
+                .is_err()
+        );
+        assert!(store.set_reading_preferences("", None).is_err());
+
+        // Reload from disk (simulates app restart)
+        let reloaded = MetadataStore::new(dir.path()).expect("reload store");
+        let meta = reloaded
+            .get_folder_metadata("fld_series_webtoon")
+            .expect("persisted series prefs");
+        assert_eq!(meta.reading_preferences, Some(webtoon_prefs.clone()));
+
+        // Export & import backup preserves reading_preferences
+        let backup_path = dir.path().join("backup.json");
+        reloaded
+            .export_backup_to_path(&backup_path)
+            .expect("export backup");
+        let other_dir = tempdir().expect("other dir");
+        let imported = MetadataStore::new(other_dir.path()).expect("init other");
+        imported
+            .import_backup_from_path(&backup_path)
+            .expect("import backup");
+        assert_eq!(
+            imported
+                .get_folder_metadata("fld_series_webtoon")
+                .and_then(|m| m.reading_preferences),
+            Some(webtoon_prefs)
+        );
     }
 }
