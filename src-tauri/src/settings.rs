@@ -16,6 +16,10 @@ pub const MIN_PREFETCH_BUDGET_MB: u64 = 80;
 pub const MAX_PREFETCH_BUDGET_MB: u64 = 320;
 pub const DEFAULT_PREFETCH_BUDGET_MB: u64 = 160;
 
+pub const MIN_CLICK_ZONE_WIDTH_PERCENT: u8 = 10;
+pub const MAX_CLICK_ZONE_WIDTH_PERCENT: u8 = 45;
+pub const DEFAULT_CLICK_ZONE_WIDTH_PERCENT: u8 = 30;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -95,6 +99,10 @@ fn default_prefetch_budget_mb() -> u64 {
     DEFAULT_PREFETCH_BUDGET_MB
 }
 
+fn default_click_zone_width_percent() -> u8 {
+    DEFAULT_CLICK_ZONE_WIDTH_PERCENT
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -117,6 +125,10 @@ pub struct AppSettings {
     pub isolate_cover: bool,
     #[serde(default)]
     pub open_viewer_fullscreen: bool,
+    #[serde(default = "default_true")]
+    pub click_zones_enabled: bool,
+    #[serde(default = "default_click_zone_width_percent")]
+    pub click_zone_width_percent: u8,
     #[serde(default = "default_thumb_cache_mb")]
     pub max_thumb_cache_mb: u64,
     #[serde(default = "default_true")]
@@ -141,6 +153,8 @@ impl Default for AppSettings {
             default_fit_mode: DefaultFitMode::Contain,
             isolate_cover: true,
             open_viewer_fullscreen: false,
+            click_zones_enabled: true,
+            click_zone_width_percent: DEFAULT_CLICK_ZONE_WIDTH_PERCENT,
             max_thumb_cache_mb: DEFAULT_THUMB_CACHE_MB,
             prefetch_enabled: true,
             prefetch_budget_mb: DEFAULT_PREFETCH_BUDGET_MB,
@@ -167,6 +181,13 @@ impl AppSettings {
                 "prefetchBudgetMb must be between {MIN_PREFETCH_BUDGET_MB} and {MAX_PREFETCH_BUDGET_MB}"
             ));
         }
+        if !(MIN_CLICK_ZONE_WIDTH_PERCENT..=MAX_CLICK_ZONE_WIDTH_PERCENT)
+            .contains(&self.click_zone_width_percent)
+        {
+            return Err(format!(
+                "clickZoneWidthPercent must be between {MIN_CLICK_ZONE_WIDTH_PERCENT} and {MAX_CLICK_ZONE_WIDTH_PERCENT}"
+            ));
+        }
         Ok(())
     }
 
@@ -178,6 +199,11 @@ impl AppSettings {
         }
         if !(MIN_PREFETCH_BUDGET_MB..=MAX_PREFETCH_BUDGET_MB).contains(&self.prefetch_budget_mb) {
             self.prefetch_budget_mb = DEFAULT_PREFETCH_BUDGET_MB;
+        }
+        if !(MIN_CLICK_ZONE_WIDTH_PERCENT..=MAX_CLICK_ZONE_WIDTH_PERCENT)
+            .contains(&self.click_zone_width_percent)
+        {
+            self.click_zone_width_percent = DEFAULT_CLICK_ZONE_WIDTH_PERCENT;
         }
     }
 
@@ -412,6 +438,8 @@ mod tests {
             default_fit_mode: DefaultFitMode::Width,
             isolate_cover: false,
             open_viewer_fullscreen: true,
+            click_zones_enabled: false,
+            click_zone_width_percent: 35,
             max_thumb_cache_mb: 1024,
             prefetch_enabled: false,
             prefetch_budget_mb: 320,

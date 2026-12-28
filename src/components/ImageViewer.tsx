@@ -77,6 +77,10 @@ import {
   computeScrubberPageIndex,
   computeScrubberPreviewPercent,
 } from "../lib/viewerScrubber";
+import {
+  DEFAULT_CLICK_ZONE_WIDTH_PERCENT,
+  resolveClickZoneAction,
+} from "../lib/viewerClickZones";
 import { computeTargetDisplayWidth } from "../lib/viewerScale";
 import { getWindowFullscreen, setWindowFullscreen } from "../services/window";
 import type { ImageEntry, PageBookmark } from "../types/catalog";
@@ -114,6 +118,8 @@ interface ImageViewerProps {
   defaultFitMode?: FitMode;
   defaultIsolateCover?: boolean;
   defaultOpenFullscreen?: boolean;
+  clickZonesEnabled?: boolean;
+  clickZoneWidthPercent?: number;
   initialWebtoonAutoScrollActive?: boolean;
   initialWebtoonAutoScrollSpeed?: number;
   initialWebtoonAutoAdvance?: boolean;
@@ -186,6 +192,8 @@ export function ImageViewer({
   defaultFitMode = "contain",
   defaultIsolateCover = true,
   defaultOpenFullscreen = false,
+  clickZonesEnabled = true,
+  clickZoneWidthPercent = DEFAULT_CLICK_ZONE_WIDTH_PERCENT,
   initialWebtoonAutoScrollActive = false,
   initialWebtoonAutoScrollSpeed = DEFAULT_AUTOSCROLL_SPEED,
   initialWebtoonAutoAdvance = false,
@@ -209,6 +217,7 @@ export function ImageViewer({
   const [fitMode, setFitMode] = useState<FitMode>(defaultFitMode);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const chromeHiddenManuallyRef = useRef(false);
   const [scrubPreview, setScrubPreview] =
     useState<ScrubberPreviewPosition | null>(null);
   const isScrubbingRef = useRef(false);
@@ -461,6 +470,7 @@ export function ImageViewer({
       const actual = await setWindowFullscreen(target);
       setIsFullscreen(actual);
       if (!actual) {
+        chromeHiddenManuallyRef.current = false;
         setChromeVisible(true);
       }
     },
@@ -924,7 +934,14 @@ export function ImageViewer({
     );
   }, []);
 
+  const pointerDownOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const didDragRef = useRef(false);
+
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button === 0) {
+      pointerDownOriginRef.current = { x: event.clientX, y: event.clientY };
+      didDragRef.current = false;
+    }
     if (zoomState.scale <= 1 || event.button !== 0) return;
     event.preventDefault();
     panOriginRef.current = { x: event.clientX, y: event.clientY };
@@ -933,6 +950,13 @@ export function ImageViewer({
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     pointerPosRef.current = { x: event.clientX, y: event.clientY };
+    if (pointerDownOriginRef.current) {
+      const distX = event.clientX - pointerDownOriginRef.current.x;
+      const distY = event.clientY - pointerDownOriginRef.current.y;
+      if (distX * distX + distY * distY > 36) {
+        didDragRef.current = true;
+      }
+    }
     if (holdLoupeActive) {
       updateHoldLoupeVisual(event.clientX, event.clientY);
     }
@@ -947,18 +971,48 @@ export function ImageViewer({
   };
 
   const handlePointerUp = () => {
+    pointerDownOriginRef.current = null;
     panOriginRef.current = null;
     setIsPanning(false);
+  };
+
+  const handleStageClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    if (event.button !== 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const action = resolveClickZoneAction({
+      clientX: event.clientX,
+      rectLeft: rect.left,
+      rectWidth: rect.width,
+      zoneWidthPercent: clickZoneWidthPercent,
+      readingMode,
+      readingDirection,
+      isZoomed: zoomState.scale > 1,
+      enabled: clickZonesEnabled,
+    });
+    if (action === "next") {
+      stepPage(1);
+    } else if (action === "prev") {
+      stepPage(-1);
+    } else if (action === "toggle-chrome") {
+      setChromeVisible((prev) => {
+        const next = !prev;
+        chromeHiddenManuallyRef.current = !next;
+        return next;
+      });
+    }
   };
 
   if (!currentImage) {
     return null;
   }
 
-  const barsOpacity =
-    isFullscreen && !chromeVisible
-      ? "opacity-0 pointer-events-none"
-      : "opacity-100";
+  const barsOpacity = !chromeVisible
+    ? "opacity-0 pointer-events-none"
+    : "opacity-100";
 
   const hasAnimatedGifOnScreen = displayedIndices.some(
     (idx) => images[idx]?.isAnimatedGif,
@@ -987,7 +1041,7 @@ export function ImageViewer({
       data-reading-mode={readingMode}
       data-reading-direction={readingDirection}
       onMouseMove={() => {
-        if (isFullscreen && !chromeVisible) {
+        if (isFullscreen && !chromeVisible && !chromeHiddenManuallyRef.current) {
           setChromeVisible(true);
         }
       }}
@@ -1502,6 +1556,8 @@ export function ImageViewer({
 
       {readingMode === "webtoon" ? (
         <div
+          data-testid="viewer-webtoon-stage"
+          onClick={handleStageClick}
           className="relative flex-1 overflow-hidden"
           style={comfortFilter ? { filter: comfortFilter } : undefined}
         >
@@ -1522,11 +1578,13 @@ export function ImageViewer({
       ) : (
         <div
           ref={stageRef}
+          data-testid="viewer-stage"
           onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerLeave={handlePointerUp}
+          onClick={handleStageClick}
           onDoubleClick={() => void toggleFullscreen()}
           className={`relative flex-1 ${getStageClassForFit(fitMode)} ${
             zoomState.scale > 1

@@ -4673,6 +4673,8 @@ export function App() {
           defaultFitMode={resolvedViewerDefaults.fitMode}
           defaultIsolateCover={resolvedViewerDefaults.isolateCover}
           defaultOpenFullscreen={appSettings.openViewerFullscreen}
+          clickZonesEnabled={appSettings.clickZonesEnabled ?? true}
+          clickZoneWidthPercent={appSettings.clickZoneWidthPercent ?? 30}
           initialWebtoonAutoScrollActive={
             viewerSessionRef.current?.webtoonAutoScrollActive ?? false
           }
