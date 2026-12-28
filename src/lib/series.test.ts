@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { FolderEntry, ReadingProgress } from "../types/catalog";
-import { buildReadStatusUndoBatch, buildSeriesList } from "./series";
+import {
+  buildReadStatusUndoBatch,
+  buildSeriesList,
+  detectMissingChapterNumbers,
+  extractChapterNumber,
+  formatMissingChaptersList,
+} from "./series";
 
 function makeFolder(
   overrides: Partial<FolderEntry> & { id: string; name: string },
@@ -118,5 +124,37 @@ describe("series aggregation (SHI-64)", () => {
       { folderId: "c1", totalPages: 18, wasRead: true },
       { folderId: "c2", totalPages: 22, wasRead: false },
     ]);
+  });
+
+  it("extracts chapter numbers and detects numbering gaps cleanly (SHI-125)", () => {
+    expect(extractChapterNumber("Chapitre 42")).toBe(42);
+    expect(extractChapterNumber("Tome 3 - Ch. 025")).toBe(25);
+    expect(extractChapterNumber("[Team] One Piece c12.5 (2024).cbz")).toBe(
+      12.5,
+    );
+    expect(extractChapterNumber("Volume 07.cbr")).toBe(7);
+    expect(extractChapterNumber("Bonus sans numero")).toBeNull();
+
+    // Chapters 1..40 and 42 -> missing [41]
+    const chapters = [
+      ...Array.from({ length: 40 }, (_, i) =>
+        makeFolder({
+          id: `ch_${i + 1}`,
+          name: `Chapitre ${i + 1}`,
+          imageCount: 15,
+        }),
+      ),
+      makeFolder({ id: "ch_12_5", name: "Chapitre 12.5", imageCount: 8 }),
+      makeFolder({ id: "ch_42", name: "Chapitre 42", imageCount: 15 }),
+    ];
+    expect(detectMissingChapterNumbers(chapters)).toEqual([41]);
+
+    // Multiple gaps with range compression
+    const gapped = [1, 2, 6, 7, 10].map((n) =>
+      makeFolder({ id: `g_${n}`, name: `Ch ${n}`, imageCount: 10 }),
+    );
+    const missing = detectMissingChapterNumbers(gapped);
+    expect(missing).toEqual([3, 4, 5, 8, 9]);
+    expect(formatMissingChaptersList(missing)).toBe("3-5, 8, 9");
   });
 });
