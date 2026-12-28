@@ -337,6 +337,50 @@ fn list_tag_colors(metadata: State<'_, Arc<MetadataStore>>) -> HashMap<String, S
 }
 
 #[tauri::command]
+fn get_reading_queue(metadata: State<'_, Arc<MetadataStore>>) -> Vec<String> {
+    metadata
+        .get_preference("readingQueue")
+        .and_then(|val| serde_json::from_value::<Vec<String>>(val).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn set_reading_queue(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        const MAX_QUEUE_ITEMS: usize = 500;
+        const MAX_ID_BYTES: usize = 128;
+
+        let mut cleaned: Vec<String> = Vec::with_capacity(folder_ids.len().min(MAX_QUEUE_ITEMS));
+        for raw_id in folder_ids {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > MAX_ID_BYTES
+                || trimmed.bytes().any(|b| b.is_ascii_control())
+            {
+                continue;
+            }
+            let id = trimmed.to_string();
+            if !cleaned.contains(&id) {
+                cleaned.push(id);
+                if cleaned.len() >= MAX_QUEUE_ITEMS {
+                    break;
+                }
+            }
+        }
+        let value = serde_json::to_value(&cleaned)
+            .map_err(|e| format!("failed to serialize reading queue: {e}"))?;
+        store.set_preference("readingQueue", value)?;
+        Ok(cleaned)
+    })
+    .await
+    .map_err(|e| format!("set reading queue task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn set_tag_color(
     metadata: State<'_, Arc<MetadataStore>>,
     tag: String,
@@ -1137,6 +1181,8 @@ pub fn run() {
             set_folder_rating,
             set_folder_custom_cover,
             set_folder_reading_preferences,
+            get_reading_queue,
+            set_reading_queue,
             list_tag_colors,
             set_tag_color,
             detect_image_margins,

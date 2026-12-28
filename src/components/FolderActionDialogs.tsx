@@ -5,6 +5,7 @@ import {
   Copy,
   FolderOpen,
   FolderOutput,
+  ListPlus,
   Pencil,
   Scissors,
   Trash2,
@@ -35,6 +36,7 @@ interface FolderContextMenuProps {
   onRename: (folder: FolderEntry) => void;
   onExport: (folder: FolderEntry) => void;
   onQuickCopy?: (folder: FolderEntry) => void;
+  onAddToQueue?: (folder: FolderEntry) => void;
   onConvertToCbz?: (folder: FolderEntry) => void;
   onExtractArchive?: (folder: FolderEntry) => void;
   onTrash: (folder: FolderEntry) => void;
@@ -51,6 +53,7 @@ export const FolderContextMenu = memo(function FolderContextMenu({
   onRename,
   onExport,
   onQuickCopy,
+  onAddToQueue,
   onConvertToCbz,
   onExtractArchive,
   onTrash,
@@ -82,6 +85,22 @@ export const FolderContextMenu = memo(function FolderContextMenu({
       <div className="truncate border-b border-zinc-800 px-2.5 py-1.5 font-semibold text-zinc-400">
         {menu.folder.name}
       </div>
+      {!isRoot && onAddToQueue && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onAddToQueue(menu.folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-indigo-300 transition-colors hover:bg-indigo-500/15 hover:text-indigo-200"
+        >
+          <ListPlus className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+          {selectedCount > 1
+            ? `Ajouter à la file (${selectedCount})`
+            : "Ajouter à la file"}
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
