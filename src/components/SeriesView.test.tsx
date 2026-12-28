@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSeriesList } from "../lib/series";
 import type { FolderEntry, ReadingProgress } from "../types/catalog";
 import { SeriesView } from "./SeriesView";
@@ -20,6 +20,10 @@ function makeFolder(
 }
 
 describe("SeriesView (SHI-64)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("renders '12 / 40', opens next unread chapter, and supports mark-all-read + undo", () => {
     const root = makeFolder({ id: "root", name: "Mangas", relativePath: "" });
     const seriesFolder = makeFolder({
@@ -101,5 +105,75 @@ describe("SeriesView (SHI-64)", () => {
       target: { value: "Inexistant" },
     });
     expect(screen.getByText("Aucune série correspondante")).toBeTruthy();
+  });
+
+  it("displays missing chapter badge, missing numbers list and supports Incomplètes filter (SHI-125)", () => {
+    const root = makeFolder({ id: "root", name: "Mangas", relativePath: "" });
+    const completeSeries = makeFolder({
+      id: "s_complete",
+      name: "Vagabond",
+      parentId: "root",
+    });
+    const incompleteSeries = makeFolder({
+      id: "s_incomplete",
+      name: "One Piece",
+      parentId: "root",
+    });
+    const folders: FolderEntry[] = [
+      root,
+      completeSeries,
+      makeFolder({
+        id: "v_1",
+        name: "Chapitre 1",
+        parentId: "s_complete",
+        imageCount: 10,
+      }),
+      makeFolder({
+        id: "v_2",
+        name: "Chapitre 2",
+        parentId: "s_complete",
+        imageCount: 10,
+      }),
+      incompleteSeries,
+      ...Array.from({ length: 40 }, (_, i) =>
+        makeFolder({
+          id: `op_${i + 1}`,
+          name: `Chapitre ${i + 1}`,
+          parentId: "s_incomplete",
+          imageCount: 15,
+        }),
+      ),
+      makeFolder({
+        id: "op_42",
+        name: "Chapitre 42",
+        parentId: "s_incomplete",
+        imageCount: 15,
+      }),
+    ];
+
+    const seriesList = buildSeriesList(folders, {});
+    render(
+      <SeriesView
+        seriesList={seriesList}
+        onOpenNextChapter={vi.fn()}
+        onOpenSeriesFolder={vi.fn()}
+        onMarkSeriesReadStatus={vi.fn()}
+        undoBatch={null}
+        onUndoReadStatus={vi.fn()}
+        onDismissUndo={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("series-missing-badge").textContent).toContain(
+      "1 manquant",
+    );
+    expect(screen.getByTestId("series-missing-list").textContent).toContain(
+      "Manquants : 41",
+    );
+
+    // Filter to Incomplètes -> only One Piece remains
+    fireEvent.click(screen.getByRole("button", { name: "Incomplètes" }));
+    expect(screen.getByText("One Piece")).toBeTruthy();
+    expect(screen.queryByText("Vagabond")).toBeNull();
   });
 });

@@ -11,6 +11,126 @@ export interface SeriesSummary {
   coverImageId: string | null;
   nextChapter: FolderEntry | null;
   isCompleted: boolean;
+  missingChapters: number[];
+}
+
+const ARCHIVE_EXT_RE = /\.(cbz|cbr|cb7|zip|rar|7z)$/i;
+const BRACKET_TAG_RE = /\[[^\]]*\]|\([^)]*\)/g;
+const EXPLICIT_CHAPTER_RE =
+  /(?:^|[\s._-])(?:chapitre|chap|ch|épisode|episode|ep|c)\.?\s*#?\s*0*(\d+(?:[.,]\d+)?)/i;
+const EXPLICIT_VOLUME_RE =
+  /(?:^|[\s._-])(?:tome|volume|vol|t|v|#)\.?\s*0*(\d+(?:[.,]\d+)?)/i;
+const STANDALONE_NUMBER_RE = /(?:^|[^\d])0*(\d+(?:[.,]\d+)?)(?!\d)/g;
+const MAX_CHAPTER_SPAN = 2000;
+
+/**
+ * Extracts a chapter (or volume) number from a chapter folder/archive name (SHI-125).
+ * Returns `null` when no reliable number can be identified.
+ */
+export function extractChapterNumber(name: string): number | null {
+  const withoutExt = name.replace(ARCHIVE_EXT_RE, "").trim();
+  if (!withoutExt) return null;
+
+  const cleaned = withoutExt.replace(BRACKET_TAG_RE, " ").trim();
+  const target = cleaned.length > 0 ? cleaned : withoutExt;
+
+  const explicitChapter = target.match(EXPLICIT_CHAPTER_RE);
+  if (explicitChapter?.[1]) {
+    const parsed = Number.parseFloat(explicitChapter[1].replace(",", "."));
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  const explicitVolume = target.match(EXPLICIT_VOLUME_RE);
+  if (explicitVolume?.[1]) {
+    const parsed = Number.parseFloat(explicitVolume[1].replace(",", "."));
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  let lastNumber: number | null = null;
+  let match: RegExpExecArray | null;
+  STANDALONE_NUMBER_RE.lastIndex = 0;
+  while ((match = STANDALONE_NUMBER_RE.exec(target)) !== null) {
+    const parsed = Number.parseFloat(match[1].replace(",", "."));
+    if (Number.isFinite(parsed)) {
+      lastNumber = parsed;
+    }
+  }
+  return lastNumber;
+}
+
+/**
+ * Detects missing integer chapter numbers between the lowest and highest
+ * detected chapter numbers in a series (SHI-125). Fractional bonus chapters
+ * (e.g. 12.5) are ignored so they never trigger false gaps.
+ */
+export function detectMissingChapterNumbers(
+  chapters: readonly FolderEntry[],
+): number[] {
+  if (chapters.length < 2) {
+    return [];
+  }
+
+  const integerNumbers = new Set<number>();
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+
+  for (const chapter of chapters) {
+    const num = extractChapterNumber(chapter.name);
+    if (num === null || num <= 0) continue;
+    // Ignore fractional bonus chapters (e.g. 12.5) when checking integer continuity
+    if (!Number.isInteger(num)) continue;
+    integerNumbers.add(num);
+    if (num < min) min = num;
+    if (num > max) max = num;
+  }
+
+  if (integerNumbers.size < 2 || max - min > MAX_CHAPTER_SPAN) {
+    return [];
+  }
+
+  const missing: number[] = [];
+  for (let n = min + 1; n < max; n += 1) {
+    if (!integerNumbers.has(n)) {
+      missing.push(n);
+    }
+  }
+  return missing;
+}
+
+/**
+ * Formats a sorted list of missing chapter numbers concisely, collapsing
+ * runs of 3+ consecutive numbers into ranges (e.g. `[3, 4, 5, 12]` -> `"3-5, 12"`).
+ */
+export function formatMissingChaptersList(
+  missing: readonly number[],
+): string {
+  if (missing.length === 0) return "";
+  const parts: string[] = [];
+  let start = missing[0];
+  let end = missing[0];
+
+  const flush = () => {
+    if (end - start >= 2) {
+      parts.push(`${start}-${end}`);
+    } else if (end === start + 1) {
+      parts.push(`${start}`, `${end}`);
+    } else {
+      parts.push(`${start}`);
+    }
+  };
+
+  for (let i = 1; i < missing.length; i += 1) {
+    const current = missing[i];
+    if (current === end + 1) {
+      end = current;
+    } else {
+      flush();
+      start = current;
+      end = current;
+    }
+  }
+  flush();
+  return parts.join(", ");
 }
 
 export interface ReadStatusUndoEntry {
@@ -135,6 +255,7 @@ export function buildSeriesList(
       coverImageId,
       nextChapter,
       isCompleted: readCount === totalChapters,
+      missingChapters: detectMissingChapterNumbers(chapters),
     });
   }
 

@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   BookOpen,
   CheckCheck,
   FolderOpen,
@@ -9,11 +10,20 @@ import {
   Search,
   Undo2,
 } from "lucide-react";
-import type { ReadStatusUndoBatch, SeriesSummary } from "../lib/series";
+import {
+  formatMissingChaptersList,
+  type ReadStatusUndoBatch,
+  type SeriesSummary,
+} from "../lib/series";
 import { getThumbnailUrl } from "../services/backend";
 import type { FolderEntry } from "../types/catalog";
 
-type SeriesFilter = "all" | "in_progress" | "unread" | "completed";
+type SeriesFilter =
+  | "all"
+  | "in_progress"
+  | "unread"
+  | "completed"
+  | "incomplete";
 
 interface SeriesViewProps {
   seriesList: readonly SeriesSummary[];
@@ -51,6 +61,9 @@ export const SeriesView = memo(function SeriesView({
       }
       if (filter === "completed") {
         return item.isCompleted;
+      }
+      if (filter === "incomplete") {
+        return item.missingChapters.length > 0;
       }
       return true;
     });
@@ -98,6 +111,7 @@ export const SeriesView = memo(function SeriesView({
                 ["in_progress", "En cours"],
                 ["unread", "Non lues"],
                 ["completed", "Terminées"],
+                ["incomplete", "Incomplètes"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -184,6 +198,20 @@ export const SeriesView = memo(function SeriesView({
                     </div>
                   )}
 
+                  {series.missingChapters.length > 0 && (
+                    <span
+                      data-testid="series-missing-badge"
+                      title={`Chapitres manquants : ${formatMissingChaptersList(series.missingChapters)}`}
+                      className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-full bg-amber-500/95 px-2 py-0.5 text-[11px] font-semibold text-zinc-950 shadow backdrop-blur-sm"
+                    >
+                      <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                      {series.missingChapters.length}{" "}
+                      {series.missingChapters.length > 1
+                        ? "manquants"
+                        : "manquant"}
+                    </span>
+                  )}
+
                   <span
                     className={`absolute top-2.5 right-2.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shadow backdrop-blur-sm ${
                       series.isCompleted
@@ -219,6 +247,22 @@ export const SeriesView = memo(function SeriesView({
                         style={{ width: `${series.progressPercent}%` }}
                       />
                     </div>
+                    {series.missingChapters.length > 0 && (
+                      <p
+                        data-testid="series-missing-list"
+                        title={`Chapitres manquants : ${formatMissingChaptersList(series.missingChapters)}`}
+                        className="mt-1.5 flex items-center gap-1 truncate text-[11px] font-medium text-amber-300"
+                      >
+                        <AlertTriangle
+                          className="h-3 w-3 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">
+                          Manquants :{" "}
+                          {formatMissingChaptersList(series.missingChapters)}
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="mt-auto flex items-center justify-between gap-1.5 pt-1">
