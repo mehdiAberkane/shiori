@@ -29,6 +29,7 @@ use folder_ops::{ConflictPolicy, FolderOpMode, FolderOpResult};
 use margin_crop::MarginCropRect;
 use metadata_store::{
     BackupSummary, FolderMetadata, MetadataLoadWarning, MetadataStore, PageBookmark,
+    SeriesReadingPreferences,
 };
 use models::{
     AppInfo, DuplicateGroup, FolderEntry, ImageEntry, ImageSearchHit, LibraryScanSummary,
@@ -311,6 +312,20 @@ async fn set_folder_custom_cover(
     tauri::async_runtime::spawn_blocking(move || store.set_custom_cover(&folder_id, image_id))
         .await
         .map_err(|e| format!("set custom cover task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn set_folder_reading_preferences(
+    metadata: State<'_, Arc<MetadataStore>>,
+    folder_id: String,
+    preferences: Option<SeriesReadingPreferences>,
+) -> Result<FolderMetadata, String> {
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.set_reading_preferences(&folder_id, preferences)
+    })
+    .await
+    .map_err(|e| format!("set reading preferences task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1121,6 +1136,7 @@ pub fn run() {
             set_folder_tags,
             set_folder_rating,
             set_folder_custom_cover,
+            set_folder_reading_preferences,
             list_tag_colors,
             set_tag_color,
             detect_image_margins,

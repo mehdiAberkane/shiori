@@ -92,6 +92,7 @@ export interface ViewerSessionState {
   readingMode: ReadingMode;
   readingDirection: ReadingDirection;
   fitMode: FitMode;
+  isolateCover: boolean;
   webtoonAutoScrollActive: boolean;
   webtoonAutoScrollSpeed: number;
   webtoonAutoAdvance: boolean;
@@ -258,12 +259,14 @@ export function ImageViewer({
       readingMode,
       readingDirection,
       fitMode,
+      isolateCover,
       webtoonAutoScrollActive,
       webtoonAutoScrollSpeed,
       webtoonAutoAdvance,
     });
   }, [
     fitMode,
+    isolateCover,
     onSessionChange,
     readingDirection,
     readingMode,

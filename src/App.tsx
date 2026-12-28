@@ -179,6 +179,7 @@ import {
   setFolderFavorite,
   setFolderRating,
   setFolderReadStatus,
+  setFolderReadingPreferences,
   setFolderTags,
   setTagColor,
   subscribeExternalOpenEvents,
@@ -249,7 +250,16 @@ export function App() {
   const [viewerPageIndex, setViewerPageIndex] = useState<number | null>(null);
   const viewerPageIndexRef = useRef<number | null>(null);
   viewerPageIndexRef.current = viewerPageIndex;
-  const viewerSessionRef = useRef<ViewerSessionState | null>(null);
+  const viewerSessionRef = useRef<
+    (ViewerSessionState & { seriesFolderId: string | null }) | null
+  >(null);
+  const viewerInitialSeriesPrefsRef = useRef<{
+    seriesFolderId: string;
+    readingMode: AppSettings["defaultReadingMode"];
+    readingDirection: AppSettings["defaultReadingDirection"];
+    fitMode: AppSettings["defaultFitMode"];
+    isolateCover: boolean;
+  } | null>(null);
   const [temporarySession, setTemporarySession] =
     useState<ExternalOpenEvent | null>(null);
   const [progressByFolder, setProgressByFolder] = useState<
@@ -3799,11 +3809,124 @@ export function App() {
     ? (folderIndex.byId.get(currentFolder.parentId) ?? null)
     : null;
 
+  const activeSeriesPreferenceFolderId = useMemo(() => {
+    if (!currentFolder) return null;
+    const trail = getBreadcrumb(folderIndex, currentFolder.id);
+    return trail.length >= 2 ? trail[1].id : currentFolder.id;
+  }, [currentFolder, folderIndex]);
+
+  const activeSeriesPreferenceFolderIdRef = useRef<string | null>(null);
+  activeSeriesPreferenceFolderIdRef.current = activeSeriesPreferenceFolderId;
+
+  const activeSeriesReadingPrefs = activeSeriesPreferenceFolderId
+    ? (metadataByFolder[activeSeriesPreferenceFolderId]?.readingPreferences ??
+      null)
+    : null;
+
+  const resolvedViewerDefaults = useMemo(() => {
+    const sameSeriesSession =
+      viewerSessionRef.current &&
+      viewerSessionRef.current.seriesFolderId === activeSeriesPreferenceFolderId
+        ? viewerSessionRef.current
+        : null;
+    return {
+      readingMode:
+        sameSeriesSession?.readingMode ??
+        activeSeriesReadingPrefs?.readingMode ??
+        appSettings.defaultReadingMode,
+      readingDirection:
+        sameSeriesSession?.readingDirection ??
+        activeSeriesReadingPrefs?.readingDirection ??
+        currentComicInfo?.readingDirection ??
+        appSettings.defaultReadingDirection,
+      fitMode:
+        sameSeriesSession?.fitMode ??
+        activeSeriesReadingPrefs?.fitMode ??
+        appSettings.defaultFitMode,
+      isolateCover:
+        sameSeriesSession?.isolateCover ??
+        activeSeriesReadingPrefs?.isolateCover ??
+        appSettings.isolateCover,
+    };
+  }, [
+    activeSeriesPreferenceFolderId,
+    activeSeriesReadingPrefs,
+    appSettings.defaultFitMode,
+    appSettings.defaultReadingDirection,
+    appSettings.defaultReadingMode,
+    appSettings.isolateCover,
+    currentComicInfo?.readingDirection,
+  ]);
+
+  useEffect(() => {
+    if (viewerPageIndex === null || !activeSeriesPreferenceFolderId) {
+      viewerInitialSeriesPrefsRef.current = null;
+      return;
+    }
+    if (
+      viewerInitialSeriesPrefsRef.current?.seriesFolderId !==
+      activeSeriesPreferenceFolderId
+    ) {
+      viewerInitialSeriesPrefsRef.current = {
+        seriesFolderId: activeSeriesPreferenceFolderId,
+        ...resolvedViewerDefaults,
+      };
+    }
+  }, [activeSeriesPreferenceFolderId, resolvedViewerDefaults, viewerPageIndex]);
+
   const handleViewerSessionChange = useCallback(
     (session: ViewerSessionState) => {
-      viewerSessionRef.current = session;
+      const seriesId = activeSeriesPreferenceFolderIdRef.current;
+      viewerSessionRef.current = { ...session, seriesFolderId: seriesId };
+      if (!seriesId || temporarySession) {
+        return;
+      }
+      const baseline = viewerInitialSeriesPrefsRef.current;
+      if (!baseline || baseline.seriesFolderId !== seriesId) {
+        return;
+      }
+      const changed =
+        session.readingMode !== baseline.readingMode ||
+        session.readingDirection !== baseline.readingDirection ||
+        session.fitMode !== baseline.fitMode ||
+        session.isolateCover !== baseline.isolateCover;
+      if (!changed) {
+        return;
+      }
+      const nextPrefs = {
+        readingMode: session.readingMode,
+        readingDirection: session.readingDirection,
+        fitMode: session.fitMode,
+        isolateCover: session.isolateCover,
+      };
+      viewerInitialSeriesPrefsRef.current = {
+        seriesFolderId: seriesId,
+        ...nextPrefs,
+      };
+      setMetadataByFolder((prev) => {
+        const existing = prev[seriesId];
+        return {
+          ...prev,
+          [seriesId]: existing
+            ? { ...existing, readingPreferences: nextPrefs }
+            : {
+                folderId: seriesId,
+                favorite: false,
+                tags: [],
+                readingPreferences: nextPrefs,
+                updatedAtMs: Date.now(),
+              },
+        };
+      });
+      void setFolderReadingPreferences(seriesId, nextPrefs)
+        .then((updated) => {
+          setMetadataByFolder((prev) => ({ ...prev, [seriesId]: updated }));
+        })
+        .catch(() => {
+          // Non-fatal: keep optimistic in-memory state
+        });
     },
-    [],
+    [temporarySession],
   );
 
   const handleViewerQuickCopyImage = useCallback(
@@ -4545,19 +4668,10 @@ export function App() {
           folderName={currentFolder.name}
           images={images}
           initialIndex={viewerPageIndex}
-          defaultReadingMode={
-            viewerSessionRef.current?.readingMode ??
-            appSettings.defaultReadingMode
-          }
-          defaultReadingDirection={
-            viewerSessionRef.current?.readingDirection ??
-            currentComicInfo?.readingDirection ??
-            appSettings.defaultReadingDirection
-          }
-          defaultFitMode={
-            viewerSessionRef.current?.fitMode ?? appSettings.defaultFitMode
-          }
-          defaultIsolateCover={appSettings.isolateCover}
+          defaultReadingMode={resolvedViewerDefaults.readingMode}
+          defaultReadingDirection={resolvedViewerDefaults.readingDirection}
+          defaultFitMode={resolvedViewerDefaults.fitMode}
+          defaultIsolateCover={resolvedViewerDefaults.isolateCover}
           defaultOpenFullscreen={appSettings.openViewerFullscreen}
           initialWebtoonAutoScrollActive={
             viewerSessionRef.current?.webtoonAutoScrollActive ?? false
