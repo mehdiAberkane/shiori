@@ -179,6 +179,8 @@ export interface AppSettings {
   defaultFitMode: DefaultFitMode;
   isolateCover: boolean;
   openViewerFullscreen: boolean;
+  clickZonesEnabled?: boolean;
+  clickZoneWidthPercent?: number;
   maxThumbCacheMb: number;
   prefetchEnabled: boolean;
   prefetchBudgetMb: number;
@@ -196,6 +198,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultFitMode: "contain",
   isolateCover: true,
   openViewerFullscreen: false,
+  clickZonesEnabled: true,
+  clickZoneWidthPercent: 30,
   maxThumbCacheMb: 512,
   prefetchEnabled: true,
   prefetchBudgetMb: 160,

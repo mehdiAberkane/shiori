@@ -442,6 +442,44 @@ export function SettingsModal({
                       className="h-4 w-4 accent-rose-500"
                     />
                   </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span className="text-xs text-zinc-200">
+                      Tourner les pages au clic par zones (bords gauche/droite, centre = barres)
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label="Activer le clic par zones"
+                      checked={settings.clickZonesEnabled ?? true}
+                      onChange={(e) =>
+                        patch({ clickZonesEnabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-rose-500"
+                    />
+                  </label>
+                  {(settings.clickZonesEnabled ?? true) && (
+                    <label className="block space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-xs text-zinc-300">
+                        <span>Largeur des zones latérales</span>
+                        <span className="font-mono text-zinc-100">
+                          {settings.clickZoneWidthPercent ?? 30}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Largeur des zones latérales"
+                        min={10}
+                        max={45}
+                        step={5}
+                        value={settings.clickZoneWidthPercent ?? 30}
+                        onChange={(e) =>
+                          patch({
+                            clickZoneWidthPercent: Number(e.target.value),
+                          })
+                        }
+                        className="h-1.5 w-full cursor-pointer accent-rose-500"
+                      />
+                    </label>
+                  )}
                 </section>
               </>
             )}
