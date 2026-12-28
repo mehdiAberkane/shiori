@@ -58,7 +58,7 @@ describe("Real-time library watcher badges and notifications (SHI-29)", () => {
     await user.dblClick(
       within(berserkGrid).getByRole("button", { name: /^Couverture de Arc Âge d'Or/i }),
     );
-    const readBtn = await screen.findByRole("button", { name: /Lire/i });
+    const readBtn = await screen.findByRole("button", { name: /^Lire/i });
     await user.click(readBtn);
 
     // Viewer dialog is open

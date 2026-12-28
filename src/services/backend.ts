@@ -20,6 +20,7 @@ import {
   mockGetFolderComicInfo,
   mockGetMetadataLoadWarning,
   mockGetQuickCopyDestination,
+  mockGetReadingQueue,
   mockGetThumbnailCacheStats,
   mockImportReadingDataViaDialog,
   mockInstallLatestUpdate,
@@ -48,6 +49,7 @@ import {
   mockSetFolderReadingPreferences,
   mockSetFolderReadStatus,
   mockSetFolderTags,
+  mockSetReadingQueue,
   mockSetTagColor,
   mockSvgCoverDataUri,
   mockTakePendingExternalOpen,
@@ -705,6 +707,20 @@ export async function setFolderReadingPreferences(
     folderId,
     preferences,
   });
+}
+
+export async function getReadingQueue(): Promise<string[]> {
+  if (!isTauri()) {
+    return mockGetReadingQueue();
+  }
+  return invoke<string[]>("get_reading_queue");
+}
+
+export async function setReadingQueue(folderIds: string[]): Promise<string[]> {
+  if (!isTauri()) {
+    return mockSetReadingQueue(folderIds);
+  }
+  return invoke<string[]>("set_reading_queue", { folderIds });
 }
 
 export async function extractArchiveFolderViaDialog(

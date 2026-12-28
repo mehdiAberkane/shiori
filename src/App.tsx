@@ -20,6 +20,17 @@ import {
   X,
 } from "lucide-react";
 import { BookmarksModal } from "./components/BookmarksModal";
+import {
+  ReadingQueueModal,
+  type QueuedFolderItem,
+} from "./components/ReadingQueueModal";
+import {
+  enqueueFolders,
+  moveQueueItem,
+  removeFromQueue,
+  reorderQueueItem,
+  resolveNextQueuedFolderId,
+} from "./lib/readingQueue";
 import { getWindowFullscreen, setWindowFullscreen } from "./services/window";
 import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
@@ -153,6 +164,7 @@ import {
   getAppSettings,
   getMetadataLoadWarning,
   getQuickCopyDestination,
+  getReadingQueue,
   getThumbnailCacheStats,
   importReadingDataViaDialog,
   installLatestUpdate,
@@ -181,6 +193,7 @@ import {
   setFolderReadStatus,
   setFolderReadingPreferences,
   setFolderTags,
+  setReadingQueue,
   setTagColor,
   subscribeExternalOpenEvents,
   subscribeFolderLoadProgressEvents,
@@ -331,6 +344,13 @@ export function App() {
   );
   const [bookmarks, setBookmarks] = useState<PageBookmark[]>([]);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [readingQueue, setReadingQueueState] = useState<string[]>([]);
+  const readingQueueRef = useRef<string[]>([]);
+  readingQueueRef.current = readingQueue;
+  const [readingQueueOpen, setReadingQueueOpen] = useState(false);
+  const [queuePlaybackActive, setQueuePlaybackActive] = useState(false);
+  const queuePlaybackActiveRef = useRef(false);
+  queuePlaybackActiveRef.current = queuePlaybackActive;
   const [homeOpen, setHomeOpen] = useState(false);
   const [seriesOpen, setSeriesOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
@@ -853,14 +873,28 @@ export function App() {
 
   // Stable callback passed to ImageViewer so App re-renders during reading never
   // re-trigger ImageViewer's onPageChange effect or reset the save timer (SHI-91).
+  const persistReadingQueue = useCallback((next: string[]) => {
+    setReadingQueueState(next);
+    void setReadingQueue(next).catch(() => {
+      // Non-fatal: keep optimistic in-memory queue
+    });
+  }, []);
+
   const handleActiveViewerPageChange = useCallback(
     (pageIndex: number, totalPages: number) => {
       const fid = currentFolderIdRef.current;
       if (fid) {
         handleViewerPageChange(fid, pageIndex, totalPages);
+        if (
+          totalPages > 0 &&
+          pageIndex >= totalPages - 1 &&
+          readingQueueRef.current.includes(fid)
+        ) {
+          persistReadingQueue(removeFromQueue(readingQueueRef.current, fid));
+        }
       }
     },
-    [handleViewerPageChange],
+    [handleViewerPageChange, persistReadingQueue],
   );
 
   const closeViewer = useCallback(
@@ -875,6 +909,7 @@ export function App() {
           : viewerPageIndexRef.current;
       readingSessionRef.current = null;
       viewerSessionRef.current = null;
+      setQueuePlaybackActive(false);
       setViewerPageIndex(null);
       void getWindowFullscreen().then((isFs) => {
         if (isFs) {
@@ -1330,6 +1365,7 @@ export function App() {
       listBookmarks(),
       listFolderMetadata(),
       listTagColors(),
+      getReadingQueue(),
     ])
       .then(
         async ([
@@ -1342,6 +1378,7 @@ export function App() {
           savedBookmarks,
           savedMetadata,
           savedTagColors,
+          savedReadingQueue,
         ]) => {
           if (!active) return;
           setInfo(appData);
@@ -1353,6 +1390,7 @@ export function App() {
           setBookmarks(savedBookmarks);
           setMetadataByFolder(savedMetadata);
           setTagColors(savedTagColors);
+          setReadingQueueState(savedReadingQueue);
           setSettingsLoaded(true);
           if (libs.length > 0) {
             setSelectedLibraryId(libs[0].id);
@@ -1902,6 +1940,7 @@ export function App() {
     paletteOpen ||
     shortcutsOpen ||
     bookmarksOpen ||
+    readingQueueOpen ||
     renameTarget !== null ||
     trashTargets.length > 0 ||
     trashImageTargets.length > 0 ||
@@ -3773,6 +3812,153 @@ export function App() {
     [statsOpen, readingLog],
   );
   const onOpenBookmarksClick = useCallback(() => setBookmarksOpen(true), []);
+  const onOpenReadingQueueClick = useCallback(
+    () => setReadingQueueOpen(true),
+    [],
+  );
+
+  const allKnownFoldersById = useMemo(() => {
+    const map = new Map<string, FolderEntry>();
+    for (const g of globalFolders) {
+      map.set(g.folderId, {
+        id: g.folderId,
+        libraryId: g.libraryId,
+        parentId: null,
+        name: g.folderName,
+        relativePath: g.relativePath,
+        imageCount: g.imageCount,
+        subfolderCount: g.subfolderCount,
+        totalImageCount: g.imageCount,
+        coverImageId: null,
+      });
+    }
+    for (const f of folders) {
+      map.set(f.id, f);
+    }
+    return map;
+  }, [folders, globalFolders]);
+
+  const queuedFolderItems = useMemo<QueuedFolderItem[]>(
+    () =>
+      readingQueue.map((folderId) => ({
+        folderId,
+        folder: allKnownFoldersById.get(folderId) ?? null,
+      })),
+    [allKnownFoldersById, readingQueue],
+  );
+
+  const nextQueuedFolder = useMemo(() => {
+    const isCurrentInQueue = Boolean(
+      currentFolder && readingQueue.includes(currentFolder.id),
+    );
+    if (!queuePlaybackActive && !isCurrentInQueue) {
+      return null;
+    }
+    const nextId = resolveNextQueuedFolderId(
+      readingQueue,
+      currentFolder?.id ?? null,
+      queuePlaybackActive,
+    );
+    return nextId ? (allKnownFoldersById.get(nextId) ?? null) : null;
+  }, [allKnownFoldersById, currentFolder, queuePlaybackActive, readingQueue]);
+
+  const handleAddToReadingQueue = useCallback(
+    (clickedFolder: FolderEntry) => {
+      const rawTargets: FolderEntry[] =
+        folderSelection.selectedIds.has(clickedFolder.id) &&
+        folderSelection.selectedIds.size > 1
+          ? Array.from(folderSelection.selectedIds)
+              .map((id) => folderIndex.byId.get(id))
+              .filter((f): f is FolderEntry => Boolean(f && f.parentId !== null))
+          : [clickedFolder];
+
+      const idsToAdd: string[] = [];
+      for (const target of rawTargets) {
+        if (target.imageCount > 0) {
+          idsToAdd.push(target.id);
+        } else {
+          // If it's a series/container folder, enqueue its readable child chapters in order
+          const children = folderIndex.childrenByParent.get(target.id) ?? [];
+          const readableChildren = children.filter((c) => c.imageCount > 0);
+          if (readableChildren.length > 0) {
+            for (const ch of readableChildren) {
+              idsToAdd.push(ch.id);
+            }
+          } else {
+            idsToAdd.push(target.id);
+          }
+        }
+      }
+
+      const next = enqueueFolders(readingQueueRef.current, idsToAdd);
+      const addedCount = next.length - readingQueueRef.current.length;
+      persistReadingQueue(next);
+      if (addedCount > 0) {
+        setStatusBanner(
+          addedCount === 1
+            ? `« ${clickedFolder.name} » ajouté à la file « À lire ensuite ».`
+            : `${addedCount} dossiers ajoutés à la file « À lire ensuite ».`,
+        );
+      } else {
+        setStatusBanner(
+          `« ${clickedFolder.name} » est déjà dans la file « À lire ensuite ».`,
+        );
+      }
+    },
+    [folderIndex, folderSelection.selectedIds, persistReadingQueue],
+  );
+
+  const handlePlayQueuedFolder = useCallback(
+    (folder: FolderEntry) => {
+      setReadingQueueOpen(false);
+      setHomeOpen(false);
+      setSeriesOpen(false);
+      setStatsOpen(false);
+      setDuplicatesOpen(false);
+      setQueuePlaybackActive(true);
+      if (folder.libraryId === selectedLibraryId) {
+        void openChapterInViewer(folder, false);
+      } else {
+        void navigateToGlobalFolder(folder.libraryId, folder.id, 0);
+      }
+    },
+    [navigateToGlobalFolder, openChapterInViewer, selectedLibraryId],
+  );
+
+  const handleStartReadingQueue = useCallback(() => {
+    const first = queuedFolderItems.find((item) => item.folder !== null)?.folder;
+    if (first) {
+      handlePlayQueuedFolder(first);
+    }
+  }, [handlePlayQueuedFolder, queuedFolderItems]);
+
+  const handleMoveQueueItem = useCallback(
+    (index: number, delta: -1 | 1) => {
+      persistReadingQueue(moveQueueItem(readingQueueRef.current, index, delta));
+    },
+    [persistReadingQueue],
+  );
+
+  const handleReorderQueueItem = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      persistReadingQueue(
+        reorderQueueItem(readingQueueRef.current, fromIndex, toIndex),
+      );
+    },
+    [persistReadingQueue],
+  );
+
+  const handleRemoveFromQueue = useCallback(
+    (folderId: string) => {
+      persistReadingQueue(removeFromQueue(readingQueueRef.current, folderId));
+    },
+    [persistReadingQueue],
+  );
+
+  const handleClearReadingQueue = useCallback(() => {
+    setQueuePlaybackActive(false);
+    persistReadingQueue([]);
+  }, [persistReadingQueue]);
   const onQuickCopyImageClick = useCallback(
     (img: ImageEntry) => {
       void handleQuickCopyImage(img);
@@ -3956,11 +4142,37 @@ export function App() {
     }
   }, [openChapterInViewer, previousReadableChapter]);
 
+  const effectiveNextChapter = nextQueuedFolder ?? nextReadableChapter;
+
   const handleViewerNextChapter = useCallback(() => {
+    const currentId = currentFolderIdRef.current;
+    if (nextQueuedFolder) {
+      if (currentId && readingQueueRef.current.includes(currentId)) {
+        persistReadingQueue(removeFromQueue(readingQueueRef.current, currentId));
+      }
+      setQueuePlaybackActive(true);
+      if (nextQueuedFolder.libraryId === selectedLibraryId) {
+        void openChapterInViewer(nextQueuedFolder, false);
+      } else {
+        void navigateToGlobalFolder(
+          nextQueuedFolder.libraryId,
+          nextQueuedFolder.id,
+          0,
+        );
+      }
+      return;
+    }
     if (nextReadableChapter) {
       void openChapterInViewer(nextReadableChapter, false);
     }
-  }, [nextReadableChapter, openChapterInViewer]);
+  }, [
+    navigateToGlobalFolder,
+    nextQueuedFolder,
+    nextReadableChapter,
+    openChapterInViewer,
+    persistReadingQueue,
+    selectedLibraryId,
+  ]);
 
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
@@ -3999,6 +4211,8 @@ export function App() {
         watchEnabled={appSettings.watchLibraries}
         bookmarkCount={bookmarks.length}
         onOpenBookmarks={onOpenBookmarksClick}
+        readingQueueCount={readingQueue.length}
+        onOpenReadingQueue={onOpenReadingQueueClick}
         onCheckUpdate={onCheckUpdateClick}
         onOpenSettings={handleOpenSettings}
       />
@@ -4563,6 +4777,7 @@ export function App() {
           onRename={setRenameTarget}
           onExport={(folder) => void handleExportFolder(folder)}
           onQuickCopy={(folder) => void handleQuickCopyFolder(folder)}
+          onAddToQueue={handleAddToReadingQueue}
           onConvertToCbz={(folder) => void handleConvertFolderToCbz(folder)}
           onExtractArchive={(folder) => void handleExtractArchiveFolder(folder)}
           onTrash={handleRequestTrashFromMenu}
@@ -4651,6 +4866,19 @@ export function App() {
         onUpdateCustomShortcuts={handleUpdateCustomShortcuts}
       />
 
+      {readingQueueOpen && (
+        <ReadingQueueModal
+          items={queuedFolderItems}
+          onClose={() => setReadingQueueOpen(false)}
+          onStartQueue={handleStartReadingQueue}
+          onPlayItem={handlePlayQueuedFolder}
+          onMoveItem={handleMoveQueueItem}
+          onReorderItem={handleReorderQueueItem}
+          onRemoveItem={handleRemoveFromQueue}
+          onClearQueue={handleClearReadingQueue}
+        />
+      )}
+
       {bookmarksOpen && (
         <BookmarksModal
           bookmarks={bookmarks}
@@ -4695,12 +4923,16 @@ export function App() {
           onClose={handleCloseViewer}
           onPageChange={handleActiveViewerPageChange}
           previousChapterName={previousReadableChapter?.name ?? null}
-          nextChapterName={nextReadableChapter?.name ?? null}
+          nextChapterName={
+            nextQueuedFolder
+              ? `File : ${nextQueuedFolder.name}`
+              : (nextReadableChapter?.name ?? null)
+          }
           onPreviousChapter={
             previousReadableChapter ? handleViewerPreviousChapter : undefined
           }
           onNextChapter={
-            nextReadableChapter ? handleViewerNextChapter : undefined
+            effectiveNextChapter ? handleViewerNextChapter : undefined
           }
         />
       )}

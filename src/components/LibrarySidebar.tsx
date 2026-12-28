@@ -17,6 +17,7 @@ import {
   HardDrive,
   Home,
   Layers,
+  ListVideo,
   RefreshCw,
   Settings,
   Trash2,
@@ -123,6 +124,8 @@ interface LibrarySidebarProps {
   onOpenSettings?: () => void;
   bookmarkCount?: number;
   onOpenBookmarks?: () => void;
+  readingQueueCount?: number;
+  onOpenReadingQueue?: () => void;
   homeOpen?: boolean;
   onToggleHome?: () => void;
   seriesOpen?: boolean;
@@ -162,6 +165,8 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   onOpenSettings,
   bookmarkCount = 0,
   onOpenBookmarks,
+  readingQueueCount = 0,
+  onOpenReadingQueue,
   homeOpen = false,
   onToggleHome,
   seriesOpen = false,
@@ -496,7 +501,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
         </div>
       )}
 
-      {(onToggleHome || onToggleSeries || onToggleStats || onToggleDuplicates || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
+      {(onToggleHome || onToggleSeries || onToggleStats || onToggleDuplicates || onOpenReadingQueue || onOpenBookmarks || onCheckUpdate || onOpenSettings) && (
         <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5">
           {onToggleHome && (
             <button
@@ -560,6 +565,27 @@ export const LibrarySidebar = memo(function LibrarySidebar({
             >
               <Copy className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
               <span>Doublons</span>
+            </button>
+          )}
+          {onOpenReadingQueue && (
+            <button
+              type="button"
+              onClick={onOpenReadingQueue}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-rose-500/50 hover:text-white"
+            >
+              <ListVideo
+                className="h-3.5 w-3.5 text-rose-400"
+                aria-hidden="true"
+              />
+              <span>À lire ensuite</span>
+              {readingQueueCount > 0 && (
+                <span
+                  data-testid="sidebar-queue-badge"
+                  className="rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300 tabular-nums"
+                >
+                  {readingQueueCount}
+                </span>
+              )}
             </button>
           )}
           {onOpenBookmarks && (

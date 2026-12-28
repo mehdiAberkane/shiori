@@ -18,6 +18,8 @@ fn main() {
         "set_folder_rating",
         "set_folder_custom_cover",
         "set_folder_reading_preferences",
+        "get_reading_queue",
+        "set_reading_queue",
         "list_tag_colors",
         "set_tag_color",
         "detect_image_margins",

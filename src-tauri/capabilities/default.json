@@ -26,6 +26,8 @@
     "allow-set-folder-rating",
     "allow-set-folder-custom-cover",
     "allow-set-folder-reading-preferences",
+    "allow-get-reading-queue",
+    "allow-set-reading-queue",
     "allow-list-tag-colors",
     "allow-set-tag-color",
     "allow-detect-image-margins",

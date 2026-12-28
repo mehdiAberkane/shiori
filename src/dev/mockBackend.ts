@@ -370,6 +370,7 @@ export function resetMockBackend(empty = false): void {
   for (const key of Object.keys(mockTagColors)) {
     delete mockTagColors[key];
   }
+  mockReadingQueue = [];
   mockThumbCacheStats = {
     totalBytes: 24 * 1024 * 1024,
     fileCount: 142,
@@ -668,6 +669,7 @@ export function mockSetFolderReadStatus(
 
 const mockMetadataByFolder: Record<string, FolderMetadata> = {};
 const mockTagColors: Record<string, string> = {};
+let mockReadingQueue: string[] = [];
 
 function ensureMockMetadata(folderId: string): FolderMetadata {
   const existing = mockMetadataByFolder[folderId];
@@ -743,6 +745,23 @@ export function mockSetTagColor(
     mockTagColors[clean] = color;
   }
   return { ...mockTagColors };
+}
+
+export function mockGetReadingQueue(): string[] {
+  return [...mockReadingQueue];
+}
+
+export function mockSetReadingQueue(folderIds: string[]): string[] {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of folderIds) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push(id);
+  }
+  mockReadingQueue = cleaned;
+  return [...mockReadingQueue];
 }
 
 export function mockSetFolderCustomCover(
