@@ -65,8 +65,25 @@ impl InFlightSlot {
     }
 }
 
+/// Scheduling priority classes for the decode queue (SHI-136).
+///
+/// Ordering guarantees:
+/// - `View` (full-screen reader pages) always preempts thumbnails and background prefetch,
+///   and is served LIFO within its class so rapid page turns show the latest page first.
+/// - `VisibleThumb` (grid thumbnails currently on screen) preempts background prefetch and
+///   is served FIFO (natural top-to-bottom reading order) within its class.
+/// - `Prefetch` (background warmup / lookahead) runs only when no interactive `View` or
+///   `VisibleThumb` ticket is waiting, at `WorkerPriority::Lowest`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QueuePriority {
+    Prefetch = 0,
+    VisibleThumb = 1,
+    View = 2,
+}
+
 struct PendingTicket {
     id: u64,
+    priority: QueuePriority,
     estimated_bytes: u64,
     cancelled: CancellationToken,
 }
@@ -74,9 +91,9 @@ struct PendingTicket {
 struct SchedulerState {
     active_count: usize,
     active_memory_bytes: u64,
-    /// LIFO stack: newest (visible) thumbnail requests are popped first.
+    /// Queued decode tickets partitioned logically by `QueuePriority`.
     pending: Vec<PendingTicket>,
-    /// Ticket ids explicitly granted execution by the LIFO scheduler.
+    /// Ticket ids explicitly granted execution by the priority scheduler.
     granted: HashMap<u64, u64>,
 }
 
@@ -282,8 +299,8 @@ impl ThumbnailQueue {
             .clamp(MIN_ESTIMATED_DECODE_BYTES, MAX_ESTIMATED_DECODE_BYTES)
     }
 
-    /// Executes `generate` for `key` with deduplication, LIFO scheduling, concurrency/memory
-    /// bounds, and cooperative cancellation.
+    /// Executes `generate` for `key` with deduplication, default `VisibleThumb` priority,
+    /// concurrency/memory bounds, and cooperative cancellation.
     ///
     /// Callers should check the disk cache *before* calling this method so cache hits bypass
     /// the queue completely.
@@ -295,6 +312,31 @@ impl ThumbnailQueue {
         &self,
         key: &str,
         estimated_bytes: u64,
+        cancel: &CancellationToken,
+        generate: F,
+    ) -> ThumbResult
+    where
+        F: FnOnce() -> ThumbResult,
+    {
+        self.run_deduplicated_with_priority(
+            key,
+            estimated_bytes,
+            QueuePriority::VisibleThumb,
+            cancel,
+            generate,
+        )
+    }
+
+    /// Executes `generate` for `key` with explicit `QueuePriority` scheduling (SHI-136).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request was cancelled before decoding or if `generate` fails.
+    pub fn run_deduplicated_with_priority<F>(
+        &self,
+        key: &str,
+        estimated_bytes: u64,
+        priority: QueuePriority,
         cancel: &CancellationToken,
         generate: F,
     ) -> ThumbResult
@@ -359,10 +401,14 @@ impl ThumbnailQueue {
                 completed: false,
             };
 
-            let outcome = match self.acquire_permit(estimated_bytes, cancel) {
+            let worker_priority = match priority {
+                QueuePriority::Prefetch => WorkerPriority::Lowest,
+                QueuePriority::VisibleThumb | QueuePriority::View => WorkerPriority::BelowNormal,
+            };
+
+            let outcome = match self.acquire_permit(estimated_bytes, priority, cancel) {
                 Some(permit) => {
-                    let _prio_guard =
-                        BackgroundThreadPriorityGuard::enter(WorkerPriority::BelowNormal);
+                    let _prio_guard = BackgroundThreadPriorityGuard::enter(worker_priority);
                     let run_fn = generator.take().expect("generator consumed once");
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_fn))
                         .unwrap_or_else(|_| Err("thumbnail generation panicked".to_string()));
@@ -385,6 +431,7 @@ impl ThumbnailQueue {
     fn acquire_permit(
         &self,
         estimated_bytes: u64,
+        priority: QueuePriority,
         cancel: &CancellationToken,
     ) -> Option<QueuePermit<'_>> {
         let ticket_id = self.next_ticket_id.fetch_add(1, Ordering::Relaxed);
@@ -392,7 +439,7 @@ impl ThumbnailQueue {
 
         let mut state = self.scheduler.lock().expect("scheduler poisoned");
 
-        // Fast path: if capacity is available right now and no higher-priority item is waiting
+        // Fast path: if capacity is available right now and no ticket is waiting
         if state.pending.is_empty() && self.can_start(&state, clamped_bytes) {
             if cancel.is_cancelled() {
                 return None;
@@ -405,9 +452,9 @@ impl ThumbnailQueue {
             });
         }
 
-        // Enqueue onto LIFO stack (newest = back = highest priority)
         state.pending.push(PendingTicket {
             id: ticket_id,
+            priority,
             estimated_bytes: clamped_bytes,
             cancelled: cancel.clone(),
         });
@@ -425,7 +472,7 @@ impl ThumbnailQueue {
                 return None;
             }
 
-            self.dispatch_lifo_locked(&mut state);
+            self.dispatch_priority_locked(&mut state);
 
             if let Some(reserved) = state.granted.remove(&ticket_id) {
                 return Some(QueuePermit {
@@ -449,19 +496,34 @@ impl ThumbnailQueue {
         state.active_memory_bytes.saturating_add(needed_bytes) <= self.max_memory_bytes
     }
 
-    fn dispatch_lifo_locked(&self, state: &mut SchedulerState) {
+    fn dispatch_priority_locked(&self, state: &mut SchedulerState) {
         // Drop cancelled tickets first
         state.pending.retain(|t| !t.cancelled.is_cancelled());
 
-        // Scan from the back (newest / LIFO) and grant any ticket that fits current capacity
         while state.active_count < self.max_concurrency {
-            let mut picked_idx: Option<usize> = None;
-            for idx in (0..state.pending.len()).rev() {
+            // 1. View requests: LIFO (latest page navigated to wins)
+            let mut picked_idx: Option<usize> = (0..state.pending.len()).rev().find(|&idx| {
                 let candidate = &state.pending[idx];
-                if self.can_start(state, candidate.estimated_bytes) {
-                    picked_idx = Some(idx);
-                    break;
-                }
+                candidate.priority == QueuePriority::View
+                    && self.can_start(state, candidate.estimated_bytes)
+            });
+
+            // 2. Visible thumbnails: FIFO (natural top-to-bottom reading order)
+            if picked_idx.is_none() {
+                picked_idx = (0..state.pending.len()).find(|&idx| {
+                    let candidate = &state.pending[idx];
+                    candidate.priority == QueuePriority::VisibleThumb
+                        && self.can_start(state, candidate.estimated_bytes)
+                });
+            }
+
+            // 3. Background prefetch/warmup: FIFO, only when no interactive ticket fits
+            if picked_idx.is_none() {
+                picked_idx = (0..state.pending.len()).find(|&idx| {
+                    let candidate = &state.pending[idx];
+                    candidate.priority == QueuePriority::Prefetch
+                        && self.can_start(state, candidate.estimated_bytes)
+                });
             }
 
             let Some(idx) = picked_idx else {
@@ -480,7 +542,7 @@ impl ThumbnailQueue {
         let mut state = self.scheduler.lock().expect("scheduler poisoned");
         state.active_count = state.active_count.saturating_sub(1);
         state.active_memory_bytes = state.active_memory_bytes.saturating_sub(reserved_bytes);
-        self.dispatch_lifo_locked(&mut state);
+        self.dispatch_priority_locked(&mut state);
         self.scheduler_cv.notify_all();
     }
 }
@@ -603,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn serves_queued_requests_in_lifo_order_and_skips_cancelled_requests() {
+    fn serves_three_priority_classes_and_skips_cancelled_requests() {
         let queue = Arc::new(ThumbnailQueue::with_limits(1, 256 * 1024 * 1024));
         let blocker_started = Arc::new(Barrier::new(2));
         let release_blocker = Arc::new(Barrier::new(2));
@@ -623,10 +685,19 @@ mod tests {
 
         blocker_started.wait();
 
-        // Enqueue tasks 1, 2 (cancelled), 3, 4 in strict order
+        // Enqueue mixed priorities:
+        // 1: Prefetch, 2: VisibleThumb (cancelled), 3: VisibleThumb, 4: VisibleThumb, 5: View, 6: View
+        let specs = [
+            (1usize, QueuePriority::Prefetch),
+            (2, QueuePriority::VisibleThumb),
+            (3, QueuePriority::VisibleThumb),
+            (4, QueuePriority::VisibleThumb),
+            (5, QueuePriority::View),
+            (6, QueuePriority::View),
+        ];
         let mut handles = Vec::new();
         let cancel_2 = CancellationToken::new();
-        for task_id in 1..=4usize {
+        for (idx, (task_id, prio)) in specs.into_iter().enumerate() {
             let q = Arc::clone(&queue);
             let ord = Arc::clone(&order);
             let token = if task_id == 2 {
@@ -635,15 +706,21 @@ mod tests {
                 CancellationToken::new()
             };
             handles.push(thread::spawn(move || {
-                q.run_deduplicated(&format!("task_{task_id}"), 4 * 1024 * 1024, &token, || {
-                    ord.lock().expect("order lock").push(task_id);
-                    Ok((vec![u8::try_from(task_id).unwrap_or(0)], "image/jpeg"))
-                })
+                q.run_deduplicated_with_priority(
+                    &format!("task_{task_id}"),
+                    4 * 1024 * 1024,
+                    prio,
+                    &token,
+                    || {
+                        ord.lock().expect("order lock").push(task_id);
+                        Ok((vec![u8::try_from(task_id).unwrap_or(0)], "image/jpeg"))
+                    },
+                )
             }));
-            // Wait until this task is pushed onto the pending LIFO stack
+            // Wait until this task is pushed onto pending
             loop {
                 let len = queue.scheduler.lock().expect("sched").pending.len();
-                if len >= task_id {
+                if len > idx {
                     break;
                 }
                 thread::sleep(Duration::from_millis(2));
@@ -653,7 +730,7 @@ mod tests {
         // Cancel task 2 while it is still queued
         cancel_2.cancel();
 
-        // Release task 0 so queued items drain in LIFO order: 4 -> 3 -> 1 (task 2 skipped)
+        // Release task 0 -> expected order: View LIFO (6, 5) -> VisibleThumb FIFO (3, 4) -> Prefetch FIFO (1)
         release_blocker.wait();
         assert!(h0.join().expect("h0").is_ok());
 
@@ -667,7 +744,7 @@ mod tests {
         }
 
         let served = order.lock().expect("order").clone();
-        assert_eq!(served, vec![4, 3, 1]);
+        assert_eq!(served, vec![6, 5, 3, 4, 1]);
     }
 
     #[test]

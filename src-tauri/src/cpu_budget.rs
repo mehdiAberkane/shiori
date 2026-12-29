@@ -15,8 +15,8 @@
 
 use std::sync::Once;
 
-/// Maximum concurrent heavy image decodes (`/thumb` & `/view`) by default.
-pub const MAX_DEFAULT_DECODE_CONCURRENCY: usize = 4;
+/// Maximum concurrent heavy image decodes (`/thumb` & `/view`) by default (SHI-136).
+pub const MAX_DEFAULT_DECODE_CONCURRENCY: usize = 8;
 
 /// Maximum background Rayon worker threads used for parallel folder inspection / scanning.
 pub const MAX_DEFAULT_RAYON_THREADS: usize = 6;
@@ -212,9 +212,9 @@ mod tests {
         assert_eq!(compute_decode_concurrency(4), 2);
         assert_eq!(compute_decode_concurrency(6), 3);
         assert_eq!(compute_decode_concurrency(8), 4);
-        assert_eq!(compute_decode_concurrency(12), 4);
-        assert_eq!(compute_decode_concurrency(16), 4);
-        assert_eq!(compute_decode_concurrency(32), 4);
+        assert_eq!(compute_decode_concurrency(12), 6);
+        assert_eq!(compute_decode_concurrency(16), 8);
+        assert_eq!(compute_decode_concurrency(32), 8);
 
         for cpus in 2..=64 {
             let workers = compute_decode_concurrency(cpus);
