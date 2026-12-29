@@ -127,7 +127,7 @@ export type {
 
 const SHIORI_PROTOCOL_ORIGIN = "http://shiori.localhost";
 
-export type ThumbnailSize = "grid" | "compact";
+export type ThumbnailSize = "grid" | "medium" | "compact";
 
 export const VIEW_WIDTH_TIERS = [1280, 1920, 2560, 3840] as const;
 
