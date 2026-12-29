@@ -3,7 +3,9 @@ import {
   buildShioriAssetUrl,
   cancelPendingThumbs,
   cancelPendingViews,
+  checkForUpdate,
   clearQuickCopyDestination,
+  clearThumbnailCache,
   convertFolderToCbzViaDialog,
   dismissMetadataLoadWarning,
   dismissTemporarySession,
@@ -28,6 +30,13 @@ import {
   listTagColors,
   selectViewWidthTier,
   setFolderCustomCover,
+  setFolderFavorite,
+  setFolderRating,
+  setFolderTags,
+  setReadingQueue,
+  setTagColor,
+  updateAppSettings,
+  updateReadingProgress,
   warmFolderThumbnails,
 } from "./backend";
 
@@ -127,6 +136,20 @@ describe("backend protocol URLs", () => {
     expect(Array.isArray(await listFavoriteFolders())).toBe(true);
     expect(typeof (await listReadingProgress())).toBe("object");
     expect(typeof (await listTagColors())).toBe("object");
+    expect(await checkForUpdate()).not.toBeNull();
+    expect(await clearThumbnailCache()).toBeDefined();
+    expect(typeof (await setFolderFavorite("fld_1", true))).toBe("boolean");
+    expect((await setFolderRating("fld_1", 5)).rating).toBe(5);
+    expect(Array.isArray((await setFolderTags("fld_1", ["manga"])).tags)).toBe(
+      true,
+    );
+    expect(Array.isArray(await setReadingQueue(["fld_1"]))).toBe(true);
+    expect(typeof (await setTagColor("manga", "rose"))).toBe("object");
+    const settings = await getAppSettings();
+    expect((await updateAppSettings(settings)).theme).toBe(settings.theme);
+    expect(
+      (await updateReadingProgress("fld_1", 0, 10)).folderId,
+    ).toBe("fld_1");
     expect(
       getThumbnailUrl("img_demo_ch1_1", "medium", "1-2").startsWith(
         "data:image/svg+xml",
