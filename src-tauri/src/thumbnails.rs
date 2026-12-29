@@ -9,12 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
 };
 use sha2::{Digest, Sha256};
 
 pub const MAX_THUMB_DIMENSION: u32 = 512;
+pub const MEDIUM_THUMB_DIMENSION: u32 = 256;
 pub const COMPACT_THUMB_DIMENSION: u32 = 96;
 pub const MAX_SOURCE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_THUMB_CACHE_BYTES: u64 = 512 * 1024 * 1024;
@@ -28,9 +30,11 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThumbnailSize {
-    /// Grid view cover/page thumbnail (~360 px max dimension).
+    /// Grid view cover/page thumbnail (512 px max dimension).
     Grid,
-    /// Compact list/tree thumbnail (~96 px max dimension, prepared for SHI-14).
+    /// Medium/compact grid thumbnail (256 px max dimension, 4x fewer pixels than Grid, SHI-135).
+    Medium,
+    /// Compact list/tree thumbnail (96 px max dimension).
     Compact,
 }
 
@@ -39,6 +43,7 @@ impl ThumbnailSize {
     pub const fn max_dimension(self) -> u32 {
         match self {
             Self::Grid => MAX_THUMB_DIMENSION,
+            Self::Medium => MEDIUM_THUMB_DIMENSION,
             Self::Compact => COMPACT_THUMB_DIMENSION,
         }
     }
@@ -47,6 +52,7 @@ impl ThumbnailSize {
     pub const fn cache_tag(self) -> &'static str {
         match self {
             Self::Grid => "512",
+            Self::Medium => "256",
             Self::Compact => "96",
         }
     }
@@ -379,8 +385,8 @@ pub fn try_read_cached_thumbnail(
     None
 }
 
-/// Sized variant of [`get_or_create_thumbnail`] supporting both grid (`360px`) and compact (`96px`)
-/// thumbnails.
+/// Sized variant of [`get_or_create_thumbnail`] supporting grid (`512px`), medium (`256px`)
+/// and compact (`96px`) thumbnails.
 ///
 /// # Errors
 ///
@@ -654,6 +660,8 @@ fn generate_thumbnail_bytes(
 
             let decoded = if ext == "gif" {
                 decode_gif_first_frame(&path_buf)?
+            } else if ext == "jpg" || ext == "jpeg" {
+                decode_jpeg_for_thumbnail(&path_buf, max_dim)?
             } else {
                 decode_raster_image(&path_buf)?
             };
@@ -661,7 +669,7 @@ fn generate_thumbnail_bytes(
             let prepared = crop_tall_webtoon_if_needed(decoded);
 
             let resized = if prepared.width() > max_dim || prepared.height() > max_dim {
-                prepared.thumbnail(max_dim, max_dim)
+                prepared.resize(max_dim, max_dim, FilterType::Triangle)
             } else {
                 prepared
             };
@@ -794,9 +802,67 @@ fn decode_gif_first_frame(path: &Path) -> Result<DynamicImage, String> {
     Ok(DynamicImage::ImageRgba8(first_frame.into_buffer()))
 }
 
+/// Extracts an embedded EXIF JPEG thumbnail from the first 64 KiB of a JPEG buffer if present (SHI-135).
+#[must_use]
+pub fn extract_exif_jpeg_thumbnail(jpeg_bytes: &[u8]) -> Option<&[u8]> {
+    if jpeg_bytes.len() < 32 || jpeg_bytes[0] != 0xFF || jpeg_bytes[1] != 0xD8 {
+        return None;
+    }
+    let scan_end = jpeg_bytes.len().min(64 * 1024);
+    let mut pos = 2usize;
+    while pos + 4 <= scan_end {
+        if jpeg_bytes[pos] != 0xFF {
+            break;
+        }
+        let marker = jpeg_bytes[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([jpeg_bytes[pos + 2], jpeg_bytes[pos + 3]]) as usize;
+        if seg_len < 2 || pos + 2 + seg_len > scan_end {
+            break;
+        }
+        if marker == 0xE1 && seg_len > 10 && &jpeg_bytes[pos + 4..pos + 10] == b"Exif\0\0" {
+            let app1 = &jpeg_bytes[pos + 10..pos + 2 + seg_len];
+            // Locate embedded SOI (FF D8 FF) and matching EOI (FF D9) inside APP1
+            if let Some(soi) = app1.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF])
+                && let Some(eoi_rel) = app1[soi + 3..].windows(2).rposition(|w| w == [0xFF, 0xD9])
+            {
+                let end = soi + 3 + eoi_rel + 2;
+                return Some(&app1[soi..end]);
+            }
+        }
+        pos += 2 + seg_len;
+    }
+    None
+}
+
+fn decode_jpeg_for_thumbnail(path: &Path, max_dim: u32) -> Result<DynamicImage, String> {
+    let raw = fs::read(path).map_err(|e| format!("failed to read jpeg: {e}"))?;
+    // For compact/medium thumbnails, reuse embedded EXIF thumbnail when it is large enough (SHI-135)
+    if max_dim <= MEDIUM_THUMB_DIMENSION
+        && let Some(exif_thumb) = extract_exif_jpeg_thumbnail(&raw)
+        && let Ok(mut reader) = ImageReader::new(Cursor::new(exif_thumb)).with_guessed_format()
+    {
+        reader.limits(build_decoder_limits());
+        if let Ok(img) = reader.decode()
+            && img.width().max(img.height()) >= max_dim
+        {
+            return Ok(img);
+        }
+    }
+    let mut reader = ImageReader::new(Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|e| format!("failed to guess jpeg format: {e}"))?;
+    reader.limits(build_decoder_limits());
+    reader
+        .decode()
+        .map_err(|e| format!("failed to decode jpeg: {e}"))
+}
+
 fn decode_raster_image(path: &Path) -> Result<DynamicImage, String> {
-    let file = fs::File::open(path).map_err(|e| format!("failed to open image: {e}"))?;
-    let mut reader = ImageReader::new(BufReader::new(file))
+    let raw = fs::read(path).map_err(|e| format!("failed to read image: {e}"))?;
+    let mut reader = ImageReader::new(Cursor::new(raw))
         .with_guessed_format()
         .map_err(|e| format!("failed to guess image format: {e}"))?;
     reader.limits(build_decoder_limits());

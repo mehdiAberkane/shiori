@@ -122,6 +122,8 @@ pub fn handle_protocol_request_with_headers(
     let (thumb_size, image_id) = if kind == "thumb" {
         if let Some(id) = raw_rest.strip_prefix("compact/") {
             (ThumbnailSize::Compact, id)
+        } else if let Some(id) = raw_rest.strip_prefix("medium/") {
+            (ThumbnailSize::Medium, id)
         } else if let Some(id) = raw_rest.strip_prefix("grid/") {
             (ThumbnailSize::Grid, id)
         } else {
