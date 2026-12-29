@@ -3,14 +3,16 @@ import {
   computeWebtoonLayout,
   computeWebtoonVisibleRange,
 } from "../lib/readingModes";
+import { scalingFilterToCssImageRendering } from "../lib/viewerScale";
 import { getImageUrl, getViewImageUrl } from "../services/backend";
-import type { ImageEntry } from "../types/catalog";
+import type { ImageEntry, ImageScalingFilter } from "../types/catalog";
 
 interface WebtoonStripProps {
   folderName: string;
   images: ImageEntry[];
   jumpTarget: { index: number; token: number } | null;
   fullWidth: boolean;
+  scalingFilter?: ImageScalingFilter;
   onActivePageChange: (index: number) => void;
   onDoubleClick: () => void;
   autoScrollActive?: boolean;
@@ -41,6 +43,7 @@ export function WebtoonStrip({
   images,
   jumpTarget,
   fullWidth,
+  scalingFilter = "smooth",
   onActivePageChange,
   onDoubleClick,
   autoScrollActive = false,
@@ -271,6 +274,9 @@ export function WebtoonStrip({
               alt={`${folderName} — page ${index + 1} (${image.name})`}
               decoding="async"
               draggable={false}
+              style={{
+                imageRendering: scalingFilterToCssImageRendering(scalingFilter),
+              }}
               className="block h-full w-full object-contain select-none"
             />
           </div>

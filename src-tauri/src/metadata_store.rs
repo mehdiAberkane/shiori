@@ -69,6 +69,10 @@ pub struct PageBookmark {
     pub created_at_ms: u64,
 }
 
+fn default_scaling_filter() -> String {
+    "smooth".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesReadingPreferences {
@@ -76,6 +80,8 @@ pub struct SeriesReadingPreferences {
     pub reading_direction: String,
     pub fit_mode: String,
     pub isolate_cover: bool,
+    #[serde(default = "default_scaling_filter")]
+    pub scaling_filter: String,
 }
 
 impl SeriesReadingPreferences {
@@ -94,6 +100,12 @@ impl SeriesReadingPreferences {
             "contain" | "width" | "height" | "actual"
         ) {
             return Err(format!("invalid fit mode: {}", self.fit_mode));
+        }
+        if !matches!(
+            self.scaling_filter.as_str(),
+            "smooth" | "crisp" | "pixelated"
+        ) {
+            return Err(format!("invalid scaling filter: {}", self.scaling_filter));
         }
         Ok(())
     }
@@ -2505,6 +2517,7 @@ mod tests {
             reading_direction: "ltr".to_string(),
             fit_mode: "width".to_string(),
             isolate_cover: false,
+            scaling_filter: "pixelated".to_string(),
         };
         let saved = store
             .set_reading_preferences("fld_series_webtoon", Some(webtoon_prefs.clone()))
@@ -2521,10 +2534,31 @@ mod tests {
                         reading_direction: "rtl".to_string(),
                         fit_mode: "contain".to_string(),
                         isolate_cover: true,
+                        scaling_filter: "smooth".to_string(),
                     }),
                 )
                 .is_err()
         );
+        assert!(
+            store
+                .set_reading_preferences(
+                    "fld_series_webtoon",
+                    Some(SeriesReadingPreferences {
+                        reading_mode: "single".to_string(),
+                        reading_direction: "rtl".to_string(),
+                        fit_mode: "contain".to_string(),
+                        isolate_cover: true,
+                        scaling_filter: "blurry".to_string(),
+                    }),
+                )
+                .is_err()
+        );
+        // Legacy JSON without scalingFilter defaults to "smooth"
+        let legacy: SeriesReadingPreferences = serde_json::from_str(
+            r#"{"readingMode":"single","readingDirection":"rtl","fitMode":"contain","isolateCover":true}"#,
+        )
+        .expect("deserialize legacy prefs");
+        assert_eq!(legacy.scaling_filter, "smooth");
         assert!(store.set_reading_preferences("", None).is_err());
 
         // Reload from disk (simulates app restart)
