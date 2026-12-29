@@ -48,6 +48,17 @@ const IMAGE_GRID_METRICS: Record<
   comfortable: { minCardWidth: 186, gap: 16, rowHeight: 300 },
 };
 
+/** Deterministic subtle dark tint painted immediately before a thumbnail arrives (SHI-155). */
+function placeholderTintForId(id: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hue = Math.abs(hash) % 360;
+  return `hsl(${hue}, 16%, 13%)`;
+}
+
 interface ImageCardProps {
   img: ImageEntry;
   index: number;
@@ -77,6 +88,13 @@ const ImageCard = memo(function ImageCard({
   onQuickCopyImage,
   onContextMenu,
 }: ImageCardProps) {
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useCallback((el: HTMLImageElement | null) => {
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, []);
+
   return (
     <div
       style={{
@@ -110,13 +128,19 @@ const ImageCard = memo(function ImageCard({
         }}
         className="flex h-full w-full flex-col text-left"
       >
-        <div className="w-full flex-1 overflow-hidden bg-zinc-950">
+        <div
+          style={{ backgroundColor: placeholderTintForId(img.id) }}
+          className="w-full flex-1 overflow-hidden"
+        >
           <img
+            ref={imgRef}
             src={getThumbnailUrl(img.id, "grid", img)}
             alt={img.name}
-            loading="lazy"
             decoding="async"
-            className="h-full w-full object-cover"
+            onLoad={() => setLoaded(true)}
+            className={`h-full w-full object-cover transition-opacity duration-150 ${
+              loaded ? "opacity-100" : "opacity-0"
+            }`}
           />
         </div>
         <div className="flex w-full shrink-0 items-center justify-between gap-2 px-2.5 py-2 text-xs">
