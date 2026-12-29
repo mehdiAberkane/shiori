@@ -806,6 +806,13 @@ export function mockCancelPendingThumbs(_keepImageIds: string[]): number {
   return 0;
 }
 
+export function mockWarmFolderThumbnails(
+  _folderId: string,
+  _maxCount = 64,
+): number {
+  return 0;
+}
+
 export function mockExportReadingDataViaDialog(): BackupSummary {
   return {
     folderCount: Object.keys(mockProgressByFolder).length,

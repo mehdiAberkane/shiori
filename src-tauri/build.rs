@@ -49,6 +49,7 @@ fn main() {
         "dismiss_temporary_session",
         "cancel_pending_views",
         "cancel_pending_thumbs",
+        "warm_folder_thumbnails",
         "get_folder_comic_info",
         "get_metadata_load_warning",
         "restore_latest_metadata_backup",

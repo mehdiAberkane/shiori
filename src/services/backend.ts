@@ -4,6 +4,7 @@ import {
   mockAddLibrary,
   mockCancelPendingThumbs,
   mockCancelPendingViews,
+  mockWarmFolderThumbnails,
   mockCheckForUpdate,
   mockClearQuickCopyDestination,
   mockClearThumbnailCache,
@@ -654,6 +655,16 @@ export async function cancelPendingThumbs(
     return mockCancelPendingThumbs(keepImageIds);
   }
   return invoke<number>("cancel_pending_thumbs", { keepImageIds });
+}
+
+export async function warmFolderThumbnails(
+  folderId: string,
+  maxCount = 64,
+): Promise<number> {
+  if (!isTauri()) {
+    return mockWarmFolderThumbnails(folderId, maxCount);
+  }
+  return invoke<number>("warm_folder_thumbnails", { folderId, maxCount });
 }
 
 export async function exportReadingDataViaDialog(): Promise<BackupSummary | null> {

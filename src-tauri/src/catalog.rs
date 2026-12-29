@@ -36,12 +36,13 @@ use crate::models::{
 };
 use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
-use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
+use crate::thumb_queue::{CancellationToken, QueuePriority, ThumbnailQueue};
 use crate::thumbnails::{
-    DEFAULT_MAX_THUMB_CACHE_BYTES, ThumbnailSize, cleanup_legacy_thumbnails, detect_animated_gif,
-    enforce_cache_size_limit, enforce_cache_size_limit_throttled, get_or_create_thumbnail,
-    get_or_create_thumbnail_from_bytes, has_cached_thumbnail, library_cache_dir,
-    purge_library_thumbnails, safe_image_dimensions,
+    DEFAULT_MAX_THUMB_CACHE_BYTES, ThumbnailSize, cache_stem_for, cleanup_legacy_thumbnails,
+    detect_animated_gif, enforce_cache_size_limit, enforce_cache_size_limit_throttled,
+    get_or_create_thumbnail, get_or_create_thumbnail_from_bytes, get_or_create_thumbnail_sized,
+    has_cached_thumbnail, library_cache_dir, notify_thumbnail_written, purge_library_thumbnails,
+    safe_image_dimensions,
 };
 use crate::view_cache::ViewVariantCache;
 
@@ -903,6 +904,108 @@ impl CatalogService {
     #[must_use]
     pub fn thumb_queue(&self) -> &ThumbnailQueue {
         &self.thumb_queue
+    }
+
+    /// Opportunistically warms up to `max_count` missing grid thumbnails for `folder_id`
+    /// using `QueuePriority::Prefetch` (`WorkerPriority::Lowest`), yielding immediately to
+    /// any interactive `/view` or visible `/thumb` request (SHI-154).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is unknown.
+    pub fn warm_folder_thumbnails(
+        &self,
+        folder_id: &str,
+        max_count: usize,
+    ) -> Result<usize, String> {
+        let cap = max_count.clamp(1, 200);
+        let records = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let Some(imgs) = guard.images_by_folder.get(folder_id) else {
+                return Err("unknown folder identifier".to_string());
+            };
+            let Some(folder_meta) = guard.folder_disk_meta.get(folder_id) else {
+                return Err("unknown folder identifier".to_string());
+            };
+            let base_dir = if folder_meta.relative_path.is_empty() {
+                folder_meta.library_root.as_ref().clone()
+            } else {
+                folder_meta
+                    .library_root
+                    .join(folder_meta.relative_path.as_ref())
+            };
+            let mut list = Vec::with_capacity(imgs.len().min(cap));
+            for img in imgs.iter().take(cap) {
+                let abs_path = if img.archive_entry_index.is_some() {
+                    base_dir.clone()
+                } else {
+                    base_dir.join(img.name.as_ref())
+                };
+                list.push((
+                    folder_meta.library_id.to_string(),
+                    img.id.to_string_id(),
+                    abs_path,
+                    img.extension,
+                    img.size_bytes,
+                    img.modified_ms,
+                    img.archive_entry_index,
+                ));
+            }
+            list
+        };
+
+        let mut warmed = 0usize;
+        let max_cache = self.max_thumb_cache_bytes.load(Ordering::Relaxed);
+        for (lib_id, image_id, abs_path, ext, size_bytes, modified_ms, entry_idx) in records {
+            let lib_cache = library_cache_dir(&self.thumbnails_dir, &lib_id);
+            if has_cached_thumbnail(
+                &lib_cache,
+                &image_id,
+                size_bytes,
+                modified_ms,
+                ThumbnailSize::Grid,
+            ) {
+                continue;
+            }
+            let cache_key = cache_stem_for(&image_id, size_bytes, modified_ms, ThumbnailSize::Grid);
+            let estimated = ThumbnailQueue::estimate_decode_memory(size_bytes);
+            let cancel = CancellationToken::new();
+            let res = self.thumb_queue.run_deduplicated_with_priority(
+                &cache_key,
+                estimated,
+                QueuePriority::Prefetch,
+                &cancel,
+                || {
+                    if let Some(idx) = entry_idx {
+                        let raw = read_archive_entry_bytes(&abs_path, idx)?;
+                        get_or_create_thumbnail_from_bytes(
+                            &lib_cache,
+                            &image_id,
+                            &raw,
+                            ext,
+                            size_bytes,
+                            modified_ms,
+                            ThumbnailSize::Grid,
+                        )
+                    } else {
+                        get_or_create_thumbnail_sized(
+                            &lib_cache,
+                            &image_id,
+                            &abs_path,
+                            ext,
+                            size_bytes,
+                            modified_ms,
+                            ThumbnailSize::Grid,
+                        )
+                    }
+                },
+            );
+            if let Ok((bytes, _)) = res {
+                notify_thumbnail_written(&self.thumbnails_dir, bytes.len() as u64, max_cache);
+                warmed += 1;
+            }
+        }
+        Ok(warmed)
     }
 
     #[must_use]

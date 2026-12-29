@@ -241,6 +241,7 @@ import {
   updateAppSettings,
   updateReadingProgress,
   upsertBookmark,
+  warmFolderThumbnails,
 } from "./services/backend";
 import {
   DEFAULT_APP_SETTINGS,
@@ -4347,6 +4348,34 @@ export function App() {
     appSettings.prefetchEnabled,
     effectiveNextChapter,
     images.length,
+    viewerPageIndex,
+  ]);
+
+  // Opportunistic idle thumbnail warmup at QueuePriority::Prefetch / WorkerPriority::Lowest (SHI-154)
+  useEffect(() => {
+    if (!appSettings.prefetchEnabled || viewerPageIndex !== null) {
+      return;
+    }
+    const targetFolderId = currentFolder?.imageCount ? currentFolder.id : null;
+    const nextChapterId = effectiveNextChapter?.id ?? null;
+    if (!targetFolderId && !nextChapterId) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (targetFolderId) {
+        void warmFolderThumbnails(targetFolderId, 64).catch(() => {});
+      } else if (nextChapterId) {
+        void warmFolderThumbnails(nextChapterId, 24).catch(() => {});
+      }
+    }, 2500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    appSettings.prefetchEnabled,
+    currentFolder?.id,
+    currentFolder?.imageCount,
+    effectiveNextChapter?.id,
     viewerPageIndex,
   ]);
 

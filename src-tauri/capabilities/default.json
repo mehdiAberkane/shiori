@@ -57,6 +57,7 @@
     "allow-dismiss-temporary-session",
     "allow-cancel-pending-views",
     "allow-cancel-pending-thumbs",
+    "allow-warm-folder-thumbnails",
     "allow-get-folder-comic-info",
     "allow-get-metadata-load-warning",
     "allow-restore-latest-metadata-backup",
