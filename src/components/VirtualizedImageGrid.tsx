@@ -2,13 +2,16 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  ArrowDownUp,
   Bookmark,
   Columns2,
+  CornerDownRight,
   Film,
   Image as ImageIcon,
   Layers,
@@ -18,6 +21,13 @@ import {
   Zap,
 } from "lucide-react";
 import { isWideDoublePage } from "../lib/justifiedLayout";
+import {
+  type ImageGridSortBy,
+  type ImageGridSortDir,
+  type IndexedImage,
+  computeScrollbarMarkers,
+  filterAndSortImages,
+} from "../lib/imageGridTools";
 import {
   cancelPendingThumbs,
   getImageUrl,
@@ -31,6 +41,7 @@ interface VirtualizedImageGridProps {
   images: readonly ImageEntry[];
   gridDensity?: GridDensity;
   bookmarkedPageIndices?: ReadonlySet<number>;
+  resumePageIndex?: number | null;
   selectedImageIds?: ReadonlySet<string>;
   scrollKey?: string | null;
   initialScrollTop?: number;
@@ -215,6 +226,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   images,
   gridDensity = "normal",
   bookmarkedPageIndices,
+  resumePageIndex = null,
   selectedImageIds,
   scrollKey = null,
   initialScrollTop = 0,
@@ -235,6 +247,16 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
       return false;
     }
   });
+  const [sortBy, setSortBy] = useState<ImageGridSortBy>("name");
+  const [sortDir, setSortDir] = useState<ImageGridSortDir>("asc");
+  const [gifOnly, setGifOnly] = useState(false);
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [jumpPageInput, setJumpPageInput] = useState("");
+  const [localScrollRequest, setLocalScrollRequest] = useState<{
+    index: number;
+    token: number;
+  } | null>(null);
+  const localScrollTokenRef = useRef(1);
   const [pageMenu, setPageMenu] = useState<{
     image: ImageEntry;
     x: number;
@@ -252,6 +274,80 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
       // Ignore storage errors
     }
   }, []);
+
+  useEffect(() => {
+    setSortBy("name");
+    setSortDir("asc");
+    setGifOnly(false);
+    setBookmarkedOnly(false);
+    setJumpPageInput("");
+    setLocalScrollRequest(null);
+  }, [scrollKey]);
+
+  const displayedItems = useMemo(
+    () =>
+      filterAndSortImages(images, {
+        sortBy,
+        sortDir,
+        gifOnly,
+        bookmarkedOnly,
+        bookmarkedPageIndices,
+      }),
+    [bookmarkedOnly, bookmarkedPageIndices, gifOnly, images, sortBy, sortDir],
+  );
+
+  const gifCount = useMemo(
+    () => images.reduce((acc, img) => acc + (img.isAnimatedGif ? 1 : 0), 0),
+    [images],
+  );
+  const bookmarkCount = bookmarkedPageIndices?.size ?? 0;
+
+  const scrollbarMarkers = useMemo(
+    () =>
+      computeScrollbarMarkers(
+        displayedItems,
+        bookmarkedPageIndices,
+        resumePageIndex,
+      ),
+    [bookmarkedPageIndices, displayedItems, resumePageIndex],
+  );
+
+  const triggerScrollToDisplayedIndex = useCallback((displayedIndex: number) => {
+    setLocalScrollRequest({
+      index: displayedIndex,
+      token: localScrollTokenRef.current++,
+    });
+  }, []);
+
+  const handleJumpToPageSubmit = useCallback(
+    (event: React.FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (images.length === 0) return;
+      const parsed = Number.parseInt(jumpPageInput.trim(), 10);
+      if (!Number.isFinite(parsed)) return;
+      const targetOriginalIndex = Math.max(
+        0,
+        Math.min(images.length - 1, parsed - 1),
+      );
+      const foundDisplayedIndex = displayedItems.findIndex(
+        (item) => item.originalIndex === targetOriginalIndex,
+      );
+      if (foundDisplayedIndex !== -1) {
+        triggerScrollToDisplayedIndex(foundDisplayedIndex);
+      } else {
+        // Target page is currently filtered out -> reset filters and scroll directly
+        setGifOnly(false);
+        setBookmarkedOnly(false);
+        setSortBy("name");
+        setSortDir("asc");
+        triggerScrollToDisplayedIndex(targetOriginalIndex);
+      }
+      setJumpPageInput(String(targetOriginalIndex + 1));
+    },
+    [displayedItems, images.length, jumpPageInput, triggerScrollToDisplayedIndex],
+  );
+
+  const effectiveScrollRequest = localScrollRequest ?? scrollToIndexRequest;
 
   useEffect(() => {
     if (!pageMenu) return;
@@ -299,14 +395,14 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
 
   const metrics = IMAGE_GRID_METRICS[gridDensity];
   const renderItem = useCallback(
-    (img: ImageEntry, idx: number, cardHeight: number) => (
+    (item: IndexedImage, _displayIdx: number, cardHeight: number) => (
       <ImageCard
-        key={img.id}
-        img={img}
-        index={idx}
+        key={item.image.id}
+        img={item.image}
+        index={item.originalIndex}
         cardHeight={cardHeight}
-        bookmarked={bookmarkedPageIndices?.has(idx) ?? false}
-        isSelected={selectedImageIds?.has(img.id) ?? false}
+        bookmarked={bookmarkedPageIndices?.has(item.originalIndex) ?? false}
+        isSelected={selectedImageIds?.has(item.image.id) ?? false}
         onSelectImage={onSelectImage}
         onOpenPage={onOpenPage}
         onQuickCopyImage={onQuickCopyImage}
@@ -327,19 +423,19 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   const thumbCancelTimerRef = useRef<number | null>(null);
   const handleVisibleRangeChange = useCallback(
     (startIndex: number, endIndex: number) => {
-      if (images.length === 0) return;
+      if (displayedItems.length === 0) return;
       if (thumbCancelTimerRef.current !== null) {
         window.clearTimeout(thumbCancelTimerRef.current);
       }
       thumbCancelTimerRef.current = window.setTimeout(() => {
         thumbCancelTimerRef.current = null;
-        const visibleIds = images
+        const visibleIds = displayedItems
           .slice(startIndex, endIndex)
-          .map((img) => img.id);
+          .map((item) => item.image.id);
         void cancelPendingThumbs(visibleIds);
       }, 120);
     },
-    [images],
+    [displayedItems],
   );
 
   useEffect(() => {
@@ -365,48 +461,155 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
       }}
     >
       {images.length > 0 && (
-        <div className="flex shrink-0 items-center justify-end gap-1.5 px-6 pb-2 text-xs">
-          <div
-            role="group"
-            aria-label="Mode d'affichage des pages"
-            className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5"
-          >
+        <div
+          data-testid="image-grid-toolbar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-6 pb-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label className="inline-flex items-center gap-1.5 text-zinc-400">
+              <span className="hidden sm:inline">Tri :</span>
+              <select
+                aria-label="Trier les pages"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as ImageGridSortBy)}
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 focus:border-rose-500 focus:outline-none"
+              >
+                <option value="name">Nom</option>
+                <option value="date">Date</option>
+                <option value="size">Taille</option>
+                <option value="dimensions">Dimensions</option>
+              </select>
+            </label>
             <button
               type="button"
-              aria-pressed={!justifiedMode}
-              onClick={() => handleSetJustifiedMode(false)}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                !justifiedMode
-                  ? "bg-rose-600 text-white"
-                  : "text-zinc-300 hover:text-white"
-              }`}
+              aria-label="Inverser l'ordre de tri"
+              title={sortDir === "asc" ? "Ordre croissant" : "Ordre décroissant"}
+              onClick={() =>
+                setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-300 transition hover:border-zinc-600 hover:text-white"
             >
-              <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-              Grille
+              <ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{sortDir === "asc" ? "↑" : "↓"}</span>
             </button>
+
             <button
               type="button"
-              aria-pressed={justifiedMode}
-              onClick={() => handleSetJustifiedMode(true)}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                justifiedMode
-                  ? "bg-rose-600 text-white"
-                  : "text-zinc-300 hover:text-white"
+              aria-pressed={gifOnly}
+              onClick={() => setGifOnly((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+                gifOnly
+                  ? "border-rose-500/70 bg-rose-500/20 text-rose-200"
+                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:text-white"
               }`}
             >
-              <Rows3 className="h-3 w-3" aria-hidden="true" />
-              Proportions
+              <Film className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>GIF seulement</span>
+              {gifCount > 0 && (
+                <span className="text-[10px] opacity-80">({gifCount})</span>
+              )}
             </button>
+
+            <button
+              type="button"
+              aria-pressed={bookmarkedOnly}
+              onClick={() => setBookmarkedOnly((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+                bookmarkedOnly
+                  ? "border-amber-500/70 bg-amber-500/20 text-amber-200"
+                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:text-white"
+              }`}
+            >
+              <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Pages avec marque-page</span>
+              {bookmarkCount > 0 && (
+                <span className="text-[10px] opacity-80">({bookmarkCount})</span>
+              )}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Mode d'affichage des pages"
+              className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={!justifiedMode}
+                onClick={() => handleSetJustifiedMode(false)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  !justifiedMode
+                    ? "bg-rose-600 text-white"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                Grille
+              </button>
+              <button
+                type="button"
+                aria-pressed={justifiedMode}
+                onClick={() => handleSetJustifiedMode(true)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  justifiedMode
+                    ? "bg-rose-600 text-white"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                <Rows3 className="h-3 w-3" aria-hidden="true" />
+                Proportions
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleJumpToPageSubmit}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                type="number"
+                min={1}
+                max={images.length}
+                value={jumpPageInput}
+                onChange={(e) => setJumpPageInput(e.target.value)}
+                placeholder={`Aller à la page (1–${images.length})`}
+                aria-label="Aller à la page"
+                className="w-36 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                aria-label="Atteindre la page"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200 transition hover:border-rose-500/70 hover:text-white"
+              >
+                <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Aller</span>
+              </button>
+            </form>
           </div>
         </div>
       )}
-      <div className="min-h-0 flex-1">
-        {justifiedMode ? (
+
+      <div className="relative min-h-0 flex-1">
+        {displayedItems.length === 0 && images.length > 0 ? (
+          <div
+            data-testid="image-grid-empty-filter"
+            className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-zinc-400"
+          >
+            <p>Aucune page ne correspond aux filtres actifs.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setGifOnly(false);
+                setBookmarkedOnly(false);
+              }}
+              className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-200 hover:border-zinc-500 hover:text-white"
+            >
+              Réinitialiser les filtres
+            </button>
+          </div>
+        ) : justifiedMode ? (
           <JustifiedImageGrid
-            items={images.map((image, originalIndex) => ({
-              image,
-              originalIndex,
-            }))}
+            items={displayedItems}
             targetRowHeight={metrics.rowHeight}
             gap={metrics.gap}
             bookmarkedPageIndices={bookmarkedPageIndices}
@@ -418,7 +621,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
           />
         ) : (
           <VirtualizedGrid
-            items={images}
+            items={displayedItems}
             minCardWidth={metrics.minCardWidth}
             rowHeight={metrics.rowHeight}
             onVisibleRangeChange={handleVisibleRangeChange}
@@ -429,10 +632,49 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
             className="h-full overflow-y-auto px-6 pb-4"
             scrollKey={scrollKey}
             initialScrollTop={initialScrollTop}
-            scrollToIndexRequest={scrollToIndexRequest}
+            scrollToIndexRequest={effectiveScrollRequest}
             onScrollTopChange={onScrollTopChange}
             renderItem={renderItem}
           />
+        )}
+        {scrollbarMarkers.length > 0 && (
+          <div
+            data-testid="image-grid-scrollbar-markers"
+            aria-label="Repères de défilement"
+            className="pointer-events-none absolute top-2 right-0.5 bottom-4 z-10 w-2.5"
+          >
+            {scrollbarMarkers.map((marker) => (
+              <button
+                key={`${marker.kind}-${marker.originalIndex}`}
+                type="button"
+                data-testid={
+                  marker.kind === "resume"
+                    ? "scrollbar-resume-marker"
+                    : "scrollbar-bookmark-marker"
+                }
+                title={
+                  marker.kind === "resume"
+                    ? `Position de reprise : page ${marker.originalIndex + 1}`
+                    : `Marque-page : page ${marker.originalIndex + 1}`
+                }
+                aria-label={
+                  marker.kind === "resume"
+                    ? `Aller à la position de reprise (page ${marker.originalIndex + 1})`
+                    : `Aller au marque-page (page ${marker.originalIndex + 1})`
+                }
+                style={{ top: `${marker.percent}%` }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerScrollToDisplayedIndex(marker.displayedIndex);
+                }}
+                className={`pointer-events-auto absolute right-0 h-1.5 w-2.5 -translate-y-1/2 rounded-full transition-transform hover:scale-125 ${
+                  marker.kind === "resume"
+                    ? "bg-rose-500 ring-1 ring-rose-300/70"
+                    : "bg-amber-400"
+                }`}
+              />
+            ))}
+          </div>
         )}
       </div>
       {pageMenu && (

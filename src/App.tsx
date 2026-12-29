@@ -5052,6 +5052,11 @@ export function App() {
                       images={images}
                       gridDensity={appSettings.gridDensity}
                       bookmarkedPageIndices={currentBookmarkedPageIndices}
+                      resumePageIndex={
+                        currentFolderStatus === "in_progress"
+                          ? currentResumeIndex
+                          : null
+                      }
                       selectedImageIds={imageSelection.selectedIds}
                       scrollKey={imageScrollKey}
                       initialScrollTop={initialImageScrollTop}
