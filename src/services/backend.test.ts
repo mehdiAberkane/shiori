@@ -28,6 +28,7 @@ import {
   listFolderMetadata,
   listReadingProgress,
   listTagColors,
+  restoreLatestMetadataBackup,
   selectViewWidthTier,
   setFolderCustomCover,
   setFolderFavorite,
@@ -35,6 +36,11 @@ import {
   setFolderTags,
   setReadingQueue,
   setTagColor,
+  subscribeExternalOpenEvents,
+  subscribeFolderImagesUpdatedEvents,
+  subscribeFolderLoadProgressEvents,
+  subscribeUpdateProgressEvents,
+  subscribeWatcherStatusEvents,
   updateAppSettings,
   updateReadingProgress,
   warmFolderThumbnails,
@@ -150,6 +156,12 @@ describe("backend protocol URLs", () => {
     expect(
       (await updateReadingProgress("fld_1", 0, 10)).folderId,
     ).toBe("fld_1");
+    expect((await restoreLatestMetadataBackup()).folderCount).toBeGreaterThanOrEqual(0);
+    (await subscribeExternalOpenEvents(() => {}))();
+    (await subscribeFolderImagesUpdatedEvents(() => {}))();
+    (await subscribeFolderLoadProgressEvents(() => {}))();
+    (await subscribeUpdateProgressEvents(() => {}))();
+    (await subscribeWatcherStatusEvents(() => {}))();
     expect(
       getThumbnailUrl("img_demo_ch1_1", "medium", "1-2").startsWith(
         "data:image/svg+xml",
