@@ -25,6 +25,10 @@ import {
   type QueuedFolderItem,
 } from "./components/ReadingQueueModal";
 import {
+  DEFAULT_FOLDER_IMAGES_CACHE_CAPACITY,
+  FolderImagesLruCache,
+} from "./lib/folderImagesCache";
+import {
   enqueueFolders,
   moveQueueItem,
   removeFromQueue,
@@ -400,6 +404,10 @@ export function App() {
   const foldersCountRef = useRef<number>(folders.length);
   const folderScrollMemoryRef = useRef<Map<string, number>>(new Map());
   const folderScrollKeyRef = useRef<string>("");
+  const folderImagesCacheRef = useRef<FolderImagesLruCache>(
+    new FolderImagesLruCache(DEFAULT_FOLDER_IMAGES_CACHE_CAPACITY),
+  );
+  const folderLoadTimerRef = useRef<number | null>(null);
   const imageScrollKeyRef = useRef<string>("");
   const lastViewedPageRef = useRef<{
     folderId: string;
@@ -705,6 +713,7 @@ export function App() {
       prevSelectedLibForScrollRef.current !== selectedLibraryId
     ) {
       folderScrollMemoryRef.current.clear();
+      folderImagesCacheRef.current.clear();
     }
     prevSelectedLibForScrollRef.current = selectedLibraryId;
   }, [selectedLibraryId]);
@@ -1096,7 +1105,11 @@ export function App() {
         closeViewer({ skipScrollToStopped: true });
       }
       setSearchQuery("");
-      setImages([]);
+
+      if (folderLoadTimerRef.current !== null) {
+        window.clearTimeout(folderLoadTimerRef.current);
+        folderLoadTimerRef.current = null;
+      }
 
       const trail = getBreadcrumb(indexOverride, folder.id);
       setExpandedIds((prev) => {
@@ -1108,27 +1121,53 @@ export function App() {
       });
 
       if (folder.imageCount > 0) {
-        setFolderLoadState({
-          folderId: folder.id,
-          folderName: folder.name,
-          loaded: 0,
-          total: folder.imageCount,
-        });
+        const cachedImages = folderImagesCacheRef.current.get(folder.id);
+        if (cachedImages) {
+          // Instant display from LRU cache without clearing or showing a spinner (SHI-132)
+          setImages(cachedImages);
+          setFolderLoadState(null);
+        } else {
+          setImages([]);
+          // Defer spinner by 150ms so fast local/cached folder opens never flash a loader (SHI-132)
+          folderLoadTimerRef.current = window.setTimeout(() => {
+            if (requestSeq === folderRequestSeqRef.current) {
+              setFolderLoadState({
+                folderId: folder.id,
+                folderName: folder.name,
+                loaded: 0,
+                total: folder.imageCount,
+              });
+            }
+          }, 150);
+        }
+
         try {
           const nextImages = await listFolderImages(folder.id);
           if (requestSeq !== folderRequestSeqRef.current) {
             return;
           }
-          setImages(nextImages);
+          if (folderLoadTimerRef.current !== null) {
+            window.clearTimeout(folderLoadTimerRef.current);
+            folderLoadTimerRef.current = null;
+          }
+          folderImagesCacheRef.current.set(folder.id, nextImages);
+          setImages((prev) =>
+            areImageListsEqual(prev, nextImages) ? prev : nextImages,
+          );
           setFolderLoadState(null);
         } catch (err: unknown) {
           if (requestSeq !== folderRequestSeqRef.current) {
             return;
           }
+          if (folderLoadTimerRef.current !== null) {
+            window.clearTimeout(folderLoadTimerRef.current);
+            folderLoadTimerRef.current = null;
+          }
           setFolderLoadState(null);
           setErrorMessage(String(err));
         }
       } else {
+        setImages([]);
         setFolderLoadState(null);
       }
     },
