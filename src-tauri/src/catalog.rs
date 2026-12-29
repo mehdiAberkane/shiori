@@ -4791,49 +4791,63 @@ fn scan_single_dir_flat_images_only(
     }
 }
 
+fn starts_with_ignored_page_keyword(s: &str) -> bool {
+    const IGNORED_KEYWORDS: &[&str] = &[
+        "cover", "credit", "credits", "thumb", "folder", "banner", "readme", "notes", "info",
+        "extra", "omake", "bonus",
+    ];
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes[0].is_ascii_digit() {
+        return false;
+    }
+    for &kw in IGNORED_KEYWORDS {
+        if bytes.len() >= kw.len()
+            && bytes[..kw.len()].eq_ignore_ascii_case(kw.as_bytes())
+            && (bytes.len() == kw.len() || matches!(bytes[kw.len()], b'_' | b'-' | b' '))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Extracts a positive integer page number from an image filename, ignoring
 /// non-numbered special files (covers, credits, extras), bracketed tags, and
 /// fractional bonus pages (e.g. `012.5.jpg`). Split pages like `012a.jpg` / `012b.jpg`
 /// map to `12` so they do not create false gaps (SHI-167).
 fn extract_page_number(file_name: &str) -> Option<u32> {
-    let stem = Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())?
-        .trim();
+    let raw_stem = match file_name.rfind('.') {
+        Some(dot) if dot > 0 => &file_name[..dot],
+        _ => file_name,
+    };
+    let stem = raw_stem.trim();
     if stem.is_empty() {
         return None;
     }
 
-    // Strip [...] and (...) tags (scanlation groups, resolutions, etc.)
-    let mut cleaned = String::with_capacity(stem.len());
-    let mut bracket_depth = 0usize;
-    let mut paren_depth = 0usize;
-    for ch in stem.chars() {
-        match ch {
-            '[' => bracket_depth += 1,
-            ']' => bracket_depth = bracket_depth.saturating_sub(1),
-            '(' => paren_depth += 1,
-            ')' => paren_depth = paren_depth.saturating_sub(1),
-            _ if bracket_depth == 0 && paren_depth == 0 => cleaned.push(ch),
-            _ => {}
+    // Zero-allocation fast path when there are no bracketed/parenthesized tags
+    let owned_cleaned: String;
+    let trimmed = if stem.as_bytes().iter().any(|&b| b == b'[' || b == b'(') {
+        let mut cleaned = String::with_capacity(stem.len());
+        let mut bracket_depth = 0usize;
+        let mut paren_depth = 0usize;
+        for ch in stem.chars() {
+            match ch {
+                '[' => bracket_depth += 1,
+                ']' => bracket_depth = bracket_depth.saturating_sub(1),
+                '(' => paren_depth += 1,
+                ')' => paren_depth = paren_depth.saturating_sub(1),
+                _ if bracket_depth == 0 && paren_depth == 0 => cleaned.push(ch),
+                _ => {}
+            }
         }
-    }
-    let trimmed = cleaned.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.is_empty() {
-        return None;
-    }
-    // Ignore non-numbered special pages (cover, credits, omake, etc.)
-    const IGNORED_KEYWORDS: &[&str] = &[
-        "cover", "credit", "credits", "thumb", "folder", "banner", "readme", "notes", "info",
-        "extra", "omake", "bonus",
-    ];
-    if IGNORED_KEYWORDS.iter().any(|kw| {
-        lower == *kw
-            || lower.starts_with(&format!("{kw}_"))
-            || lower.starts_with(&format!("{kw}-"))
-            || lower.starts_with(&format!("{kw} "))
-    }) {
+        owned_cleaned = cleaned;
+        owned_cleaned.trim()
+    } else {
+        stem
+    };
+
+    if trimmed.is_empty() || starts_with_ignored_page_keyword(trimmed) {
         return None;
     }
 
@@ -4891,23 +4905,34 @@ pub fn detect_missing_page_numbers(image_names: &[&str]) -> Vec<u32> {
         return Vec::new();
     }
 
-    let mut numbers = HashSet::with_capacity(image_names.len());
-    let mut min_page = u32::MAX;
-    let mut max_page = 0u32;
+    let mut numbers = Vec::with_capacity(image_names.len());
+    let mut is_sorted = true;
+    let mut prev = 0u32;
 
     for name in image_names {
         if let Some(num) = extract_page_number(name) {
-            numbers.insert(num);
-            if num < min_page {
-                min_page = num;
+            if num < prev {
+                is_sorted = false;
             }
-            if num > max_page {
-                max_page = num;
-            }
+            prev = num;
+            numbers.push(num);
         }
     }
 
-    if numbers.len() < 2 || max_page <= min_page {
+    if numbers.len() < 2 {
+        return Vec::new();
+    }
+    if !is_sorted {
+        numbers.sort_unstable();
+    }
+    numbers.dedup();
+
+    if numbers.len() < 2 {
+        return Vec::new();
+    }
+    let min_page = numbers[0];
+    let max_page = numbers[numbers.len() - 1];
+    if max_page <= min_page {
         return Vec::new();
     }
     let span = max_page - min_page;
@@ -4915,17 +4940,21 @@ pub fn detect_missing_page_numbers(image_names: &[&str]) -> Vec<u32> {
         return Vec::new();
     }
     let expected_count = (span + 1) as usize;
+    // Complete sequence fast path: no missing pages
+    if numbers.len() == expected_count {
+        return Vec::new();
+    }
     // Require at least 50% density so sparse/random numbering never triggers false warnings.
     if numbers.len().saturating_mul(2) < expected_count {
         return Vec::new();
     }
 
     let mut missing = Vec::new();
-    for page in (min_page + 1)..max_page {
-        if !numbers.contains(&page) {
+    for pair in numbers.windows(2) {
+        for page in (pair[0] + 1)..pair[1] {
             missing.push(page);
             if missing.len() >= MAX_REPORTED_MISSING {
-                break;
+                return missing;
             }
         }
     }
