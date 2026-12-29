@@ -58,6 +58,18 @@ export interface FolderLoadProgressEvent {
   total: number;
 }
 
+export interface ImageMetadataPatch {
+  id: string;
+  width: number | null;
+  height: number | null;
+  isAnimatedGif: boolean | null;
+}
+
+export interface FolderImagesUpdatedEvent {
+  folderId: string;
+  updates: ImageMetadataPatch[];
+}
+
 export interface ScanDoneEvent {
   libraryId: string;
   libraryName: string;

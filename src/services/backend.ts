@@ -74,6 +74,7 @@ import type {
   DuplicateGroup,
   ExternalOpenEvent,
   FolderEntry,
+  FolderImagesUpdatedEvent,
   FolderLoadProgressEvent,
   FolderMetadata,
   FolderOpMode,
@@ -101,6 +102,7 @@ export type {
   AppSettings,
   ConflictPolicy,
   FolderEntry,
+  FolderImagesUpdatedEvent,
   FolderLoadProgressEvent,
   FolderMetadata,
   FolderOpMode,
@@ -742,6 +744,23 @@ export async function subscribeFolderLoadProgressEvents(
   }
   const unlisten = await listen<FolderLoadProgressEvent>(
     "folder-load-progress",
+    (event) => {
+      handler(event.payload);
+    },
+  );
+  return () => {
+    unlisten();
+  };
+}
+
+export async function subscribeFolderImagesUpdatedEvents(
+  handler: (event: FolderImagesUpdatedEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  const unlisten = await listen<FolderImagesUpdatedEvent>(
+    "folder-images-updated",
     (event) => {
       handler(event.payload);
     },

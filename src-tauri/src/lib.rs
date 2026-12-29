@@ -191,13 +191,23 @@ async fn list_folder_images(
     folder_id: String,
 ) -> Result<Vec<ImageEntry>, String> {
     let service = Arc::clone(&catalog);
-    tauri::async_runtime::spawn_blocking(move || {
-        service.list_folder_images_with_progress(&folder_id, |event| {
-            let _ = app.emit("folder-load-progress", event);
-        })
-    })
-    .await
-    .map_err(|e| format!("folder images task failed: {e}"))?
+    let fid = folder_id.clone();
+    let (images, needs_enrichment) =
+        tauri::async_runtime::spawn_blocking(move || service.list_folder_images_snapshot(&fid))
+            .await
+            .map_err(|e| format!("folder images task failed: {e}"))??;
+
+    if needs_enrichment {
+        let bg_service = Arc::clone(&catalog);
+        let bg_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            bg_service.enrich_folder_images_in_background(&folder_id, |event| {
+                let _ = bg_app.emit("folder-images-updated", event);
+            });
+        });
+    }
+
+    Ok(images)
 }
 
 #[tauri::command]

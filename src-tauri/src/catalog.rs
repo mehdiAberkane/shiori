@@ -30,9 +30,9 @@ use crate::metadata_store::{
     ImageFingerprintPart, MetadataStore, ScannedFolderFingerprint, compute_folder_fingerprint,
 };
 use crate::models::{
-    DuplicateGroup, DuplicateItem, FolderEntry, FolderLoadProgressEvent, ImageEntry,
-    ImageSearchHit, LibraryScanSummary, LibrarySummary, SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent,
-    ScanProgressEvent,
+    DuplicateGroup, DuplicateItem, FolderEntry, FolderImagesUpdatedEvent, FolderLoadProgressEvent,
+    ImageEntry, ImageMetadataPatch, ImageSearchHit, LibraryScanSummary, LibrarySummary,
+    SUPPORTED_IMAGE_EXTENSIONS, ScanDoneEvent, ScanProgressEvent,
 };
 use crate::natural_sort::natural_cmp;
 use crate::settings::ThumbnailCacheStats;
@@ -148,6 +148,7 @@ struct StoredImage {
     modified_ms: u64,
     is_animated_gif: bool,
     gif_checked: bool,
+    dims_checked: bool,
     width: Option<u32>,
     height: Option<u32>,
     archive_entry_index: Option<usize>,
@@ -185,6 +186,7 @@ impl StoredImage {
     fn from_persisted(img: PersistedImage) -> Self {
         let extension = static_extension(&img.extension);
         let gif_checked = extension != "gif" || img.gif_checked;
+        let dims_checked = img.width.is_some() && img.height.is_some();
         Self {
             id: CompactImageId::from_str_id(&img.id),
             name: img.name.into_boxed_str(),
@@ -193,6 +195,7 @@ impl StoredImage {
             modified_ms: img.modified_ms,
             is_animated_gif: img.is_animated_gif,
             gif_checked,
+            dims_checked,
             width: img.width,
             height: img.height,
             archive_entry_index: img.archive_entry_index,
@@ -284,6 +287,7 @@ pub struct CatalogService {
     state: Arc<RwLock<CatalogData>>,
     scan_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     index_flusher: Arc<IndexFlushState>,
+    enrich_generation: Arc<AtomicU64>,
 }
 
 impl Drop for CatalogService {
@@ -402,6 +406,7 @@ impl CatalogService {
             state,
             scan_locks: Mutex::new(HashMap::new()),
             index_flusher,
+            enrich_generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1304,6 +1309,7 @@ impl CatalogService {
                             modified_ms: archive_mtime,
                             is_animated_gif: false,
                             gif_checked: item.extension != "gif",
+                            dims_checked: false,
                             width: None,
                             height: None,
                             archive_entry_index: Some(item.entry_index),
@@ -1493,6 +1499,199 @@ impl CatalogService {
         self.list_folder_images_with_progress(folder_id, |_| {})
     }
 
+    /// Returns the in-memory image list for `folder_id` immediately without doing any disk I/O,
+    /// along with a boolean indicating whether background dimension/GIF inspection is needed (SHI-131).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `folder_id` is unknown.
+    pub fn list_folder_images_snapshot(
+        &self,
+        folder_id: &str,
+    ) -> Result<(Vec<ImageEntry>, bool), String> {
+        let guard = self.state.read().expect("catalog state poisoned");
+        let images = guard
+            .images_by_folder
+            .get(folder_id)
+            .ok_or_else(|| "unknown folder identifier".to_string())?;
+        let has_disk_meta = guard.folder_disk_meta.contains_key(folder_id);
+        let needs_enrichment = has_disk_meta
+            && images.iter().any(|img| {
+                if img.archive_entry_index.is_some() {
+                    return false;
+                }
+                let needs_dims = !img.dims_checked
+                    && (img.width.is_none() || img.height.is_none())
+                    && img.extension != "avif";
+                let needs_gif = img.extension == "gif" && !img.gif_checked;
+                needs_dims || needs_gif
+            });
+        let entries = images.iter().map(StoredImage::to_image_entry).collect();
+        Ok((entries, needs_enrichment))
+    }
+
+    /// Inspects missing image dimensions and animated GIF flags in background batches
+    /// (first 40 visible images first, then chunks of 128), cancelling automatically if
+    /// another folder is opened before completion (SHI-131). Unreadable files are marked
+    /// `dims_checked = true` so they are never re-read on subsequent opens.
+    pub fn enrich_folder_images_in_background<F>(&self, folder_id: &str, on_batch: F)
+    where
+        F: Fn(FolderImagesUpdatedEvent) + Sync,
+    {
+        let my_gen = self.enrich_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let work_items: Vec<LazyImageWork> = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let Some(images) = guard.images_by_folder.get(folder_id) else {
+                return;
+            };
+            let Some(meta) = guard.folder_disk_meta.get(folder_id) else {
+                return;
+            };
+            images
+                .iter()
+                .filter_map(|img| {
+                    if img.archive_entry_index.is_some() {
+                        return None;
+                    }
+                    let needs_dims = !img.dims_checked
+                        && (img.width.is_none() || img.height.is_none())
+                        && img.extension != "avif";
+                    let needs_gif = img.extension == "gif" && !img.gif_checked;
+                    if !needs_dims && !needs_gif {
+                        return None;
+                    }
+                    Some(LazyImageWork {
+                        id: img.id.clone(),
+                        path: meta.image_absolute_path(&img.name, img.archive_entry_index),
+                        library_root: Arc::clone(&meta.library_root),
+                        needs_dims,
+                        needs_gif,
+                    })
+                })
+                .collect()
+        };
+
+        if work_items.is_empty() {
+            return;
+        }
+
+        let _prio_guard = crate::cpu_budget::BackgroundThreadPriorityGuard::enter(
+            crate::cpu_budget::WorkerPriority::BelowNormal,
+        );
+
+        let mut offset = 0usize;
+        let mut any_dirty_lib: Option<String> = None;
+        while offset < work_items.len() {
+            if self.enrich_generation.load(Ordering::Relaxed) != my_gen {
+                break;
+            }
+            let chunk_size = if offset == 0 { 40 } else { 128 };
+            let end = (offset + chunk_size).min(work_items.len());
+            let slice = &work_items[offset..end];
+            offset = end;
+
+            struct EnrichResult {
+                id: CompactImageId,
+                checked_dims: bool,
+                dims: Option<(u32, u32)>,
+                is_animated_gif: Option<bool>,
+            }
+
+            let results: Vec<EnrichResult> = slice
+                .par_iter()
+                .map(|item| {
+                    let ok_regular =
+                        verify_regular_file_under_root(&item.path, &item.library_root).is_ok();
+                    if !ok_regular {
+                        return EnrichResult {
+                            id: item.id.clone(),
+                            checked_dims: item.needs_dims,
+                            dims: None,
+                            is_animated_gif: None,
+                        };
+                    }
+                    let dims = if item.needs_dims {
+                        safe_image_dimensions(&item.path)
+                    } else {
+                        None
+                    };
+                    let is_animated_gif = if item.needs_gif {
+                        Some(detect_animated_gif(&item.path))
+                    } else {
+                        None
+                    };
+                    EnrichResult {
+                        id: item.id.clone(),
+                        checked_dims: item.needs_dims,
+                        dims,
+                        is_animated_gif,
+                    }
+                })
+                .collect();
+
+            if self.enrich_generation.load(Ordering::Relaxed) != my_gen {
+                break;
+            }
+
+            let mut by_id: HashMap<CompactImageId, EnrichResult> =
+                HashMap::with_capacity(results.len());
+            let mut patches: Vec<ImageMetadataPatch> = Vec::new();
+            for res in results {
+                if res.dims.is_some() || res.is_animated_gif.is_some() {
+                    patches.push(ImageMetadataPatch {
+                        id: res.id.to_string_id(),
+                        width: res.dims.map(|(w, _)| w),
+                        height: res.dims.map(|(_, h)| h),
+                        is_animated_gif: res.is_animated_gif,
+                    });
+                }
+                by_id.insert(res.id.clone(), res);
+            }
+
+            {
+                let mut guard = self.state.write().expect("catalog state poisoned");
+                let mut updated_persisted = false;
+                if let Some(entries_arc) = guard.images_by_folder.get_mut(folder_id) {
+                    let entries = Arc::make_mut(entries_arc);
+                    for entry in entries.iter_mut() {
+                        if let Some(res) = by_id.get(&entry.id) {
+                            if res.checked_dims {
+                                entry.dims_checked = true;
+                            }
+                            if let Some((w, h)) = res.dims {
+                                entry.width = Some(w);
+                                entry.height = Some(h);
+                                updated_persisted = true;
+                            }
+                            if let Some(anim) = res.is_animated_gif {
+                                entry.is_animated_gif = anim;
+                                entry.gif_checked = true;
+                                updated_persisted = true;
+                            }
+                        }
+                    }
+                }
+                if updated_persisted && any_dirty_lib.is_none() {
+                    any_dirty_lib = guard
+                        .folder_disk_meta
+                        .get(folder_id)
+                        .map(|m| m.library_id.to_string());
+                }
+            }
+
+            if !patches.is_empty() {
+                on_batch(FolderImagesUpdatedEvent {
+                    folder_id: folder_id.to_string(),
+                    updates: patches,
+                });
+            }
+        }
+
+        if let Some(lib_id) = any_dirty_lib {
+            self.mark_library_index_dirty(&lib_id);
+        }
+    }
+
     /// Lists all images in `folder_id`, lazily inspecting dimensions/GIF flags and invoking
     /// `on_progress` in throttled batches so the frontend can display `loaded / total` progress
     /// on large folders without flooding IPC (SHI-76).
@@ -1524,13 +1723,15 @@ impl CatalogService {
                         if img.archive_entry_index.is_some() {
                             return false;
                         }
-                        let needs_dims = (img.width.is_none() || img.height.is_none())
+                        let needs_dims = !img.dims_checked
+                            && (img.width.is_none() || img.height.is_none())
                             && img.extension != "avif";
                         let needs_gif = img.extension == "gif" && !img.gif_checked;
                         needs_dims || needs_gif
                     })
                     .map(|img| {
-                        let needs_dims = (img.width.is_none() || img.height.is_none())
+                        let needs_dims = !img.dims_checked
+                            && (img.width.is_none() || img.height.is_none())
                             && img.extension != "avif";
                         let needs_gif = img.extension == "gif" && !img.gif_checked;
                         LazyImageWork {
@@ -1614,6 +1815,7 @@ impl CatalogService {
                                 if let Some((w, h)) = update.dims {
                                     entry.width = Some(w);
                                     entry.height = Some(h);
+                                    entry.dims_checked = true;
                                     updated_any = true;
                                 }
                                 if let Some(is_anim) = update.is_animated_gif {
@@ -3652,6 +3854,7 @@ where
                         modified_ms: archive_mtime,
                         is_animated_gif: false,
                         gif_checked: e.extension != "gif",
+                        dims_checked: false,
                         width: None,
                         height: None,
                         archive_entry_index: Some(e.entry_index),
@@ -3716,6 +3919,7 @@ where
                 modified_ms,
                 is_animated_gif: false,
                 gif_checked: ext != "gif",
+                dims_checked: false,
                 width: None,
                 height: None,
                 archive_entry_index: None,
@@ -3921,6 +4125,7 @@ fn scan_dirs_bfs_limited(
                 modified_ms,
                 is_animated_gif: false,
                 gif_checked: ext != "gif",
+                dims_checked: false,
                 width: None,
                 height: None,
                 archive_entry_index: None,
@@ -3970,6 +4175,7 @@ fn scan_dirs_bfs_limited(
                             modified_ms: arc_mtime,
                             is_animated_gif: false,
                             gif_checked: item.extension != "gif",
+                            dims_checked: false,
                             width: None,
                             height: None,
                             archive_entry_index: Some(item.entry_index),
@@ -4044,6 +4250,7 @@ fn scan_single_dir_flat_images_only(
                 modified_ms,
                 is_animated_gif: false,
                 gif_checked: ext != "gif",
+                dims_checked: false,
                 width: None,
                 height: None,
                 archive_entry_index: None,
@@ -6684,5 +6891,56 @@ mod tests {
             .expect("open new_ch in registered library");
         assert!(!ev_reg.is_temporary);
         assert_eq!(ev_reg.display_name, "BrandNewChapter");
+    }
+
+    #[test]
+    fn snapshot_returns_immediately_and_background_enrichment_marks_unreadable_files_checked() {
+        let data = tempdir().expect("data dir");
+        let root = tempdir().expect("root dir");
+        let ch = root.path().join("Ch1");
+        fs::create_dir_all(&ch).expect("mkdir");
+        write_tiny_png(&ch.join("01.png"));
+        fs::write(ch.join("02.png"), b"not a valid png header").expect("corrupt png");
+
+        let service = CatalogService::new(
+            data.path().to_path_buf(),
+            Box::new(QueuePicker::new(vec![Some(root.path().to_path_buf())])),
+        )
+        .expect("service");
+        let summary = service
+            .add_library_via_dialog()
+            .expect("add lib")
+            .expect("summary");
+        let ch_folder = summary
+            .folders
+            .iter()
+            .find(|f| f.name == "Ch1")
+            .expect("Ch1 folder");
+
+        // 1. Snapshot returns immediately with dimensions not yet read
+        let (snap, needs_enrich) = service
+            .list_folder_images_snapshot(&ch_folder.id)
+            .expect("snapshot");
+        assert_eq!(snap.len(), 2);
+        assert!(needs_enrich);
+        assert_eq!(snap[0].width, None);
+
+        // 2. Background enrichment populates valid image dimensions and marks unreadable file checked
+        let batches = Mutex::new(Vec::new());
+        service.enrich_folder_images_in_background(&ch_folder.id, |ev| {
+            batches.lock().expect("lock").push(ev);
+        });
+        let collected = batches.lock().expect("lock");
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].updates.len(), 1);
+        assert!(collected[0].updates[0].width.is_some());
+
+        // 3. Second snapshot reports needs_enrichment == false (unreadable 02.png is NOT re-read)
+        let (snap2, needs_enrich2) = service
+            .list_folder_images_snapshot(&ch_folder.id)
+            .expect("snapshot2");
+        assert!(!needs_enrich2);
+        assert!(snap2[0].width.is_some());
+        assert_eq!(snap2[1].width, None);
     }
 }

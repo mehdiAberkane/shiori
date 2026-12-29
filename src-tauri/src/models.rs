@@ -79,6 +79,22 @@ pub struct FolderLoadProgressEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ImageMetadataPatch {
+    pub id: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub is_animated_gif: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderImagesUpdatedEvent {
+    pub folder_id: String,
+    pub updates: Vec<ImageMetadataPatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanDoneEvent {
     pub library_id: String,
     pub library_name: String,
