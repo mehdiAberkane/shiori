@@ -171,6 +171,8 @@ import {
   getQuickCopyDestination,
   getReadingQueue,
   getThumbnailCacheStats,
+  getThumbnailUrl,
+  getViewImageUrl,
   importReadingDataViaDialog,
   installLatestUpdate,
   listBookmarks,
@@ -1049,11 +1051,7 @@ export function App() {
       setErrorMessage(null);
       chapterChangedInViewerRef.current = true;
 
-      try {
-        const nextImages = await listFolderImages(targetFolder.id);
-        if (requestSeq !== folderRequestSeqRef.current) {
-          return;
-        }
+      const applyChapterImages = (nextImages: ImageEntry[]) => {
         setCurrentFolderId(targetFolder.id);
         recordFolderOpened(targetFolder);
         commitFolderHistory(
@@ -1080,6 +1078,33 @@ export function App() {
         } else {
           closeViewer({ skipScrollToStopped: true });
         }
+      };
+
+      // Instant switch when the next chapter's image list was already preloaded (SHI-156)
+      const cached = folderImagesCacheRef.current.get(targetFolder.id);
+      if (cached) {
+        applyChapterImages(cached);
+        void listFolderImages(targetFolder.id)
+          .then((fresh) => {
+            folderImagesCacheRef.current.set(targetFolder.id, fresh);
+            if (
+              requestSeq === folderRequestSeqRef.current &&
+              !areImageListsEqual(cached, fresh)
+            ) {
+              setImages(fresh);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      try {
+        const nextImages = await listFolderImages(targetFolder.id);
+        if (requestSeq !== folderRequestSeqRef.current) {
+          return;
+        }
+        folderImagesCacheRef.current.set(targetFolder.id, nextImages);
+        applyChapterImages(nextImages);
       } catch (err: unknown) {
         if (requestSeq !== folderRequestSeqRef.current) {
           return;
@@ -4233,6 +4258,71 @@ export function App() {
   }, [openChapterInViewer, previousReadableChapter]);
 
   const effectiveNextChapter = nextQueuedFolder ?? nextReadableChapter;
+
+  // Preload the next chapter's image list and first 2 pages when within 3 pages of the end (SHI-156)
+  const prefetchedNextChapterIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      viewerPageIndex === null ||
+      !appSettings.prefetchEnabled ||
+      !effectiveNextChapter ||
+      images.length === 0
+    ) {
+      return;
+    }
+    const remainingPages = images.length - 1 - viewerPageIndex;
+    if (remainingPages > 3) {
+      return;
+    }
+    if (prefetchedNextChapterIdRef.current === effectiveNextChapter.id) {
+      return;
+    }
+    prefetchedNextChapterIdRef.current = effectiveNextChapter.id;
+
+    let cancelled = false;
+    const warmFirstPages = (nextList: readonly ImageEntry[]) => {
+      if (cancelled || nextList.length === 0 || typeof Image === "undefined") {
+        return;
+      }
+      const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+      const targetWidth = Math.round(
+        Math.max(window.innerWidth || 1920, window.screen?.width || 1920) * dpr,
+      );
+      for (const entry of nextList.slice(0, 2)) {
+        const img = new Image();
+        img.decoding = "async";
+        img.fetchPriority = "low";
+        img.src = entry.isAnimatedGif
+          ? getThumbnailUrl(entry.id, "grid", entry)
+          : getViewImageUrl(entry.id, targetWidth, entry);
+      }
+    };
+
+    const cached = folderImagesCacheRef.current.get(effectiveNextChapter.id);
+    if (cached) {
+      warmFirstPages(cached);
+    } else {
+      void listFolderImages(effectiveNextChapter.id)
+        .then((nextList) => {
+          folderImagesCacheRef.current.set(effectiveNextChapter.id, nextList);
+          warmFirstPages(nextList);
+        })
+        .catch(() => {
+          if (prefetchedNextChapterIdRef.current === effectiveNextChapter.id) {
+            prefetchedNextChapterIdRef.current = null;
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    appSettings.prefetchEnabled,
+    effectiveNextChapter,
+    images.length,
+    viewerPageIndex,
+  ]);
 
   const handleViewerNextChapter = useCallback(() => {
     const currentId = currentFolderIdRef.current;
