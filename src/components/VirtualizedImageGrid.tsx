@@ -14,7 +14,11 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { cancelPendingThumbs, getThumbnailUrl } from "../services/backend";
+import {
+  cancelPendingThumbs,
+  getImageUrl,
+  getThumbnailUrl,
+} from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
@@ -140,7 +144,11 @@ const ImageCard = memo(function ImageCard({
           ) : (
             <img
               ref={imgRef}
-              src={getThumbnailUrl(img.id, "grid", img)}
+              src={
+                img.extension === "avif"
+                  ? getImageUrl(img.id, img)
+                  : getThumbnailUrl(img.id, "grid", img)
+              }
               alt={img.name}
               decoding="async"
               onLoad={() => setLoaded(true)}

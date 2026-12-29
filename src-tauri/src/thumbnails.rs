@@ -467,7 +467,7 @@ fn generate_thumbnail_bytes_from_memory(
 ) -> Result<(Vec<u8>, &'static str, &'static str), String> {
     let max_dim = size.max_dimension();
     if extension.eq_ignore_ascii_case("avif") {
-        let placeholder = encode_avif_placeholder_jpeg(max_dim)?;
+        let placeholder = shared_avif_placeholder_jpeg(size)?;
         return Ok((placeholder, "image/jpeg", "jpg"));
     }
 
@@ -767,16 +767,117 @@ fn encode_avif_placeholder_jpeg(max_dim: u32) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
+fn shared_avif_placeholder_jpeg(size: ThumbnailSize) -> Result<Vec<u8>, String> {
+    static GRID_PLACEHOLDER: OnceLock<Vec<u8>> = OnceLock::new();
+    static MEDIUM_PLACEHOLDER: OnceLock<Vec<u8>> = OnceLock::new();
+    static COMPACT_PLACEHOLDER: OnceLock<Vec<u8>> = OnceLock::new();
+    let slot = match size {
+        ThumbnailSize::Grid => &GRID_PLACEHOLDER,
+        ThumbnailSize::Medium => &MEDIUM_PLACEHOLDER,
+        ThumbnailSize::Compact => &COMPACT_PLACEHOLDER,
+    };
+    if let Some(cached) = slot.get() {
+        return Ok(cached.clone());
+    }
+    let encoded = encode_avif_placeholder_jpeg(size.max_dimension())?;
+    let _ = slot.set(encoded.clone());
+    Ok(encoded)
+}
+
+/// Parses an ISOBMFF/AVIF header (first 64 KiB) to extract image dimensions from the `ispe`
+/// (`ImageSpatialExtentsProperty`) box in pure Rust without any native AV1 decoder (SHI-145).
+#[must_use]
+pub fn extract_avif_dimensions_from_bytes(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 12 || &data[4..8] != b"ftyp" {
+        return None;
+    }
+    let ftyp_size = u32::from_be_bytes(data[0..4].try_into().ok()?) as usize;
+    let ftyp_end = ftyp_size.min(data.len());
+    if ftyp_end < 12 {
+        return None;
+    }
+    let ftyp_payload = &data[8..ftyp_end];
+    let is_avif_brand = ftyp_payload
+        .windows(4)
+        .any(|w| w == b"avif" || w == b"avis" || w == b"mif1");
+    if !is_avif_brand {
+        return None;
+    }
+    find_ispe_dimensions(data, 0)
+}
+
+fn find_ispe_dimensions(slice: &[u8], depth: usize) -> Option<(u32, u32)> {
+    if depth > 6 {
+        return None;
+    }
+    let mut pos = 0usize;
+    let mut best: Option<(u32, u32)> = None;
+    while pos + 8 <= slice.len() {
+        let size32 = u32::from_be_bytes(slice[pos..pos + 4].try_into().ok()?);
+        let box_type = &slice[pos + 4..pos + 8];
+        let (header_len, box_size) = if size32 == 1 {
+            if pos + 16 > slice.len() {
+                break;
+            }
+            let size64 = u64::from_be_bytes(slice[pos + 8..pos + 16].try_into().ok()?);
+            (16usize, usize::try_from(size64).ok()?)
+        } else if size32 == 0 {
+            (8usize, slice.len() - pos)
+        } else {
+            (8usize, size32 as usize)
+        };
+        if box_size < header_len || pos + box_size > slice.len() {
+            break;
+        }
+        let body = &slice[pos + header_len..pos + box_size];
+        if box_type == b"ispe" && body.len() >= 12 {
+            // FullBox: 4 bytes (version + flags), then u32 width, u32 height
+            let w = u32::from_be_bytes(body[4..8].try_into().ok()?);
+            let h = u32::from_be_bytes(body[8..12].try_into().ok()?);
+            if w > 0 && h > 0 && w <= MAX_DECODE_DIMENSION && h <= MAX_DECODE_DIMENSION {
+                let area = u64::from(w) * u64::from(h);
+                let best_area = best.map_or(0, |(bw, bh)| u64::from(bw) * u64::from(bh));
+                if area > best_area {
+                    best = Some((w, h));
+                }
+            }
+        } else if box_type == b"meta" && body.len() > 4 {
+            // `meta` is a FullBox (4-byte version/flags header before child boxes)
+            if let Some(dims) = find_ispe_dimensions(&body[4..], depth + 1) {
+                best = Some(dims);
+            }
+        } else if matches!(box_type, b"iprp" | b"ipco")
+            && let Some(dims) = find_ispe_dimensions(body, depth + 1)
+        {
+            best = Some(dims);
+        }
+        pos += box_size;
+    }
+    best
+}
+
+fn extract_avif_dimensions_from_path(path: &Path) -> Option<(u32, u32)> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    extract_avif_dimensions_from_bytes(&buf)
+}
+
 /// Safely reads image dimensions from file headers under `catch_unwind` so malformed
-/// headers can never panic worker threads (SHI-59).
+/// headers can never panic worker threads (SHI-59). Supports AVIF `ispe` boxes (SHI-145).
 #[must_use]
 pub fn safe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     let owned = path.to_path_buf();
-    catch_unwind(AssertUnwindSafe(move || {
+    let std_dims = catch_unwind(AssertUnwindSafe(move || {
         image::image_dimensions(&owned).ok()
     }))
     .ok()
-    .flatten()
+    .flatten();
+    if std_dims.is_some() {
+        return std_dims;
+    }
+    extract_avif_dimensions_from_path(path)
 }
 
 /// Reads image dimensions from an in-memory buffer (e.g. a decompressed CBZ/7z entry)
@@ -1438,5 +1539,43 @@ mod tests {
             !newer.exists(),
             "less recently accessed thumbnail must be evicted"
         );
+    }
+
+    #[test]
+    fn extracts_avif_dimensions_from_ispe_box() {
+        fn make_box(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let len = u32::try_from(8 + body.len()).expect("u32");
+            let mut out = Vec::with_capacity(8 + body.len());
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(body);
+            out
+        }
+
+        let mut ispe_body = Vec::new();
+        ispe_body.extend_from_slice(&[0, 0, 0, 0]);
+        ispe_body.extend_from_slice(&1200u32.to_be_bytes());
+        ispe_body.extend_from_slice(&1800u32.to_be_bytes());
+        let ispe = make_box(b"ispe", &ispe_body);
+        let ipco = make_box(b"ipco", &ispe);
+        let iprp = make_box(b"iprp", &ipco);
+        let mut meta_body = vec![0, 0, 0, 0];
+        meta_body.extend_from_slice(&iprp);
+        let meta = make_box(b"meta", &meta_body);
+        let ftyp = make_box(b"ftyp", b"avif\0\0\0\0mif1avif");
+
+        let mut avif = Vec::new();
+        avif.extend_from_slice(&ftyp);
+        avif.extend_from_slice(&meta);
+
+        assert_eq!(
+            extract_avif_dimensions_from_bytes(&avif),
+            Some((1200, 1800))
+        );
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("page01.avif");
+        fs::write(&path, &avif).expect("write avif");
+        assert_eq!(safe_image_dimensions(&path), Some((1200, 1800)));
     }
 }
