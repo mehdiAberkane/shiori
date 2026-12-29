@@ -267,7 +267,79 @@ fn ci_perf_benchmarks() {
         format!("{:.1} KiB", r_vp.body.len() as f64 / 1024.0),
     ));
 
-    // 6. Archives: CBZ (ZIP handle cache) & 7z (solid cache)
+    // 6. Cold folder listing & library folders listing (SHI-152)
+    let first_chapter_id = deferred
+        .list_library_folders(&scan.library.id)
+        .expect("list_library_folders")
+        .into_iter()
+        .find(|f| f.image_count == 100)
+        .expect("chapter with 100 images")
+        .id;
+
+    let t_folders = Instant::now();
+    let listed_folders = deferred
+        .list_library_folders(&scan.library.id)
+        .expect("list_library_folders bench");
+    metrics.push(record_metric(
+        "list_library_folders (100 chapitres)",
+        t_folders.elapsed().as_secs_f64() * 1000.0,
+        50.0,
+        format!("{} dossiers", listed_folders.len()),
+    ));
+
+    let t_cold_list = Instant::now();
+    let (cold_imgs, _needs_enrich) = deferred
+        .list_folder_images_snapshot(&first_chapter_id)
+        .expect("list_folder_images_snapshot");
+    assert_eq!(cold_imgs.len(), 100);
+    metrics.push(record_metric(
+        "Ouverture dossier froid (snapshot 100 images)",
+        t_cold_list.elapsed().as_secs_f64() * 1000.0,
+        25.0,
+        format!("{} images en mémoire", cold_imgs.len()),
+    ));
+
+    // 7. Protocol /thumb cache miss (first thumbnail) vs disk cache hit & throughput (SHI-152)
+    let t_first_thumb = Instant::now();
+    let r_thumb_miss = handle_protocol_request(&view_catalog, &format!("/thumb/{jpg_id}"));
+    assert_eq!(r_thumb_miss.status, 200);
+    metrics.push(record_metric(
+        "Protocole /thumb première miniature (miss)",
+        t_first_thumb.elapsed().as_secs_f64() * 1000.0,
+        500.0,
+        format!("{:.1} KiB", r_thumb_miss.body.len() as f64 / 1024.0),
+    ));
+
+    let t_thumb_hit = Instant::now();
+    let r_thumb_hit = handle_protocol_request(&view_catalog, &format!("/thumb/{jpg_id}"));
+    assert_eq!(r_thumb_hit.status, 200);
+    metrics.push(record_metric(
+        "Protocole /thumb cache hit disque",
+        t_thumb_hit.elapsed().as_secs_f64() * 1000.0,
+        20.0,
+        format!("{:.1} KiB", r_thumb_hit.body.len() as f64 / 1024.0),
+    ));
+
+    let batch_sample = &cold_imgs[..20];
+    let t_batch = Instant::now();
+    for img in batch_sample {
+        let resp = handle_protocol_request(&deferred, &format!("/thumb/{}", img.id));
+        assert_eq!(resp.status, 200);
+    }
+    let batch_ms = t_batch.elapsed().as_secs_f64() * 1000.0;
+    let thumbs_per_sec = if batch_ms > 0.0 {
+        (batch_sample.len() as f64) * 1000.0 / batch_ms
+    } else {
+        0.0
+    };
+    metrics.push(record_metric(
+        "Débit /thumb 20 miniatures (froid)",
+        batch_ms,
+        1_000.0,
+        format!("{thumbs_per_sec:.0} miniatures/s"),
+    ));
+
+    // 8. Archives: CBZ (ZIP handle cache) & 7z (solid cache)
     let page_bytes = fs::read(&jpg_path).expect("read jpg");
     let cbz_path = workspace.path().join("bench.cbz");
     {
