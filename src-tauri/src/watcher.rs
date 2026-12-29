@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
@@ -12,10 +13,12 @@ use crate::catalog::CatalogService;
 const DEFAULT_DEBOUNCE_DURATION: Duration = Duration::from_millis(600);
 const DEFAULT_MAX_WAIT_DURATION: Duration = Duration::from_millis(2500);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PendingWindow {
     first_at: Instant,
     last_at: Instant,
+    touched_paths: HashSet<PathBuf>,
+    force_full_rescan: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +27,7 @@ pub struct LibraryChangedEvent {
     pub library_id: String,
     pub library_name: String,
     pub added_folder_ids: Vec<String>,
+    pub touched_folder_ids: Vec<String>,
     pub folder_count: usize,
     pub image_count: usize,
     pub migrated_metadata_count: usize,
@@ -314,10 +318,13 @@ impl Drop for LibraryWatcher {
 }
 
 fn is_relevant_event_kind(kind: EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
-    )
+    match kind {
+        EventKind::Create(_) | EventKind::Remove(_) => true,
+        // Ignore pure metadata/atime changes (SHI-144) that don't alter folder contents.
+        EventKind::Modify(ModifyKind::Metadata(_)) => false,
+        EventKind::Modify(_) => true,
+        _ => false,
+    }
 }
 
 fn normalize_path_for_prefix_match(path: &Path) -> String {
@@ -400,10 +407,15 @@ fn debounce_worker_loop<F>(
                 for lib_id in all_ids {
                     pending
                         .entry(lib_id)
-                        .and_modify(|w| w.last_at = now)
-                        .or_insert(PendingWindow {
+                        .and_modify(|w| {
+                            w.last_at = now;
+                            w.force_full_rescan = true;
+                        })
+                        .or_insert_with(|| PendingWindow {
                             first_at: now,
                             last_at: now,
+                            touched_paths: HashSet::new(),
+                            force_full_rescan: true,
                         });
                 }
             }
@@ -419,10 +431,23 @@ fn debounce_worker_loop<F>(
                     let now = Instant::now();
                     pending
                         .entry(lib_id)
-                        .and_modify(|w| w.last_at = now)
-                        .or_insert(PendingWindow {
-                            first_at: now,
-                            last_at: now,
+                        .and_modify(|w| {
+                            w.last_at = now;
+                            if w.touched_paths.len() >= 64 {
+                                w.force_full_rescan = true;
+                            } else {
+                                w.touched_paths.insert(path.clone());
+                            }
+                        })
+                        .or_insert_with(|| {
+                            let mut set = HashSet::new();
+                            set.insert(path);
+                            PendingWindow {
+                                first_at: now,
+                                last_at: now,
+                                touched_paths: set,
+                                force_full_rescan: false,
+                            }
                         });
                 }
             }
@@ -444,7 +469,9 @@ fn debounce_worker_loop<F>(
             .collect();
 
         for lib_id in ready {
-            pending.remove(&lib_id);
+            let Some(window) = pending.remove(&lib_id) else {
+                continue;
+            };
             if !enabled.load(Ordering::Relaxed) {
                 continue;
             }
@@ -455,8 +482,15 @@ fn debounce_worker_loop<F>(
                 last_sync_ms: None,
             });
             let before_ids: HashSet<String> = catalog.folder_ids_for_library(&lib_id);
-            match catalog.rescan_library_with_progress(&lib_id, |_| {}) {
-                Ok((summary, changed)) => {
+            let rescan_result = if !window.force_full_rescan && !window.touched_paths.is_empty() {
+                catalog.rescan_touched_paths(&lib_id, &window.touched_paths)
+            } else {
+                catalog
+                    .rescan_library_with_progress(&lib_id, |_| {})
+                    .map(|(s, c)| (s, c, Vec::new()))
+            };
+            match rescan_result {
+                Ok((summary, changed, touched_folder_ids)) => {
                     emit_status(WatcherStatusEvent {
                         library_id: Some(lib_id.clone()),
                         state: "watching".to_string(),
@@ -478,6 +512,7 @@ fn debounce_worker_loop<F>(
                         library_id: summary.library.id,
                         library_name: summary.library.name,
                         added_folder_ids: added,
+                        touched_folder_ids,
                         folder_count: summary.library.folder_count,
                         image_count: summary.library.image_count,
                         migrated_metadata_count: summary.migrated_metadata_count,
@@ -837,5 +872,50 @@ mod tests {
         );
         assert!(saw_change, "recovery rescan must detect new folder");
         drop(watcher);
+    }
+
+    #[test]
+    fn ignores_metadata_only_events_and_rescans_only_touched_folder() {
+        use notify::event::{DataChange, MetadataKind};
+        assert!(!is_relevant_event_kind(EventKind::Modify(
+            ModifyKind::Metadata(MetadataKind::AccessTime)
+        )));
+        assert!(is_relevant_event_kind(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content
+        ))));
+
+        let workspace = tempdir().expect("workspace");
+        let data_dir = workspace.path().join("data");
+        let lib_root = workspace.path().join("TargetedLib");
+        let ch1 = lib_root.join("Chapter 1");
+        let ch2 = lib_root.join("Chapter 2");
+        fs::create_dir_all(&ch1).expect("ch1");
+        fs::create_dir_all(&ch2).expect("ch2");
+        write_tiny_png(&ch1.join("01.png"));
+        write_tiny_png(&ch2.join("01.png"));
+
+        let catalog = CatalogService::new(
+            data_dir,
+            Box::new(StaticPicker(StdMutex::new(Some(lib_root.clone())))),
+        )
+        .expect("catalog");
+        let added = catalog
+            .add_library_via_dialog()
+            .expect("add")
+            .expect("picked");
+        let lib_id = added.library.id;
+
+        // Add a new page inside Chapter 1 only
+        let new_page = ch1.join("02.png");
+        write_tiny_png(&new_page);
+        let mut touched = HashSet::new();
+        touched.insert(new_page);
+
+        let (summary, changed, touched_ids) = catalog
+            .rescan_touched_paths(&lib_id, &touched)
+            .expect("targeted rescan");
+        assert!(changed);
+        assert_eq!(touched_ids.len(), 1);
+        assert_eq!(summary.library.image_count, 3);
     }
 }

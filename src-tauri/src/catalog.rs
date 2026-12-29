@@ -1120,6 +1120,312 @@ impl CatalogService {
         self.scan_stored_library_with_progress(&stored, true, &on_progress)
     }
 
+    /// Targeted rescan for a small set of filesystem paths reported by `LibraryWatcher` (SHI-144).
+    ///
+    /// When all touched paths belong to already-indexed leaf directories and only direct image
+    /// files changed (no new/deleted subdirectories or archives), rescans ONLY those directories
+    /// in `O(touched_dirs)` instead of traversing the whole library tree. Falls back seamlessly
+    /// to a full incremental `rescan_library_with_progress` on any structural change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `library_id` is unknown or its root is unavailable.
+    pub fn rescan_touched_paths(
+        &self,
+        library_id: &str,
+        touched_paths: &HashSet<PathBuf>,
+    ) -> Result<(LibraryScanSummary, bool, Vec<String>), String> {
+        if touched_paths.is_empty() || touched_paths.len() > 64 {
+            let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+            return Ok((summary, changed, Vec::new()));
+        }
+
+        let stored = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            guard
+                .libraries
+                .iter()
+                .find(|l| l.id == library_id)
+                .cloned()
+                .ok_or_else(|| "unknown library identifier".to_string())?
+        };
+
+        // Map each touched path to its candidate target directory relative to library root.
+        let mut target_rels: HashSet<String> = HashSet::new();
+        for raw_path in touched_paths {
+            if raw_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_supported_archive_extension)
+            {
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            }
+            let dir_candidate = if raw_path.is_dir() {
+                raw_path.as_path()
+            } else if let Some(parent) = raw_path.parent() {
+                parent
+            } else {
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            };
+            let canonical_dir =
+                fs::canonicalize(dir_candidate).unwrap_or_else(|_| dir_candidate.to_path_buf());
+            let Ok(rel_path) = canonical_dir.strip_prefix(&stored.canonical_root) else {
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            };
+            let rel_str = rel_path
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            target_rels.insert(rel_str);
+        }
+
+        let scan_lock = self.library_scan_lock(&stored.id);
+        let _scan_guard = scan_lock.lock().expect("library scan lock poisoned");
+
+        // Verify every target dir is already indexed and has no child folders (leaf dir).
+        let targets: Vec<(String, String, PathBuf, Arc<Vec<StoredImage>>)> = {
+            let guard = self.state.read().expect("catalog state poisoned");
+            let Some(dir_cache) = guard.dir_cache_by_library.get(&stored.id) else {
+                drop(guard);
+                drop(_scan_guard);
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            };
+            let Some(folders_arc) = guard.folders_by_library.get(&stored.id) else {
+                drop(guard);
+                drop(_scan_guard);
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            };
+            let mut resolved = Vec::with_capacity(target_rels.len());
+            for rel in &target_rels {
+                let Some(meta) = dir_cache.get(rel) else {
+                    drop(guard);
+                    drop(_scan_guard);
+                    let (summary, changed) =
+                        self.rescan_library_with_progress(library_id, |_| {})?;
+                    return Ok((summary, changed, Vec::new()));
+                };
+                let is_leaf = folders_arc
+                    .iter()
+                    .find(|f| f.id == meta.folder_id)
+                    .is_some_and(|f| {
+                        f.subfolder_count == 0
+                            && !Path::new(&f.name)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(is_supported_archive_extension)
+                    });
+                if !is_leaf {
+                    drop(guard);
+                    drop(_scan_guard);
+                    let (summary, changed) =
+                        self.rescan_library_with_progress(library_id, |_| {})?;
+                    return Ok((summary, changed, Vec::new()));
+                }
+                let abs_dir = if rel.is_empty() {
+                    stored.canonical_root.clone()
+                } else {
+                    stored.canonical_root.join(rel)
+                };
+                let prev_imgs = guard
+                    .images_by_folder
+                    .get(&meta.folder_id)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(Vec::new()));
+                resolved.push((rel.clone(), meta.folder_id.clone(), abs_dir, prev_imgs));
+            }
+            resolved
+        };
+
+        let started = Instant::now();
+        let mut updates: Vec<(String, String, u64, Arc<Vec<StoredImage>>)> = Vec::new();
+        let mut any_changed = false;
+
+        for (rel, folder_id, abs_dir, prev_imgs) in targets {
+            let Ok(dir_meta) = fs::symlink_metadata(&abs_dir) else {
+                drop(_scan_guard);
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            };
+            if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+                drop(_scan_guard);
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            }
+            let Ok(read_dir) = fs::read_dir(&abs_dir) else {
+                drop(_scan_guard);
+                let (summary, changed) = self.rescan_library_with_progress(library_id, |_| {})?;
+                return Ok((summary, changed, Vec::new()));
+            };
+
+            let prev_by_name: HashMap<&str, &StoredImage> = prev_imgs
+                .iter()
+                .map(|img| (img.name.as_ref(), img))
+                .collect();
+            let mut new_images: Vec<StoredImage> = Vec::new();
+
+            for entry in read_dir.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    // Structural change (new subdirectory inside leaf folder) -> full rescan.
+                    drop(_scan_guard);
+                    let (summary, changed) =
+                        self.rescan_library_with_progress(library_id, |_| {})?;
+                    return Ok((summary, changed, Vec::new()));
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(is_supported_archive_extension)
+                {
+                    drop(_scan_guard);
+                    let (summary, changed) =
+                        self.rescan_library_with_progress(library_id, |_| {})?;
+                    return Ok((summary, changed, Vec::new()));
+                }
+                let Some(ext) = supported_extension(&path) else {
+                    continue;
+                };
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if is_reparse_point(&meta) || meta.len() == 0 {
+                    continue;
+                }
+                let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let modified_ms = extract_modified_ms(&meta);
+                let size_bytes = meta.len();
+                let img_rel = if rel.is_empty() {
+                    file_name.to_string()
+                } else {
+                    format!("{rel}/{file_name}")
+                };
+                let image_id = CompactImageId::from_hash_input(&format!("{}:{img_rel}", stored.id));
+
+                let reused = prev_by_name.get(file_name).filter(|prev| {
+                    prev.size_bytes == size_bytes && prev.modified_ms == modified_ms
+                });
+                new_images.push(StoredImage {
+                    id: image_id,
+                    name: Box::from(file_name),
+                    extension: ext,
+                    size_bytes,
+                    modified_ms,
+                    is_animated_gif: reused.is_some_and(|p| p.is_animated_gif),
+                    gif_checked: reused.map_or(ext != "gif", |p| p.gif_checked),
+                    dims_checked: reused.is_some_and(|p| p.dims_checked),
+                    width: reused.and_then(|p| p.width),
+                    height: reused.and_then(|p| p.height),
+                    archive_entry_index: None,
+                });
+            }
+
+            new_images.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+            let dir_changed = new_images.len() != prev_imgs.len()
+                || new_images.iter().zip(prev_imgs.iter()).any(|(a, b)| {
+                    a.id != b.id || a.size_bytes != b.size_bytes || a.modified_ms != b.modified_ms
+                });
+            if dir_changed {
+                any_changed = true;
+            }
+            let dir_modified_ms = extract_modified_ms(&dir_meta);
+            updates.push((rel, folder_id, dir_modified_ms, Arc::new(new_images)));
+        }
+
+        let mut touched_ids: Vec<String> = Vec::with_capacity(updates.len());
+        let (summary, folders_out) = {
+            let mut guard = self.state.write().expect("catalog state poisoned");
+            if any_changed {
+                for (rel, folder_id, dir_modified_ms, new_imgs) in &updates {
+                    touched_ids.push(folder_id.clone());
+                    if let Some(old_imgs) = guard.images_by_folder.get(folder_id).cloned() {
+                        for old in old_imgs.iter() {
+                            guard.images_by_id.remove(&old.id);
+                        }
+                    }
+                    let folder_id_arc: Arc<str> = Arc::from(folder_id.as_str());
+                    for (idx, img) in new_imgs.iter().enumerate() {
+                        guard.images_by_id.insert(
+                            img.id.clone(),
+                            ImageLocator {
+                                folder_id: Arc::clone(&folder_id_arc),
+                                index: idx,
+                            },
+                        );
+                    }
+                    guard
+                        .images_by_folder
+                        .insert(folder_id.clone(), Arc::clone(new_imgs));
+                    if let Some(dir_cache) = guard.dir_cache_by_library.get_mut(&stored.id)
+                        && let Some(entry) = dir_cache.get_mut(rel)
+                    {
+                        entry.dir_modified_ms = *dir_modified_ms;
+                    }
+                    if let Some(folders_arc) = guard.folders_by_library.get_mut(&stored.id) {
+                        let folders_mut = Arc::make_mut(folders_arc);
+                        if let Some(f) = folders_mut.iter_mut().find(|f| f.id == *folder_id) {
+                            f.image_count = new_imgs.len();
+                            f.cover_image_id = new_imgs.first().map(|i| i.id.to_string_id());
+                        }
+                    }
+                }
+                let total_images: usize = guard
+                    .folders_by_library
+                    .get(&stored.id)
+                    .map_or(0, |fs| fs.iter().map(|f| f.image_count).sum());
+                if let Some(sum) = guard.summaries.get_mut(&stored.id) {
+                    sum.image_count = total_images;
+                }
+            }
+            let sum = guard
+                .summaries
+                .get(&stored.id)
+                .cloned()
+                .ok_or_else(|| "library summary missing".to_string())?;
+            let folders_vec = guard
+                .folders_by_library
+                .get(&stored.id)
+                .map_or_else(Vec::new, |arc| arc.as_ref().clone());
+            (sum, folders_vec)
+        };
+
+        if any_changed {
+            self.mark_library_index_dirty(&stored.id);
+        }
+
+        let scan_duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok((
+            LibraryScanSummary {
+                library: summary,
+                folders: folders_out,
+                scan_duration_ms,
+                thumbnails_warmed: 0,
+                migrated_metadata_count: 0,
+            },
+            any_changed,
+            touched_ids,
+        ))
+    }
+
     /// Incrementally scans all registered libraries (typically spawned in a background task
     /// after window startup), invoking `on_progress` and `on_done` for each library.
     pub fn scan_all_libraries_in_background<P, D>(&self, on_progress: P, on_done: D)
