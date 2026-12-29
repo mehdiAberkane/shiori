@@ -768,6 +768,20 @@ impl MetadataStore {
             .clone()
     }
 
+    /// Returns only `(folder_id -> custom_cover_image_id)` entries without cloning the full
+    /// metadata table (SHI-147).
+    #[must_use]
+    pub fn custom_covers_map(&self) -> HashMap<String, String> {
+        let guard = self.state.read().expect("metadata lock poisoned");
+        let mut covers = HashMap::new();
+        for (folder_id, meta) in &guard.folders {
+            if let Some(ref custom_id) = meta.custom_cover_image_id {
+                covers.insert(folder_id.clone(), custom_id.clone());
+            }
+        }
+        covers
+    }
+
     /// Returns all folder identifiers currently marked as favorites.
     #[must_use]
     pub fn list_favorite_folder_ids(&self) -> Vec<String> {
