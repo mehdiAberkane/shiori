@@ -282,10 +282,13 @@ async fn set_folder_favorite(
 }
 
 #[tauri::command]
-fn list_folder_metadata(
+async fn list_folder_metadata(
     metadata: State<'_, Arc<MetadataStore>>,
-) -> HashMap<String, FolderMetadata> {
-    metadata.list_all_metadata()
+) -> Result<HashMap<String, FolderMetadata>, String> {
+    let store = Arc::clone(&metadata);
+    tauri::async_runtime::spawn_blocking(move || store.list_all_metadata())
+        .await
+        .map_err(|e| format!("list folder metadata task failed: {e}"))
 }
 
 #[tauri::command]
@@ -810,22 +813,30 @@ async fn promote_temporary_session(
 }
 
 #[tauri::command]
-fn dismiss_temporary_session(catalog: State<'_, Arc<CatalogService>>) {
-    catalog.dismiss_temporary_session();
+async fn dismiss_temporary_session(catalog: State<'_, Arc<CatalogService>>) -> Result<(), String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || service.dismiss_temporary_session())
+        .await
+        .map_err(|e| format!("dismiss temporary session task failed: {e}"))
 }
 
 #[tauri::command]
-fn cancel_pending_views(
+async fn cancel_pending_views(
     catalog: State<'_, Arc<CatalogService>>,
     keep_image_ids: Vec<String>,
-) -> usize {
+) -> Result<usize, String> {
     const MAX_KEEP_IMAGE_IDS: usize = 512;
-    let bounded = if keep_image_ids.len() > MAX_KEEP_IMAGE_IDS {
-        &keep_image_ids[..MAX_KEEP_IMAGE_IDS]
-    } else {
-        &keep_image_ids
-    };
-    catalog.thumb_queue().cancel_pending_views_except(bounded)
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bounded = if keep_image_ids.len() > MAX_KEEP_IMAGE_IDS {
+            &keep_image_ids[..MAX_KEEP_IMAGE_IDS]
+        } else {
+            &keep_image_ids
+        };
+        service.thumb_queue().cancel_pending_views_except(bounded)
+    })
+    .await
+    .map_err(|e| format!("cancel pending views task failed: {e}"))
 }
 
 #[tauri::command]
@@ -1051,7 +1062,15 @@ pub fn run() {
             watcher.set_status_callback(move |status| {
                 let _ = status_handle.emit("watcher-status", status);
             });
-            watcher.sync_roots(catalog.list_library_roots());
+            // Run initial watcher root registration off the setup thread so slow/offline
+            // network drives never delay window appearance (SHI-153).
+            {
+                let bg_watcher = Arc::clone(&watcher);
+                let bg_catalog = Arc::clone(&catalog);
+                tauri::async_runtime::spawn_blocking(move || {
+                    bg_watcher.sync_roots(bg_catalog.list_library_roots());
+                });
+            }
             let pending_external = Arc::new(PendingExternalOpen(Mutex::new(None)));
             let startup_cli_arg = extract_first_cli_arg(std::env::args());
             app.manage(settings);
