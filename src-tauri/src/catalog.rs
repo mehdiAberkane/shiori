@@ -51,7 +51,9 @@ const THUMBNAILS_DIR_NAME: &str = "thumbnails";
 pub const TEMP_SESSION_LIBRARY_ID: &str = "lib_temp_session";
 const MAX_WARMED_COVERS_PER_SCAN: usize = 48;
 const PROGRESS_EMIT_STEP: usize = 16;
-const INDEX_FLUSH_DEBOUNCE: Duration = Duration::from_millis(800);
+/// Coalesce delay before persisting lazily enriched binary indexes so opening a folder
+/// never rewrites the whole index during active thumbnail generation (SHI-148).
+const INDEX_FLUSH_DEBOUNCE: Duration = Duration::from_secs(3);
 /// Maximum number of folders indexed synchronously on the very first load of a newly added
 /// library before handing the remainder off to background indexing (SHI-43).
 pub const INITIAL_FAST_LOAD_FOLDER_LIMIT: usize = 30;
@@ -361,6 +363,9 @@ impl CatalogService {
         let _ = std::thread::Builder::new()
             .name("shiori-index-flusher".to_string())
             .spawn(move || {
+                let _ = crate::cpu_budget::lower_current_thread_priority(
+                    crate::cpu_budget::WorkerPriority::Lowest,
+                );
                 loop {
                     let lib_ids: Vec<String> = {
                         let Ok(mut guard) = bg_flusher.inner.lock() else {
