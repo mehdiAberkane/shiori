@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,6 +6,15 @@ import {
   Image as ImageIcon,
   Star,
 } from "lucide-react";
+import {
+  HOVER_SCRUB_DWELL_MS,
+  HOVER_SCRUB_FRACTIONS,
+  type MosaicCoverItem,
+  computeHoverScrubSlot,
+  getCachedFolderScrubSamples,
+  pickHoverScrubSamples,
+  setCachedFolderScrubSamples,
+} from "../lib/folderPreview";
 import { getFolderViewMetrics } from "../lib/folderViewModes";
 import {
   computeProgressPercent,
@@ -18,11 +27,16 @@ import {
   selectThumbnailTierForCard,
   stepThumbnailScaleFromWheel,
 } from "../lib/thumbnailScale";
-import { type ThumbnailSize, getThumbnailUrl } from "../services/backend";
+import {
+  type ThumbnailSize,
+  getThumbnailUrl,
+  listFolderImages,
+} from "../services/backend";
 import type {
   FolderEntry,
   FolderViewMode,
   GridDensity,
+  ImageEntry,
   ReadingProgress,
 } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
@@ -36,6 +50,8 @@ interface VirtualizedFolderGridProps {
   favoriteIds?: ReadonlySet<string>;
   newFolderIds?: ReadonlySet<string>;
   missingChaptersByFolder?: ReadonlyMap<string, number[]>;
+  mosaicCoversByFolder?: ReadonlyMap<string, readonly MosaicCoverItem[]>;
+  loadFolderPreviewImages?: (folderId: string) => Promise<ImageEntry[]>;
   gridDensity?: GridDensity;
   viewMode?: FolderViewMode;
   thumbnailScale?: number;
@@ -64,6 +80,8 @@ interface FolderCardProps {
   favorite: boolean;
   isNew: boolean;
   missingChapters?: readonly number[];
+  mosaicCovers?: readonly MosaicCoverItem[];
+  loadFolderPreviewImages?: (folderId: string) => Promise<ImageEntry[]>;
   showRelativePath: boolean;
   progress: ReadingProgress | undefined;
   cardHeight: number;
@@ -88,6 +106,8 @@ const FolderCard = memo(function FolderCard({
   favorite,
   isNew,
   missingChapters,
+  mosaicCovers,
+  loadFolderPreviewImages,
   showRelativePath,
   progress,
   cardHeight,
@@ -119,6 +139,79 @@ const FolderCard = memo(function FolderCard({
     }
   };
   const isContainer = folder.subfolderCount > 0;
+  const hasMosaic = Boolean(
+    isContainer && mosaicCovers && mosaicCovers.length >= 2,
+  );
+  const canHoverScrub = !hasMosaic && folder.imageCount >= 2;
+  const [hoverSlot, setHoverSlot] = useState<number | null>(null);
+  const [scrubSamples, setScrubSamples] = useState<ImageEntry[] | null>(
+    () => getCachedFolderScrubSamples(folder.id) ?? null,
+  );
+  const dwellTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+        dwellTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCoverMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!canHoverScrub) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const slot = computeHoverScrubSlot(e.clientX, rect.left, rect.width);
+      setHoverSlot(slot);
+
+      const cached = getCachedFolderScrubSamples(folder.id);
+      if (cached) {
+        if (scrubSamples !== cached) {
+          setScrubSamples(cached);
+        }
+        return;
+      }
+
+      // Wait until the pointer pauses briefly before requesting folder images (SHI-158)
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+      }
+      dwellTimerRef.current = window.setTimeout(() => {
+        dwellTimerRef.current = null;
+        const loader = loadFolderPreviewImages ?? listFolderImages;
+        void loader(folder.id)
+          .then((imgs) => {
+            const picked = pickHoverScrubSamples(imgs);
+            setCachedFolderScrubSamples(folder.id, picked);
+            if (mountedRef.current) {
+              setScrubSamples(picked);
+            }
+          })
+          .catch(() => {
+            // Non-blocking preview fallback
+          });
+      }, HOVER_SCRUB_DWELL_MS);
+    },
+    [canHoverScrub, folder.id, loadFolderPreviewImages, scrubSamples],
+  );
+
+  const handleCoverMouseLeave = useCallback(() => {
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+    setHoverSlot(null);
+  }, []);
+
+  const activeScrubImage =
+    hoverSlot !== null && scrubSamples && scrubSamples.length > 0
+      ? (scrubSamples[Math.min(hoverSlot, scrubSamples.length - 1)] ?? null)
+      : null;
+
   const countValue = isContainer ? folder.totalImageCount : folder.imageCount;
   const status =
     folder.imageCount > 0
@@ -357,11 +450,48 @@ const FolderCard = memo(function FolderCard({
         className="flex h-full w-full flex-col text-left"
       >
         <div
+          onMouseMove={canHoverScrub ? handleCoverMouseMove : undefined}
+          onMouseLeave={canHoverScrub ? handleCoverMouseLeave : undefined}
           className={`relative w-full flex-1 overflow-hidden bg-zinc-950 ${
             isHighlighted ? "ring-2 ring-inset ring-rose-400/40" : ""
           }`}
         >
-        {folder.coverImageId ? (
+        {hasMosaic && mosaicCovers ? (
+          <div
+            data-testid="folder-mosaic-cover"
+            className="grid h-full w-full grid-cols-2 grid-rows-2 gap-0.5 bg-zinc-950"
+          >
+            {[0, 1, 2, 3].map((slotIdx) => {
+              const item = mosaicCovers[slotIdx];
+              if (!item) {
+                return (
+                  <div
+                    key={slotIdx}
+                    className="h-full w-full bg-zinc-900/70"
+                    aria-hidden="true"
+                  />
+                );
+              }
+              return (
+                <img
+                  key={item.imageId}
+                  src={getThumbnailUrl(item.imageId, "compact", item.version)}
+                  alt={slotIdx === 0 ? `Couverture de ${folder.name}` : ""}
+                  decoding="async"
+                  className="h-full w-full object-cover"
+                />
+              );
+            })}
+          </div>
+        ) : activeScrubImage ? (
+          <img
+            data-testid="folder-hover-scrub-image"
+            src={getThumbnailUrl(activeScrubImage.id, "grid", activeScrubImage)}
+            alt={`Aperçu de ${folder.name} (${activeScrubImage.name})`}
+            decoding="async"
+            className="h-full w-full object-cover"
+          />
+        ) : folder.coverImageId ? (
           <img
             src={getThumbnailUrl(folder.coverImageId, thumbTier, folder.coverVersion)}
             alt={`Couverture de ${folder.name}`}
@@ -371,6 +501,26 @@ const FolderCard = memo(function FolderCard({
         ) : (
           <div className="flex h-full items-center justify-center text-zinc-700">
             <ImageIcon className="h-8 w-8" aria-hidden="true" />
+          </div>
+        )}
+
+        {hoverSlot !== null && canHoverScrub && (
+          <div
+            data-testid="folder-hover-scrub-indicator"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-2 top-1.5 z-10 grid grid-cols-4 gap-1"
+          >
+            {HOVER_SCRUB_FRACTIONS.map((frac, idx) => (
+              <span
+                key={frac}
+                data-active={idx === hoverSlot ? "true" : "false"}
+                className={`h-1 rounded-full transition-colors ${
+                  idx === hoverSlot
+                    ? "bg-rose-400 shadow-[0_0_6px_rgba(251,113,133,0.9)]"
+                    : "bg-white/35"
+                }`}
+              />
+            ))}
           </div>
         )}
 
@@ -531,6 +681,8 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   favoriteIds,
   newFolderIds,
   missingChaptersByFolder,
+  mosaicCoversByFolder,
+  loadFolderPreviewImages,
   gridDensity = "normal",
   viewMode = "grid-md",
   thumbnailScale = DEFAULT_THUMB_SCALE,
@@ -586,6 +738,8 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         favorite={favoriteIds?.has(folder.id) ?? false}
         isNew={newFolderIds?.has(folder.id) ?? false}
         missingChapters={missingChaptersByFolder?.get(folder.id)}
+        mosaicCovers={mosaicCoversByFolder?.get(folder.id)}
+        loadFolderPreviewImages={loadFolderPreviewImages}
         showRelativePath={showRelativePath}
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
@@ -599,7 +753,9 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
     ),
     [
       favoriteIds,
+      loadFolderPreviewImages,
       missingChaptersByFolder,
+      mosaicCoversByFolder,
       newFolderIds,
       onFolderContextMenu,
       onOpenFolder,
