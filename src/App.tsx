@@ -115,6 +115,7 @@ import {
   type ReadStatusUndoBatch,
   type SeriesSummary,
 } from "./lib/series";
+import { buildSubfolderMosaicCovers } from "./lib/folderPreview";
 import {
   EMPTY_FOLDER_FILTER,
   type FolderFilterCriteria,
@@ -653,6 +654,11 @@ export function App() {
     unreadOnly ||
     selectedTag !== null ||
     hasActiveFolderFilter(combinedFilter);
+
+  const mosaicCoversByFolder = useMemo(
+    () => buildSubfolderMosaicCovers(folders, metadataByFolder),
+    [folders, metadataByFolder],
+  );
 
   const visibleFolders = useMemo(() => {
     const isCombinedActive = hasActiveFolderFilter(combinedFilter);
@@ -4911,6 +4917,7 @@ export function App() {
                         favoriteIds={favoriteIds}
                         newFolderIds={currentLibraryNewFolderIds}
                         missingChaptersByFolder={missingChaptersByFolder}
+                        mosaicCoversByFolder={mosaicCoversByFolder}
                         gridDensity={appSettings.gridDensity}
                         viewMode={appSettings.folderViewMode}
                         scrollKey={folderScrollKey}
