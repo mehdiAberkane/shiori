@@ -1534,9 +1534,7 @@ impl CatalogService {
                 if img.archive_entry_index.is_some() {
                     return false;
                 }
-                let needs_dims = !img.dims_checked
-                    && (img.width.is_none() || img.height.is_none())
-                    && img.extension != "avif";
+                let needs_dims = !img.dims_checked && (img.width.is_none() || img.height.is_none());
                 let needs_gif = img.extension == "gif" && !img.gif_checked;
                 needs_dims || needs_gif
             });
@@ -1567,9 +1565,8 @@ impl CatalogService {
                     if img.archive_entry_index.is_some() {
                         return None;
                     }
-                    let needs_dims = !img.dims_checked
-                        && (img.width.is_none() || img.height.is_none())
-                        && img.extension != "avif";
+                    let needs_dims =
+                        !img.dims_checked && (img.width.is_none() || img.height.is_none());
                     let needs_gif = img.extension == "gif" && !img.gif_checked;
                     if !needs_dims && !needs_gif {
                         return None;
@@ -1750,16 +1747,14 @@ impl CatalogService {
                         if img.archive_entry_index.is_some() {
                             return false;
                         }
-                        let needs_dims = !img.dims_checked
-                            && (img.width.is_none() || img.height.is_none())
-                            && img.extension != "avif";
+                        let needs_dims =
+                            !img.dims_checked && (img.width.is_none() || img.height.is_none());
                         let needs_gif = img.extension == "gif" && !img.gif_checked;
                         needs_dims || needs_gif
                     })
                     .map(|img| {
-                        let needs_dims = !img.dims_checked
-                            && (img.width.is_none() || img.height.is_none())
-                            && img.extension != "avif";
+                        let needs_dims =
+                            !img.dims_checked && (img.width.is_none() || img.height.is_none());
                         let needs_gif = img.extension == "gif" && !img.gif_checked;
                         LazyImageWork {
                             id: img.id.clone(),
