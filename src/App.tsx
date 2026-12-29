@@ -4684,40 +4684,56 @@ export function App() {
                     role="status"
                     aria-live="polite"
                     data-testid="folder-loading-indicator"
-                    className={`flex min-h-0 flex-col items-center justify-center gap-3 p-8 text-center ${
+                    className={`flex min-h-0 flex-col gap-4 overflow-hidden px-6 py-4 ${
                       visibleFolders.length > 0
                         ? "h-72 shrink-0 border-t border-zinc-800/80 bg-zinc-900/30"
                         : "flex-1"
                     }`}
                   >
-                    <Loader2
-                      className="h-8 w-8 animate-spin text-rose-400"
-                      aria-hidden="true"
-                    />
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-zinc-200">
+                    <div className="flex items-center gap-3">
+                      <Loader2
+                        className="h-4 w-4 shrink-0 animate-spin text-rose-400"
+                        aria-hidden="true"
+                      />
+                      <span className="text-sm font-medium text-zinc-200">
                         Chargement de « {folderLoadState.folderName} »…
-                      </p>
-                      <p className="text-xs text-zinc-400 tabular-nums">
+                      </span>
+                      <span className="text-xs text-zinc-400 tabular-nums">
                         {folderLoadState.loaded} / {folderLoadState.total}{" "}
                         {folderLoadState.total > 1 ? "fichiers chargés" : "fichier chargé"}
-                      </p>
+                      </span>
+                      {folderLoadState.total > 0 && (
+                        <div className="h-1.5 w-40 overflow-hidden rounded-full bg-zinc-800">
+                          <div
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  (folderLoadState.loaded / folderLoadState.total) * 100,
+                                ),
+                              )}%`,
+                            }}
+                            className="h-full rounded-full bg-rose-500 transition-[width] duration-150"
+                          />
+                        </div>
+                      )}
                     </div>
-                    {folderLoadState.total > 0 && (
-                      <div className="h-1.5 w-56 overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      aria-hidden="true"
+                      className="grid flex-1 gap-3 overflow-hidden"
+                      style={{
+                        gridTemplateColumns: "repeat(auto-fill, minmax(152px, 1fr))",
+                      }}
+                    >
+                      {Array.from({
+                        length: Math.min(Math.max(folderLoadState.total, 6), 24),
+                      }).map((_, idx) => (
                         <div
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(
-                                (folderLoadState.loaded / folderLoadState.total) * 100,
-                              ),
-                            )}%`,
-                          }}
-                          className="h-full rounded-full bg-rose-500 transition-[width] duration-150"
+                          key={idx}
+                          className="h-[240px] animate-pulse rounded-lg border border-zinc-800/60 bg-zinc-900/70"
                         />
-                      </div>
-                    )}
+                      ))}
+                    </div>
                   </section>
                 )}
 
