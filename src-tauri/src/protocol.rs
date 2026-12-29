@@ -8,7 +8,7 @@ use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
     generate_view_variant_from_bytes, get_or_create_thumbnail_from_bytes,
     get_or_create_thumbnail_sized, library_cache_dir, notify_thumbnail_written,
-    safe_image_dimensions, try_read_cached_thumbnail,
+    safe_image_dimensions, safe_image_dimensions_from_bytes, try_read_cached_thumbnail,
 };
 use crate::view_cache::select_view_width_tier;
 
@@ -289,6 +289,11 @@ pub fn handle_protocol_request_with_headers(
                 || {
                     let variant = if let Some(entry_idx) = record.archive_entry_index {
                         let raw = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
+                        if record.width.is_none()
+                            && let Some((w, h)) = safe_image_dimensions_from_bytes(&raw)
+                        {
+                            catalog.record_image_dimensions(&record.image_id, w, h);
+                        }
                         generate_view_variant_from_bytes(&raw, tier_width)?
                     } else {
                         generate_view_variant_bytes(&record.absolute_path, tier_width)?
@@ -404,6 +409,11 @@ pub fn handle_protocol_request_with_headers(
                 || {
                     if let Some(entry_idx) = record.archive_entry_index {
                         let raw = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
+                        if record.width.is_none()
+                            && let Some((w, h)) = safe_image_dimensions_from_bytes(&raw)
+                        {
+                            catalog.record_image_dimensions(&record.image_id, w, h);
+                        }
                         get_or_create_thumbnail_from_bytes(
                             &lib_cache,
                             &record.image_id,
