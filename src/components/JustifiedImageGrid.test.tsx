@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -31,13 +31,13 @@ const MIXED_IMAGES: ImageEntry[] = [
   },
   {
     id: "p3",
-    name: "003_square.png",
-    extension: "png",
+    name: "003_square.gif",
+    extension: "gif",
     sizeBytes: 150_000,
     modifiedMs: 1_700_000_000_000,
-    isAnimatedGif: false,
-    width: 1000,
-    height: 1000,
+    isAnimatedGif: true,
+    width: null,
+    height: null,
   },
 ];
 
@@ -66,10 +66,23 @@ describe("Justified aspect-ratio grid and wide double-page badge (SHI-160)", () 
     expect(portraitCell.width / portraitCell.height).toBeCloseTo(800 / 1200, 1);
   });
 
-  it("shows 2P badge on wide pages in classic grid and switches to justified proportions mode", async () => {
+  it("shows 2P badge on wide pages, switches to justified mode, and handles selection/open/quick-copy/context-menu", async () => {
     const user = userEvent.setup();
+    const onSelectImage = vi.fn();
+    const onOpenPage = vi.fn();
+    const onQuickCopyImage = vi.fn();
+    const onSetFolderCover = vi.fn();
+
     render(
-      <VirtualizedImageGrid images={MIXED_IMAGES} onOpenPage={vi.fn()} />,
+      <VirtualizedImageGrid
+        images={MIXED_IMAGES}
+        bookmarkedPageIndices={new Set([0])}
+        selectedImageIds={new Set(["p1"])}
+        onSelectImage={onSelectImage}
+        onOpenPage={onOpenPage}
+        onQuickCopyImage={onQuickCopyImage}
+        onSetFolderCover={onSetFolderCover}
+      />,
     );
 
     // Classic grid shows exactly 1 wide badge (for 002_spread.jpg)
@@ -78,7 +91,32 @@ describe("Justified aspect-ratio grid and wide double-page badge (SHI-160)", () 
 
     // Switch to justified proportions mode
     await user.click(screen.getByRole("button", { name: /Proportions/i }));
-    expect(screen.getByTestId("justified-image-grid")).toBeTruthy();
+    const justified = screen.getByTestId("justified-image-grid");
+    expect(justified).toBeTruthy();
     expect(screen.getAllByTestId("page-wide-badge").length).toBe(1);
+
+    // Exercise scroll, click, double-click, Enter, quick-copy and context menu
+    fireEvent.scroll(justified, { target: { scrollTop: 40 } });
+    const firstCardBtn = screen.getByAltText("001_portrait.jpg").closest("button")!;
+    await user.click(firstCardBtn);
+    expect(onSelectImage).toHaveBeenCalled();
+
+    await user.dblClick(firstCardBtn);
+    expect(onOpenPage).toHaveBeenCalledWith(0);
+
+    fireEvent.keyDown(firstCardBtn, { key: "Enter" });
+    expect(onOpenPage).toHaveBeenCalledTimes(2);
+
+    await user.click(
+      screen.getByRole("button", { name: "Copie rapide de 001_portrait.jpg" }),
+    );
+    expect(onQuickCopyImage).toHaveBeenCalledWith(MIXED_IMAGES[0]);
+
+    fireEvent.contextMenu(firstCardBtn.parentElement!);
+    expect(screen.getByRole("menu")).toBeTruthy();
+
+    // Switch back to classic grid
+    await user.click(screen.getByRole("button", { name: /^Grille$/i }));
+    expect(screen.getByTestId("virtualized-image-grid")).toBeTruthy();
   });
 });
