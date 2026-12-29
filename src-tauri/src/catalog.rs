@@ -891,7 +891,11 @@ impl CatalogService {
     /// # Errors
     ///
     /// Returns an error if `folder_id` is unknown.
-    pub fn warm_folder_thumbnails(&self, folder_id: &str, max_count: usize) -> Result<usize, String> {
+    pub fn warm_folder_thumbnails(
+        &self,
+        folder_id: &str,
+        max_count: usize,
+    ) -> Result<usize, String> {
         let cap = max_count.clamp(1, 200);
         let records = {
             let guard = self.state.read().expect("catalog state poisoned");
