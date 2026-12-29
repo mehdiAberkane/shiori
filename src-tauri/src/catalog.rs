@@ -1172,12 +1172,11 @@ impl CatalogService {
                 .map_or_else(Vec::new, |arc| arc.as_ref().clone())
         };
         if let Some(store) = &self.metadata_store {
-            let all_meta = store.list_all_metadata();
-            if !all_meta.is_empty() {
+            let custom_covers = store.custom_covers_map();
+            if !custom_covers.is_empty() {
                 let guard = self.state.read().expect("catalog state poisoned");
                 for folder in &mut folders {
-                    if let Some(meta) = all_meta.get(&folder.id)
-                        && let Some(ref custom_id) = meta.custom_cover_image_id
+                    if let Some(custom_id) = custom_covers.get(&folder.id)
                         && guard
                             .images_by_id
                             .contains_key(&CompactImageId::from_str_id(custom_id))
