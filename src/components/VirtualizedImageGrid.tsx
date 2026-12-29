@@ -89,6 +89,7 @@ const ImageCard = memo(function ImageCard({
   onContextMenu,
 }: ImageCardProps) {
   const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
   const imgRef = useCallback((el: HTMLImageElement | null) => {
     if (el && el.complete && el.naturalWidth > 0) {
       setLoaded(true);
@@ -132,16 +133,23 @@ const ImageCard = memo(function ImageCard({
           style={{ backgroundColor: placeholderTintForId(img.id) }}
           className="w-full flex-1 overflow-hidden"
         >
-          <img
-            ref={imgRef}
-            src={getThumbnailUrl(img.id, "grid", img)}
-            alt={img.name}
-            decoding="async"
-            onLoad={() => setLoaded(true)}
-            className={`h-full w-full object-cover transition-opacity duration-150 ${
-              loaded ? "opacity-100" : "opacity-0"
-            }`}
-          />
+          {failed ? (
+            <div className="flex h-full w-full items-center justify-center text-zinc-600">
+              <ImageIcon className="h-6 w-6" aria-hidden="true" />
+            </div>
+          ) : (
+            <img
+              ref={imgRef}
+              src={getThumbnailUrl(img.id, "grid", img)}
+              alt={img.name}
+              decoding="async"
+              onLoad={() => setLoaded(true)}
+              onError={() => setFailed(true)}
+              className={`h-full w-full object-cover transition-opacity duration-150 ${
+                loaded ? "opacity-100" : "opacity-0"
+              }`}
+            />
+          )}
         </div>
         <div className="flex w-full shrink-0 items-center justify-between gap-2 px-2.5 py-2 text-xs">
           <span className="truncate font-medium text-zinc-200">{img.name}</span>
@@ -221,16 +229,20 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
     onSetFolderCover || onSetSeriesCover || onTrashImages,
   );
 
+  const selectedImageIdsRef = useRef(selectedImageIds);
+  selectedImageIdsRef.current = selectedImageIds;
+
   const handleCardContextMenu = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>, img: ImageEntry) => {
       if (!hasContextMenu) return;
       event.preventDefault();
+      const currentSelected = selectedImageIdsRef.current;
       if (
         onSelectImage &&
         !(
-          selectedImageIds &&
-          selectedImageIds.has(img.id) &&
-          selectedImageIds.size > 1
+          currentSelected &&
+          currentSelected.has(img.id) &&
+          currentSelected.size > 1
         )
       ) {
         onSelectImage(
@@ -240,7 +252,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
       }
       setPageMenu({ image: img, x: event.clientX, y: event.clientY });
     },
-    [hasContextMenu, onSelectImage, selectedImageIds],
+    [hasContextMenu, onSelectImage],
   );
 
   const metrics = IMAGE_GRID_METRICS[gridDensity];

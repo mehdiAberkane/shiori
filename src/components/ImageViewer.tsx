@@ -1858,7 +1858,9 @@ export function ImageViewer({
         </button>
       )}
 
-      {thumbnailStripOpen && totalPages > 0 && (
+      {thumbnailStripOpen && totalPages > 0 && (() => {
+        const bookmarkedIndexSet = new Set(sortedBookmarkIndices);
+        return (
         <div
           data-testid="viewer-thumbnail-strip"
           aria-label="Bande de vignettes des pages"
@@ -1872,7 +1874,7 @@ export function ImageViewer({
         >
           {images.map((img, idx) => {
             const isCurrent = idx === pageIndex;
-            const isBookmarked = sortedBookmarkIndices.includes(idx);
+            const isBookmarked = bookmarkedIndexSet.has(idx);
             return (
               <button
                 key={img.id}
@@ -1890,7 +1892,7 @@ export function ImageViewer({
               >
                 <div className="relative w-full flex-1 overflow-hidden bg-zinc-950">
                   <img
-                    src={getThumbnailUrl(img.id, "grid", img)}
+                    src={getThumbnailUrl(img.id, "compact", img)}
                     alt={`Page ${idx + 1}`}
                     loading="lazy"
                     decoding="async"
@@ -1916,7 +1918,8 @@ export function ImageViewer({
             );
           })}
         </div>
-      )}
+        );
+      })()}
 
       <footer
         className={`absolute inset-x-0 bottom-0 z-20 flex items-center gap-3 bg-gradient-to-t from-black/90 via-black/75 to-transparent px-4 py-3 transition-opacity duration-200 ${barsOpacity}`}
