@@ -105,6 +105,7 @@ interface LibrarySidebarProps {
   currentFolderId: string | null;
   selectedFolderIds?: ReadonlySet<string>;
   recentlyOpenedIds?: ReadonlySet<string>;
+  missingChaptersByFolder?: ReadonlyMap<string, number[]>;
   expandedIds: Set<string>;
   onAddLibrary: () => void;
   onSelectLibrary: (libraryId: string) => void;
@@ -152,6 +153,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
   currentFolderId,
   selectedFolderIds,
   recentlyOpenedIds,
+  missingChaptersByFolder,
   expandedIds,
   onAddLibrary,
   onSelectLibrary,
@@ -450,6 +452,7 @@ export const LibrarySidebar = memo(function LibrarySidebar({
               currentFolderId={currentFolderId}
               selectedFolderIds={selectedFolderIds}
               recentlyOpenedIds={recentlyOpenedIds}
+              missingChaptersByFolder={missingChaptersByFolder}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}

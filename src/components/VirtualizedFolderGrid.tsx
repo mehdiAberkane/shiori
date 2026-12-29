@@ -29,6 +29,7 @@ interface VirtualizedFolderGridProps {
   progressByFolder?: Record<string, ReadingProgress>;
   favoriteIds?: ReadonlySet<string>;
   newFolderIds?: ReadonlySet<string>;
+  missingChaptersByFolder?: ReadonlyMap<string, number[]>;
   gridDensity?: GridDensity;
   viewMode?: FolderViewMode;
   scrollKey?: string | null;
@@ -54,6 +55,7 @@ interface FolderCardProps {
   selected: boolean;
   favorite: boolean;
   isNew: boolean;
+  missingChapters?: readonly number[];
   showRelativePath: boolean;
   progress: ReadingProgress | undefined;
   cardHeight: number;
@@ -76,6 +78,7 @@ const FolderCard = memo(function FolderCard({
   selected,
   favorite,
   isNew,
+  missingChapters,
   showRelativePath,
   progress,
   cardHeight,
@@ -405,6 +408,20 @@ const FolderCard = memo(function FolderCard({
           </span>
         )}
 
+        {(!folder.missingPages || folder.missingPages.length === 0) &&
+          missingChapters &&
+          missingChapters.length > 0 && (
+            <span
+              data-testid="folder-missing-chapters-badge"
+              title={`Chapitres manquants : ${formatMissingChaptersList(missingChapters)}`}
+              className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-amber-500/95 px-2 py-0.5 text-[10px] font-semibold text-zinc-950 shadow"
+            >
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              {missingChapters.length}{" "}
+              {missingChapters.length > 1 ? "manquants" : "manquant"}
+            </span>
+          )}
+
         {isContainer && (
           <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-md bg-zinc-950/90 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
             <Folder className="h-3 w-3 text-rose-400" aria-hidden="true" />
@@ -503,6 +520,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   progressByFolder,
   favoriteIds,
   newFolderIds,
+  missingChaptersByFolder,
   gridDensity = "normal",
   viewMode = "grid-md",
   scrollKey = null,
@@ -525,6 +543,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         selected={selectedFolderIds?.has(folder.id) ?? false}
         favorite={favoriteIds?.has(folder.id) ?? false}
         isNew={newFolderIds?.has(folder.id) ?? false}
+        missingChapters={missingChaptersByFolder?.get(folder.id)}
         showRelativePath={showRelativePath}
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
@@ -537,6 +556,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
     ),
     [
       favoriteIds,
+      missingChaptersByFolder,
       newFolderIds,
       onFolderContextMenu,
       onOpenFolder,

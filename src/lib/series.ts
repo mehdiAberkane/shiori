@@ -284,3 +284,24 @@ export function buildReadStatusUndoBatch(
     })),
   };
 }
+
+/**
+ * Computes a map `parentFolderId -> missing chapter numbers` across the entire
+ * folder index so the classic folder grid and tree can display missing-chapter
+ * badges without opening Series view (SHI-166).
+ */
+export function buildMissingChaptersByFolderMap(
+  childrenByParent: ReadonlyMap<string | null, readonly FolderEntry[]>,
+): Map<string, number[]> {
+  const result = new Map<string, number[]>();
+  for (const [parentId, children] of childrenByParent.entries()) {
+    if (parentId === null || children.length < 2) continue;
+    const chapterChildren = children.filter((c) => c.imageCount > 0);
+    if (chapterChildren.length < 2) continue;
+    const missing = detectMissingChapterNumbers(chapterChildren);
+    if (missing.length > 0) {
+      result.set(parentId, missing);
+    }
+  }
+  return result;
+}
