@@ -196,6 +196,7 @@ import {
   setReadingQueue,
   setTagColor,
   subscribeExternalOpenEvents,
+  subscribeFolderImagesUpdatedEvents,
   subscribeFolderLoadProgressEvents,
   subscribeLibraryChangedEvents,
   subscribeScanEvents,
@@ -684,6 +685,53 @@ export function App() {
           loaded: Math.min(event.loaded, event.total),
           total: event.total,
         };
+      });
+    }).then((unlisten) => {
+      if (active) {
+        cleanup = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
+
+  // Apply background image dimension/GIF updates pushed after instant folder open (SHI-131)
+  useEffect(() => {
+    let active = true;
+    let cleanup: (() => void) | null = null;
+    void subscribeFolderImagesUpdatedEvents((event) => {
+      if (!active || currentFolderIdRef.current !== event.folderId) return;
+      if (event.updates.length === 0) return;
+      const patchById = new Map(event.updates.map((u) => [u.id, u]));
+      setImages((prev) => {
+        let changed = false;
+        const next = prev.map((img) => {
+          const patch = patchById.get(img.id);
+          if (!patch) return img;
+          const nextWidth = patch.width ?? img.width;
+          const nextHeight = patch.height ?? img.height;
+          const nextGif =
+            patch.isAnimatedGif !== null ? patch.isAnimatedGif : img.isAnimatedGif;
+          if (
+            nextWidth === img.width &&
+            nextHeight === img.height &&
+            nextGif === img.isAnimatedGif
+          ) {
+            return img;
+          }
+          changed = true;
+          return {
+            ...img,
+            width: nextWidth,
+            height: nextHeight,
+            isAnimatedGif: nextGif,
+          };
+        });
+        return changed ? next : prev;
       });
     }).then((unlisten) => {
       if (active) {
