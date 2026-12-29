@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::archives::read_archive_entry_bytes;
+use crate::archives::{ArchiveReadIntent, read_archive_entry_arc, read_archive_entry_bytes};
 use crate::catalog::{AccessError, CatalogService};
 use crate::thumb_queue::{QueuePriority, ThumbnailQueue};
 use crate::thumbnails::{
@@ -288,7 +288,11 @@ pub fn handle_protocol_request_with_headers(
                 &cancel,
                 || {
                     let variant = if let Some(entry_idx) = record.archive_entry_index {
-                        let raw = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
+                        let raw = read_archive_entry_arc(
+                            &record.absolute_path,
+                            entry_idx,
+                            ArchiveReadIntent::SequentialReading,
+                        )?;
                         if record.width.is_none()
                             && let Some((w, h)) = safe_image_dimensions_from_bytes(&raw)
                         {
@@ -409,7 +413,12 @@ pub fn handle_protocol_request_with_headers(
                 &cancel,
                 || {
                     if let Some(entry_idx) = record.archive_entry_index {
-                        let raw = read_archive_entry_bytes(&record.absolute_path, entry_idx)?;
+                        let intent = if thumb_size == ThumbnailSize::Compact {
+                            ArchiveReadIntent::SingleEntry
+                        } else {
+                            ArchiveReadIntent::SequentialReading
+                        };
+                        let raw = read_archive_entry_arc(&record.absolute_path, entry_idx, intent)?;
                         if record.width.is_none()
                             && let Some((w, h)) = safe_image_dimensions_from_bytes(&raw)
                         {
