@@ -303,11 +303,8 @@ pub fn handle_protocol_request_with_headers(
             ) {
                 Ok((bytes, mime)) => {
                     let len = bytes.len();
-                    notify_thumbnail_written(
-                        catalog.thumbnails_dir(),
-                        len as u64,
-                        catalog.max_thumb_cache_bytes(),
-                    );
+                    // View variants live in the bounded in-memory ViewVariantCache (not on disk),
+                    // so they must never increment the disk thumbnail eviction counter (SHI-139).
                     ProtocolResponse {
                         status: 200,
                         content_type: mime,
