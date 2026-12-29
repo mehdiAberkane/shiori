@@ -1627,6 +1627,7 @@ export function ImageViewer({
                       src={resolveDisplayUrl(img)}
                       alt={`${folderName} — ${img.name}`}
                       decoding="async"
+                      fetchPriority="high"
                       draggable={false}
                       className={
                         isPair
@@ -1650,12 +1651,26 @@ export function ImageViewer({
                   onFrameCountChange={setGifFrameCount}
                   onFrameIndexChange={setGifFrameIndex}
                 />
+              ) : pageIndex !== renderedPageIndex &&
+                currentImage &&
+                !currentImage.isAnimatedGif ? (
+                <img
+                  key={`preview-${currentImage.id}`}
+                  data-testid="viewer-instant-preview"
+                  src={getThumbnailUrl(currentImage.id, "grid", currentImage)}
+                  alt={`${folderName} — ${currentImage.name}`}
+                  decoding="async"
+                  fetchPriority="high"
+                  draggable={false}
+                  className={getImageClassForFit(fitMode)}
+                />
               ) : (
                 <img
                   key={renderedImage.id}
                   src={resolveDisplayUrl(renderedImage)}
                   alt={`${folderName} — ${renderedImage.name}`}
                   decoding="async"
+                  fetchPriority="high"
                   draggable={false}
                   className={getImageClassForFit(fitMode)}
                 />

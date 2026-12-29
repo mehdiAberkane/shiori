@@ -1,6 +1,7 @@
 export interface PrefetchableImage {
   src: string;
   decoding?: string;
+  fetchPriority?: string;
   decode?: () => Promise<void>;
 }
 
@@ -174,7 +175,7 @@ export class ImagePrefetchCache {
         continue;
       }
 
-      this.startDecodeEntry(candidate.url, cost);
+      this.startDecodeEntry(candidate.url, cost, "low");
     }
   }
 
@@ -199,6 +200,7 @@ export class ImagePrefetchCache {
     if (isAnimatedGif || cost > this.maxMemoryBytes) {
       const img = this.factory();
       img.decoding = "async";
+      img.fetchPriority = "high";
       img.src = url;
       if (typeof img.decode === "function") {
         return img.decode().catch(() => {
@@ -215,7 +217,7 @@ export class ImagePrefetchCache {
       this.releaseEntry(oldestKey);
     }
 
-    const record = this.startDecodeEntry(url, cost);
+    const record = this.startDecodeEntry(url, cost, "high");
     return record.decodePromise;
   }
 
@@ -225,9 +227,14 @@ export class ImagePrefetchCache {
     }
   }
 
-  private startDecodeEntry(url: string, bytes: number): CacheRecord {
+  private startDecodeEntry(
+    url: string,
+    bytes: number,
+    priority: "high" | "low" = "low",
+  ): CacheRecord {
     const img = this.factory();
     img.decoding = "async";
+    img.fetchPriority = priority;
     img.src = url;
 
     const record: CacheRecord = {
