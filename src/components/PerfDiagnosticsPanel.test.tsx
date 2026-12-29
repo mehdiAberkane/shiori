@@ -20,7 +20,6 @@ describe("PerfDiagnosticsPanel (SHI-164)", () => {
         cacheStats={{
           fileCount: 300,
           totalBytes: 15 * 1024 * 1024,
-          maxBytes: 2 * 1024 * 1024 * 1024,
         }}
         onRefreshCacheStats={onRefresh}
         onClose={onClose}
