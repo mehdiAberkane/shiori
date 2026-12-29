@@ -1186,6 +1186,21 @@ impl CatalogService {
                 }
             }
         }
+        // Populate immutable `?v=<modified_ms>-<size_bytes>` cover version for every folder (SHI-149).
+        {
+            let guard = self.state.read().expect("catalog state poisoned");
+            for folder in &mut folders {
+                if let Some(ref cover_id) = folder.cover_image_id
+                    && let Some(loc) = guard
+                        .images_by_id
+                        .get(&CompactImageId::from_str_id(cover_id))
+                    && let Some(imgs) = guard.images_by_folder.get(loc.folder_id.as_ref())
+                    && let Some(img) = imgs.get(loc.index)
+                {
+                    folder.cover_version = Some(format!("{}-{}", img.modified_ms, img.size_bytes));
+                }
+            }
+        }
         Ok(folders)
     }
 
@@ -3432,6 +3447,7 @@ fn prepare_scanned_library_state(
             subfolder_count: children_indices[idx].len(),
             total_image_count: total_counts[idx],
             cover_image_id: covers[idx].clone(),
+            cover_version: None,
             added_at_ms: if dir.dir_added_at_ms > 0 {
                 dir.dir_added_at_ms
             } else {
