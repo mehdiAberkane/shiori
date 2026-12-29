@@ -112,6 +112,12 @@ import {
   type SeriesSummary,
 } from "./lib/series";
 import {
+  DEFAULT_THUMB_SCALE,
+  type ThumbnailScaleModeKey,
+  loadThumbnailScales,
+  saveThumbnailScale,
+} from "./lib/thumbnailScale";
+import {
   EMPTY_FOLDER_FILTER,
   type FolderFilterCriteria,
   type SavedFolderFilter,
@@ -376,6 +382,16 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [perfPanelOpen, setPerfPanelOpen] = useState(false);
+  const [thumbnailScales, setThumbnailScales] = useState<
+    Partial<Record<ThumbnailScaleModeKey, number>>
+  >(() => loadThumbnailScales());
+
+  const handleThumbnailScaleChange = useCallback(
+    (mode: ThumbnailScaleModeKey, nextScale: number) => {
+      setThumbnailScales(saveThumbnailScale(mode, nextScale));
+    },
+    [],
+  );
   const [lastFolderOpenMs, setLastFolderOpenMs] = useState<number | null>(null);
   const [lastFolderOpenSource, setLastFolderOpenSource] = useState<
     "cache" | "ipc" | null
@@ -4748,6 +4764,24 @@ export function App() {
             }
             folderViewMode={appSettings.folderViewMode}
             onFolderViewModeChange={handleFolderViewModeChange}
+            thumbnailScale={
+              visibleFolders.length === 0 && images.length > 0
+                ? (thumbnailScales.images ?? DEFAULT_THUMB_SCALE)
+                : (thumbnailScales[appSettings.folderViewMode] ??
+                  DEFAULT_THUMB_SCALE)
+            }
+            onThumbnailScaleChange={
+              visibleFolders.length === 0 && images.length > 0
+                ? (scale) => handleThumbnailScaleChange("images", scale)
+                : appSettings.folderViewMode !== "list" &&
+                    appSettings.folderViewMode !== "compact-folders"
+                  ? (scale) =>
+                      handleThumbnailScaleChange(
+                        appSettings.folderViewMode,
+                        scale,
+                      )
+                  : undefined
+            }
             onHistoryBack={handleHistoryBack}
             onHistoryForward={handleHistoryForward}
             onOpenFolder={handleOpenFolder}
@@ -4868,6 +4902,16 @@ export function App() {
                         missingChaptersByFolder={missingChaptersByFolder}
                         gridDensity={appSettings.gridDensity}
                         viewMode={appSettings.folderViewMode}
+                        thumbnailScale={
+                          thumbnailScales[appSettings.folderViewMode] ??
+                          DEFAULT_THUMB_SCALE
+                        }
+                        onThumbnailScaleChange={(scale) =>
+                          handleThumbnailScaleChange(
+                            appSettings.folderViewMode,
+                            scale,
+                          )
+                        }
                         scrollKey={folderScrollKey}
                         initialScrollTop={initialFolderScrollTop}
                         scrollToIndexRequest={folderScrollToRequest}
@@ -5051,6 +5095,12 @@ export function App() {
                     <VirtualizedImageGrid
                       images={images}
                       gridDensity={appSettings.gridDensity}
+                      thumbnailScale={
+                        thumbnailScales.images ?? DEFAULT_THUMB_SCALE
+                      }
+                      onThumbnailScaleChange={(scale) =>
+                        handleThumbnailScaleChange("images", scale)
+                      }
                       bookmarkedPageIndices={currentBookmarkedPageIndices}
                       selectedImageIds={imageSelection.selectedIds}
                       scrollKey={imageScrollKey}

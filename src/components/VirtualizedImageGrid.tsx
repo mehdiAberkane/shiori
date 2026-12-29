@@ -15,6 +15,13 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  DEFAULT_THUMB_SCALE,
+  scaleCardMetrics,
+  selectThumbnailTierForCard,
+  stepThumbnailScaleFromWheel,
+} from "../lib/thumbnailScale";
+import {
+  type ThumbnailSize,
   cancelPendingThumbs,
   getImageUrl,
   getThumbnailUrl,
@@ -25,6 +32,8 @@ import { VirtualizedGrid } from "./VirtualizedGrid";
 interface VirtualizedImageGridProps {
   images: readonly ImageEntry[];
   gridDensity?: GridDensity;
+  thumbnailScale?: number;
+  onThumbnailScaleChange?: (scale: number) => void;
   bookmarkedPageIndices?: ReadonlySet<number>;
   selectedImageIds?: ReadonlySet<string>;
   scrollKey?: string | null;
@@ -67,6 +76,7 @@ interface ImageCardProps {
   img: ImageEntry;
   index: number;
   cardHeight: number;
+  thumbTier: ThumbnailSize;
   bookmarked: boolean;
   isSelected: boolean;
   onSelectImage?: (
@@ -85,6 +95,7 @@ const ImageCard = memo(function ImageCard({
   img,
   index,
   cardHeight,
+  thumbTier,
   bookmarked,
   isSelected,
   onSelectImage,
@@ -147,7 +158,7 @@ const ImageCard = memo(function ImageCard({
               src={
                 img.extension === "avif"
                   ? getImageUrl(img.id, img)
-                  : getThumbnailUrl(img.id, "grid", img)
+                  : getThumbnailUrl(img.id, thumbTier, img)
               }
               alt={img.name}
               decoding="async"
@@ -199,6 +210,8 @@ const ImageCard = memo(function ImageCard({
 export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   images,
   gridDensity = "normal",
+  thumbnailScale = DEFAULT_THUMB_SCALE,
+  onThumbnailScaleChange,
   bookmarkedPageIndices,
   selectedImageIds,
   scrollKey = null,
@@ -263,7 +276,31 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
     [hasContextMenu, onSelectImage],
   );
 
-  const metrics = IMAGE_GRID_METRICS[gridDensity];
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const scaleRef = useRef(thumbnailScale);
+  scaleRef.current = thumbnailScale;
+
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el || !onThumbnailScaleChange) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      onThumbnailScaleChange(
+        stepThumbnailScaleFromWheel(scaleRef.current, event.deltaY),
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [onThumbnailScaleChange]);
+
+  const metrics = scaleCardMetrics(IMAGE_GRID_METRICS[gridDensity], thumbnailScale);
+  const dpr =
+    typeof window !== "undefined" && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  const thumbTier = selectThumbnailTierForCard(metrics.minCardWidth, dpr);
+
   const renderItem = useCallback(
     (img: ImageEntry, idx: number, cardHeight: number) => (
       <ImageCard
@@ -271,6 +308,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         img={img}
         index={idx}
         cardHeight={cardHeight}
+        thumbTier={thumbTier}
         bookmarked={bookmarkedPageIndices?.has(idx) ?? false}
         isSelected={selectedImageIds?.has(img.id) ?? false}
         onSelectImage={onSelectImage}
@@ -287,6 +325,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
       onQuickCopyImage,
       onSelectImage,
       selectedImageIds,
+      thumbTier,
     ],
   );
 
@@ -323,6 +362,8 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
 
   return (
     <div
+      ref={wrapperRef}
+      data-thumb-scale={thumbnailScale}
       className="h-full"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
