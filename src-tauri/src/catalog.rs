@@ -1191,15 +1191,16 @@ impl CatalogService {
                         self.rescan_library_with_progress(library_id, |_| {})?;
                     return Ok((summary, changed, Vec::new()));
                 };
-                let is_leaf = folders_arc.iter().find(|f| f.id == meta.folder_id).is_some_and(
-                    |f| {
+                let is_leaf = folders_arc
+                    .iter()
+                    .find(|f| f.id == meta.folder_id)
+                    .is_some_and(|f| {
                         f.subfolder_count == 0
                             && !Path::new(&f.name)
                                 .extension()
                                 .and_then(|e| e.to_str())
                                 .is_some_and(is_supported_archive_extension)
-                    },
-                );
+                    });
                 if !is_leaf {
                     drop(guard);
                     drop(_scan_guard);
@@ -1243,8 +1244,10 @@ impl CatalogService {
                 return Ok((summary, changed, Vec::new()));
             };
 
-            let prev_by_name: HashMap<&str, &StoredImage> =
-                prev_imgs.iter().map(|img| (img.name.as_ref(), img)).collect();
+            let prev_by_name: HashMap<&str, &StoredImage> = prev_imgs
+                .iter()
+                .map(|img| (img.name.as_ref(), img))
+                .collect();
             let mut new_images: Vec<StoredImage> = Vec::new();
 
             for entry in read_dir.flatten() {
@@ -1294,8 +1297,7 @@ impl CatalogService {
                 } else {
                     format!("{rel}/{file_name}")
                 };
-                let image_id =
-                    CompactImageId::from_hash_input(&format!("{}:{img_rel}", stored.id));
+                let image_id = CompactImageId::from_hash_input(&format!("{}:{img_rel}", stored.id));
 
                 let reused = prev_by_name.get(file_name).filter(|prev| {
                     prev.size_bytes == size_bytes && prev.modified_ms == modified_ms
@@ -1317,14 +1319,9 @@ impl CatalogService {
 
             new_images.sort_by(|a, b| natural_cmp(&a.name, &b.name));
             let dir_changed = new_images.len() != prev_imgs.len()
-                || new_images
-                    .iter()
-                    .zip(prev_imgs.iter())
-                    .any(|(a, b)| {
-                        a.id != b.id
-                            || a.size_bytes != b.size_bytes
-                            || a.modified_ms != b.modified_ms
-                    });
+                || new_images.iter().zip(prev_imgs.iter()).any(|(a, b)| {
+                    a.id != b.id || a.size_bytes != b.size_bytes || a.modified_ms != b.modified_ms
+                });
             if dir_changed {
                 any_changed = true;
             }
