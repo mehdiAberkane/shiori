@@ -316,6 +316,29 @@ export const LibrarySidebar = memo(function LibrarySidebar({
           ) : (
             libraries.map((lib) => {
               const isSelected = lib.id === selectedLibraryId;
+              const sync = syncStatusByLibrary?.[lib.id];
+              const effectiveState: LibrarySyncState =
+                sync?.state ?? (watchEnabled ? "watching" : "stopped");
+              const tooltip = formatSyncTooltip(
+                effectiveState,
+                sync?.lastSyncMs ?? null,
+                sync?.message,
+              );
+              const dotClass =
+                effectiveState === "syncing"
+                  ? "bg-amber-400 animate-pulse"
+                  : effectiveState === "error"
+                    ? "bg-rose-500"
+                    : effectiveState === "stopped"
+                      ? "bg-zinc-500"
+                      : "bg-emerald-400";
+              const shortSyncTime =
+                sync?.lastSyncMs != null
+                  ? new Date(sync.lastSyncMs).toLocaleTimeString("fr-FR", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : null;
               return (
                 <div
                   key={lib.id}
@@ -328,37 +351,18 @@ export const LibrarySidebar = memo(function LibrarySidebar({
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
+                      title={tooltip}
                       onClick={() => onSelectLibrary(lib.id)}
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="flex items-center gap-1.5">
-                        {(() => {
-                          const sync = syncStatusByLibrary?.[lib.id];
-                          const effectiveState: LibrarySyncState =
-                            sync?.state ?? (watchEnabled ? "watching" : "stopped");
-                          const tooltip = formatSyncTooltip(
-                            effectiveState,
-                            sync?.lastSyncMs ?? null,
-                            sync?.message,
-                          );
-                          const dotClass =
-                            effectiveState === "syncing"
-                              ? "bg-amber-400 animate-pulse"
-                              : effectiveState === "error"
-                                ? "bg-rose-500"
-                                : effectiveState === "stopped"
-                                  ? "bg-zinc-500"
-                                  : "bg-emerald-400";
-                          return (
-                            <span
-                              data-testid={`library-sync-dot-${lib.id}`}
-                              data-sync-state={effectiveState}
-                              title={tooltip}
-                              aria-hidden="true"
-                              className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
-                            />
-                          );
-                        })()}
+                        <span
+                          data-testid={`library-sync-dot-${lib.id}`}
+                          data-sync-state={effectiveState}
+                          title={tooltip}
+                          aria-hidden="true"
+                          className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
+                        />
                         <HardDrive
                           className="h-3.5 w-3.5 shrink-0 text-zinc-400"
                           aria-hidden="true"
@@ -378,11 +382,30 @@ export const LibrarySidebar = memo(function LibrarySidebar({
                       <p className="mt-1 truncate text-xs text-zinc-500">
                         {lib.rootDisplay}
                       </p>
-                      <p className="mt-1.5 text-xs text-zinc-400">
-                        {lib.folderCount} {lib.folderCount > 1 ? "dossiers" : "dossier"} ·{" "}
-                        {lib.imageCount} {lib.imageCount > 1 ? "images" : "image"}
+                      <p className="mt-1.5 flex flex-wrap items-center gap-x-1 text-xs text-zinc-400">
+                        <span>
+                          {lib.folderCount} {lib.folderCount > 1 ? "dossiers" : "dossier"} ·{" "}
+                          {lib.imageCount} {lib.imageCount > 1 ? "images" : "image"}
+                        </span>
+                        {effectiveState === "syncing" ? (
+                          <span
+                            data-testid={`library-sync-time-${lib.id}`}
+                            className="text-amber-300"
+                          >
+                            · Synchro…
+                          </span>
+                        ) : (
+                          shortSyncTime && (
+                            <span
+                              data-testid={`library-sync-time-${lib.id}`}
+                              className="text-zinc-500 tabular-nums"
+                            >
+                              · Synchro {shortSyncTime}
+                            </span>
+                          )
+                        )}
                         {!lib.available && (
-                          <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300">
+                          <span className="ml-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300">
                             Hors ligne
                           </span>
                         )}
