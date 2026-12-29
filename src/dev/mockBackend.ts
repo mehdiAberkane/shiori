@@ -802,6 +802,10 @@ export function mockCancelPendingViews(_keepImageIds: string[]): number {
   return 0;
 }
 
+export function mockCancelPendingThumbs(_keepImageIds: string[]): number {
+  return 0;
+}
+
 export function mockExportReadingDataViaDialog(): BackupSummary {
   return {
     folderCount: Object.keys(mockProgressByFolder).length,

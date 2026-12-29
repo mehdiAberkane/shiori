@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
@@ -13,7 +14,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { getThumbnailUrl } from "../services/backend";
+import { cancelPendingThumbs, getThumbnailUrl } from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
@@ -245,6 +246,32 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
     ],
   );
 
+  const thumbCancelTimerRef = useRef<number | null>(null);
+  const handleVisibleRangeChange = useCallback(
+    (startIndex: number, endIndex: number) => {
+      if (images.length === 0) return;
+      if (thumbCancelTimerRef.current !== null) {
+        window.clearTimeout(thumbCancelTimerRef.current);
+      }
+      thumbCancelTimerRef.current = window.setTimeout(() => {
+        thumbCancelTimerRef.current = null;
+        const visibleIds = images
+          .slice(startIndex, endIndex)
+          .map((img) => img.id);
+        void cancelPendingThumbs(visibleIds);
+      }, 120);
+    },
+    [images],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (thumbCancelTimerRef.current !== null) {
+        window.clearTimeout(thumbCancelTimerRef.current);
+      }
+    };
+  }, []);
+
   const menuSelectedCount =
     pageMenu && selectedImageIds?.has(pageMenu.image.id)
       ? Math.max(1, selectedImageIds.size)
@@ -263,6 +290,7 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
         items={images}
         minCardWidth={metrics.minCardWidth}
         rowHeight={metrics.rowHeight}
+        onVisibleRangeChange={handleVisibleRangeChange}
         gap={metrics.gap}
         defaultColumns={6}
         overscanRows={2}

@@ -148,6 +148,7 @@ import {
   type ThumbnailCacheStats,
   type UpdateInfo,
   addLibrary,
+  cancelPendingThumbs,
   checkForUpdate,
   clearQuickCopyDestination,
   clearThumbnailCache,
@@ -987,6 +988,7 @@ export function App() {
       flushPendingProgress(true);
       flushReadingLog(true);
       const requestSeq = ++folderRequestSeqRef.current;
+      void cancelPendingThumbs([]);
       setErrorMessage(null);
       chapterChangedInViewerRef.current = true;
 
@@ -1047,6 +1049,7 @@ export function App() {
       options?: { recordHistory?: boolean },
     ) => {
       const requestSeq = ++folderRequestSeqRef.current;
+      void cancelPendingThumbs([]);
       const previousFolderId = currentFolderIdRef.current;
       if (
         previousFolderId &&

@@ -96,6 +96,27 @@ pub struct ThumbnailQueue {
     scheduler_cv: Condvar,
     in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
     view_tokens: Mutex<HashMap<String, Vec<CancellationToken>>>,
+    thumb_tokens: Mutex<HashMap<String, Vec<CancellationToken>>>,
+}
+
+/// RAII guard that unregisters a `/thumb` cancellation token when the request completes (SHI-133).
+pub struct ThumbTokenGuard<'a> {
+    queue: &'a ThumbnailQueue,
+    image_id: String,
+    token: CancellationToken,
+}
+
+impl Drop for ThumbTokenGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.queue.thumb_tokens.lock()
+            && let Some(tokens) = map.get_mut(&self.image_id)
+        {
+            tokens.retain(|t| !Arc::ptr_eq(&t.cancelled, &self.token.cancelled));
+            if tokens.is_empty() {
+                map.remove(&self.image_id);
+            }
+        }
+    }
 }
 
 /// RAII guard that unregisters a `/view` cancellation token when the request completes.
@@ -151,6 +172,7 @@ impl ThumbnailQueue {
             scheduler_cv: Condvar::new(),
             in_flight: Mutex::new(HashMap::new()),
             view_tokens: Mutex::new(HashMap::new()),
+            thumb_tokens: Mutex::new(HashMap::new()),
         }
     }
 
@@ -180,6 +202,50 @@ impl ThumbnailQueue {
         let mut cancelled_count = 0usize;
         {
             let map = self.view_tokens.lock().expect("view tokens poisoned");
+            for (img_id, tokens) in map.iter() {
+                if keep_image_ids.iter().any(|keep| keep == img_id) {
+                    continue;
+                }
+                for token in tokens {
+                    if !token.is_cancelled() {
+                        token.cancel();
+                        cancelled_count += 1;
+                    }
+                }
+            }
+        }
+        if cancelled_count > 0 {
+            self.scheduler_cv.notify_all();
+        }
+        cancelled_count
+    }
+
+    /// Registers a cooperative cancellation token for an in-flight `/thumb` request so
+    /// off-screen or abandoned-folder thumbnails can be cancelled on scroll/navigation (SHI-133).
+    #[must_use]
+    pub fn register_thumb_token(&self, image_id: &str) -> (CancellationToken, ThumbTokenGuard<'_>) {
+        let token = CancellationToken::new();
+        {
+            let mut map = self.thumb_tokens.lock().expect("thumb tokens poisoned");
+            map.entry(image_id.to_string())
+                .or_default()
+                .push(token.clone());
+        }
+        let guard = ThumbTokenGuard {
+            queue: self,
+            image_id: image_id.to_string(),
+            token: token.clone(),
+        };
+        (token, guard)
+    }
+
+    /// Cancels all pending `/thumb` requests whose `image_id` is not in `keep_image_ids`,
+    /// waking waiting scheduler threads immediately so abandoned thumbnails never start decoding.
+    #[must_use]
+    pub fn cancel_pending_thumbs_except(&self, keep_image_ids: &[String]) -> usize {
+        let mut cancelled_count = 0usize;
+        {
+            let map = self.thumb_tokens.lock().expect("thumb tokens poisoned");
             for (img_id, tokens) in map.iter() {
                 if keep_image_ids.iter().any(|keep| keep == img_id) {
                     continue;
@@ -791,5 +857,19 @@ mod tests {
             .expect("follower")
             .expect("live follower must retry and succeed");
         assert_eq!(follower_bytes, vec![7, 7]);
+    }
+
+    #[test]
+    fn cancels_pending_thumbnails_except_visible_ids() {
+        let queue = ThumbnailQueue::with_limits(1, DEFAULT_MAX_DECODE_MEMORY_BYTES);
+        let (tok_a, _guard_a) = queue.register_thumb_token("img_a");
+        let (tok_b, _guard_b) = queue.register_thumb_token("img_b");
+        let (tok_c, _guard_c) = queue.register_thumb_token("img_c");
+
+        let cancelled = queue.cancel_pending_thumbs_except(&["img_b".to_string()]);
+        assert_eq!(cancelled, 2);
+        assert!(tok_a.is_cancelled());
+        assert!(!tok_b.is_cancelled());
+        assert!(tok_c.is_cancelled());
     }
 }

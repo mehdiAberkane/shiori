@@ -819,6 +819,25 @@ fn cancel_pending_views(
 }
 
 #[tauri::command]
+async fn cancel_pending_thumbs(
+    catalog: State<'_, Arc<CatalogService>>,
+    keep_image_ids: Vec<String>,
+) -> Result<usize, String> {
+    const MAX_KEEP_IMAGE_IDS: usize = 512;
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bounded = if keep_image_ids.len() > MAX_KEEP_IMAGE_IDS {
+            &keep_image_ids[..MAX_KEEP_IMAGE_IDS]
+        } else {
+            &keep_image_ids
+        };
+        service.thumb_queue().cancel_pending_thumbs_except(bounded)
+    })
+    .await
+    .map_err(|e| format!("cancel pending thumbs task failed: {e}"))
+}
+
+#[tauri::command]
 async fn get_folder_comic_info(
     catalog: State<'_, Arc<CatalogService>>,
     folder_id: String,
@@ -1211,6 +1230,7 @@ pub fn run() {
             promote_temporary_session,
             dismiss_temporary_session,
             cancel_pending_views,
+            cancel_pending_thumbs,
             get_folder_comic_info,
             get_metadata_load_warning,
             restore_latest_metadata_backup,
