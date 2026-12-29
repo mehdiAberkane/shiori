@@ -21,7 +21,17 @@ import {
   getFolderReadingStatus,
 } from "../lib/readingProgress";
 import { formatMissingChaptersList } from "../lib/series";
-import { getThumbnailUrl, listFolderImages } from "../services/backend";
+import {
+  DEFAULT_THUMB_SCALE,
+  scaleCardMetrics,
+  selectThumbnailTierForCard,
+  stepThumbnailScaleFromWheel,
+} from "../lib/thumbnailScale";
+import {
+  type ThumbnailSize,
+  getThumbnailUrl,
+  listFolderImages,
+} from "../services/backend";
 import type {
   FolderEntry,
   FolderViewMode,
@@ -44,6 +54,8 @@ interface VirtualizedFolderGridProps {
   loadFolderPreviewImages?: (folderId: string) => Promise<ImageEntry[]>;
   gridDensity?: GridDensity;
   viewMode?: FolderViewMode;
+  thumbnailScale?: number;
+  onThumbnailScaleChange?: (scale: number) => void;
   scrollKey?: string | null;
   initialScrollTop?: number;
   scrollToIndexRequest?: { index: number; token: number } | null;
@@ -73,6 +85,7 @@ interface FolderCardProps {
   showRelativePath: boolean;
   progress: ReadingProgress | undefined;
   cardHeight: number;
+  thumbTier: ThumbnailSize;
   viewMode: FolderViewMode;
   onSelectFolder?: (
     folder: FolderEntry,
@@ -98,6 +111,7 @@ const FolderCard = memo(function FolderCard({
   showRelativePath,
   progress,
   cardHeight,
+  thumbTier,
   viewMode,
   onSelectFolder,
   onOpenFolder,
@@ -479,7 +493,7 @@ const FolderCard = memo(function FolderCard({
           />
         ) : folder.coverImageId ? (
           <img
-            src={getThumbnailUrl(folder.coverImageId, "grid", folder.coverVersion)}
+            src={getThumbnailUrl(folder.coverImageId, thumbTier, folder.coverVersion)}
             alt={`Couverture de ${folder.name}`}
             decoding="async"
             className="h-full w-full object-cover"
@@ -671,6 +685,8 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   loadFolderPreviewImages,
   gridDensity = "normal",
   viewMode = "grid-md",
+  thumbnailScale = DEFAULT_THUMB_SCALE,
+  onThumbnailScaleChange,
   scrollKey = null,
   initialScrollTop = 0,
   scrollToIndexRequest = null,
@@ -681,7 +697,37 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
   onToggleFavorite,
   onFolderContextMenu,
 }: VirtualizedFolderGridProps) {
-  const metrics = getFolderViewMetrics(viewMode, gridDensity);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const scaleRef = useRef(thumbnailScale);
+  scaleRef.current = thumbnailScale;
+
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el || !onThumbnailScaleChange || viewMode === "list" || viewMode === "compact-folders") {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      onThumbnailScaleChange(
+        stepThumbnailScaleFromWheel(scaleRef.current, event.deltaY),
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [onThumbnailScaleChange, viewMode]);
+
+  const baseMetrics = getFolderViewMetrics(viewMode, gridDensity);
+  const metrics =
+    viewMode === "list" || viewMode === "compact-folders"
+      ? baseMetrics
+      : scaleCardMetrics(baseMetrics, thumbnailScale);
+  const dpr =
+    typeof window !== "undefined" && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  const thumbTier = selectThumbnailTierForCard(metrics.minCardWidth, dpr);
+
   const renderItem = useCallback(
     (folder: FolderEntry, _index: number, cardHeight: number) => (
       <FolderCard
@@ -697,6 +743,7 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
         showRelativePath={showRelativePath}
         progress={progressByFolder?.[folder.id]}
         cardHeight={cardHeight}
+        thumbTier={thumbTier}
         viewMode={viewMode}
         onSelectFolder={onSelectFolder}
         onOpenFolder={onOpenFolder}
@@ -718,12 +765,15 @@ export const VirtualizedFolderGrid = memo(function VirtualizedFolderGrid({
       selectedFolderId,
       selectedFolderIds,
       showRelativePath,
+      thumbTier,
       viewMode,
     ],
   );
 
   return (
     <div
+      ref={wrapperRef}
+      data-thumb-scale={thumbnailScale}
       className="h-full w-full"
       onClick={() => {
         onClearSelection?.();

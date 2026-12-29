@@ -22,6 +22,11 @@ import {
   hasActiveFolderFilter,
 } from "../lib/folderFilters";
 import { FOLDER_VIEW_MODE_OPTIONS } from "../lib/folderViewModes";
+import {
+  DEFAULT_THUMB_SCALE,
+  MAX_THUMB_SCALE,
+  MIN_THUMB_SCALE,
+} from "../lib/thumbnailScale";
 import type { FolderEntry, FolderViewMode } from "../types/catalog";
 
 interface ExplorerToolbarProps {
@@ -45,6 +50,8 @@ interface ExplorerToolbarProps {
   canOpenRandom?: boolean;
   folderViewMode?: FolderViewMode;
   onFolderViewModeChange?: (mode: FolderViewMode) => void;
+  thumbnailScale?: number;
+  onThumbnailScaleChange?: (scale: number) => void;
   onHistoryBack: () => void;
   onHistoryForward: () => void;
   onOpenFolder: (folder: FolderEntry) => void;
@@ -78,6 +85,8 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
   canOpenRandom = false,
   folderViewMode = "grid-md",
   onFolderViewModeChange,
+  thumbnailScale = DEFAULT_THUMB_SCALE,
+  onThumbnailScaleChange,
   onHistoryBack,
   onHistoryForward,
   onOpenFolder,
@@ -296,6 +305,27 @@ export const ExplorerToolbar = memo(function ExplorerToolbar({
               </option>
             ))}
           </select>
+        )}
+
+        {onThumbnailScaleChange && (
+          <label
+            title="Taille des vignettes (Ctrl + molette sur la grille)"
+            className="hidden items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-300 md:inline-flex"
+          >
+            <input
+              type="range"
+              aria-label="Taille des vignettes"
+              min={MIN_THUMB_SCALE}
+              max={MAX_THUMB_SCALE}
+              step={0.05}
+              value={thumbnailScale}
+              onChange={(e) => onThumbnailScaleChange(Number(e.target.value))}
+              className="h-1 w-20 cursor-pointer accent-rose-500"
+            />
+            <span className="w-8 text-right tabular-nums text-zinc-400">
+              {Math.round(thumbnailScale * 100)}%
+            </span>
+          </label>
         )}
 
         {onCombinedFilterChange && (
