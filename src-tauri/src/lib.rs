@@ -848,6 +848,20 @@ async fn cancel_pending_thumbs(
 }
 
 #[tauri::command]
+async fn warm_folder_thumbnails(
+    catalog: State<'_, Arc<CatalogService>>,
+    folder_id: String,
+    max_count: Option<usize>,
+) -> Result<usize, String> {
+    let service = Arc::clone(&catalog);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.warm_folder_thumbnails(&folder_id, max_count.unwrap_or(64))
+    })
+    .await
+    .map_err(|e| format!("warm folder thumbnails task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn get_folder_comic_info(
     catalog: State<'_, Arc<CatalogService>>,
     folder_id: String,
@@ -1241,6 +1255,7 @@ pub fn run() {
             dismiss_temporary_session,
             cancel_pending_views,
             cancel_pending_thumbs,
+            warm_folder_thumbnails,
             get_folder_comic_info,
             get_metadata_load_warning,
             restore_latest_metadata_backup,
