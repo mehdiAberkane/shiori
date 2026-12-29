@@ -8,18 +8,23 @@ import {
 } from "react";
 import {
   Bookmark,
+  Columns2,
   Film,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
+  Rows3,
   Trash2,
   Zap,
 } from "lucide-react";
+import { isWideDoublePage } from "../lib/justifiedLayout";
 import {
   cancelPendingThumbs,
   getImageUrl,
   getThumbnailUrl,
 } from "../services/backend";
 import type { GridDensity, ImageEntry } from "../types/catalog";
+import { JustifiedImageGrid } from "./JustifiedImageGrid";
 import { VirtualizedGrid } from "./VirtualizedGrid";
 
 interface VirtualizedImageGridProps {
@@ -178,6 +183,16 @@ const ImageCard = memo(function ImageCard({
           <Bookmark className="h-3.5 w-3.5 fill-amber-400" aria-hidden="true" />
         </span>
       )}
+      {isWideDoublePage(img) && (
+        <span
+          data-testid="page-wide-badge"
+          title="Double page / image large"
+          className="pointer-events-none absolute right-1.5 bottom-10 inline-flex items-center gap-0.5 rounded bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow"
+        >
+          <Columns2 className="h-3 w-3" aria-hidden="true" />
+          2P
+        </span>
+      )}
       {onQuickCopyImage && (
         <button
           type="button"
@@ -213,11 +228,30 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
   onSetSeriesCover,
   onTrashImages,
 }: VirtualizedImageGridProps) {
+  const [justifiedMode, setJustifiedMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("shiori:image-grid-layout") === "justified";
+    } catch {
+      return false;
+    }
+  });
   const [pageMenu, setPageMenu] = useState<{
     image: ImageEntry;
     x: number;
     y: number;
   } | null>(null);
+
+  const handleSetJustifiedMode = useCallback((next: boolean) => {
+    setJustifiedMode(next);
+    try {
+      window.localStorage.setItem(
+        "shiori:image-grid-layout",
+        next ? "justified" : "grid",
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!pageMenu) return;
@@ -323,29 +357,84 @@ export const VirtualizedImageGrid = memo(function VirtualizedImageGrid({
 
   return (
     <div
-      className="h-full"
+      className="flex h-full flex-col"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClearSelection?.();
         }
       }}
     >
-      <VirtualizedGrid
-        items={images}
-        minCardWidth={metrics.minCardWidth}
-        rowHeight={metrics.rowHeight}
-        onVisibleRangeChange={handleVisibleRangeChange}
-        gap={metrics.gap}
-        defaultColumns={6}
-        overscanRows={2}
-        testId="virtualized-image-grid"
-        className="h-full overflow-y-auto px-6 pb-4"
-        scrollKey={scrollKey}
-        initialScrollTop={initialScrollTop}
-        scrollToIndexRequest={scrollToIndexRequest}
-        onScrollTopChange={onScrollTopChange}
-        renderItem={renderItem}
-      />
+      {images.length > 0 && (
+        <div className="flex shrink-0 items-center justify-end gap-1.5 px-6 pb-2 text-xs">
+          <div
+            role="group"
+            aria-label="Mode d'affichage des pages"
+            className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={!justifiedMode}
+              onClick={() => handleSetJustifiedMode(false)}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                !justifiedMode
+                  ? "bg-rose-600 text-white"
+                  : "text-zinc-300 hover:text-white"
+              }`}
+            >
+              <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+              Grille
+            </button>
+            <button
+              type="button"
+              aria-pressed={justifiedMode}
+              onClick={() => handleSetJustifiedMode(true)}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                justifiedMode
+                  ? "bg-rose-600 text-white"
+                  : "text-zinc-300 hover:text-white"
+              }`}
+            >
+              <Rows3 className="h-3 w-3" aria-hidden="true" />
+              Proportions
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        {justifiedMode ? (
+          <JustifiedImageGrid
+            items={images.map((image, originalIndex) => ({
+              image,
+              originalIndex,
+            }))}
+            targetRowHeight={metrics.rowHeight}
+            gap={metrics.gap}
+            bookmarkedPageIndices={bookmarkedPageIndices}
+            selectedImageIds={selectedImageIds}
+            onSelectImage={onSelectImage}
+            onOpenPage={onOpenPage}
+            onQuickCopyImage={onQuickCopyImage}
+            onContextMenu={hasContextMenu ? handleCardContextMenu : undefined}
+          />
+        ) : (
+          <VirtualizedGrid
+            items={images}
+            minCardWidth={metrics.minCardWidth}
+            rowHeight={metrics.rowHeight}
+            onVisibleRangeChange={handleVisibleRangeChange}
+            gap={metrics.gap}
+            defaultColumns={6}
+            overscanRows={2}
+            testId="virtualized-image-grid"
+            className="h-full overflow-y-auto px-6 pb-4"
+            scrollKey={scrollKey}
+            initialScrollTop={initialScrollTop}
+            scrollToIndexRequest={scrollToIndexRequest}
+            onScrollTopChange={onScrollTopChange}
+            renderItem={renderItem}
+          />
+        )}
+      </div>
       {pageMenu && (
         <div
           role="menu"
