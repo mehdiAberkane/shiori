@@ -31,6 +31,7 @@ const STATIC_SHORTCUT_GROUPS: ReadonlyArray<{
     title: "Dossiers & Favoris",
     items: [
       { keys: "Ctrl + D", label: "Ajouter / retirer le dossier courant des favoris" },
+      { keys: "Espace", label: "Aperçu rapide de l'image ou du dossier sélectionné" },
       { keys: "Ctrl + C / X / V", label: "Copier, couper et coller le dossier courant" },
       { keys: "Clic droit", label: "Menu contextuel du dossier (renommer, exporter, corbeille)" },
     ],

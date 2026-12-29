@@ -92,6 +92,10 @@ import {
   LibrarySidebar,
   type LibrarySyncStatus,
 } from "./components/LibrarySidebar";
+import {
+  QuickLookOverlay,
+  type QuickLookState,
+} from "./components/QuickLookOverlay";
 import { SeriesView } from "./components/SeriesView";
 import {
   MAX_PAGE_DWELL_MS,
@@ -376,6 +380,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [perfPanelOpen, setPerfPanelOpen] = useState(false);
+  const [quickLook, setQuickLook] = useState<QuickLookState | null>(null);
   const [lastFolderOpenMs, setLastFolderOpenMs] = useState<number | null>(null);
   const [lastFolderOpenSource, setLastFolderOpenSource] = useState<
     "cache" | "ipc" | null
@@ -2698,6 +2703,42 @@ export function App() {
         }
         return;
       }
+      if (quickLook !== null) {
+        return;
+      }
+      if (
+        event.key === " " &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
+        if (imageSelection.selectedIds.size > 0 && images.length > 0) {
+          const anchor =
+            imageSelection.anchorId &&
+            imageSelection.selectedIds.has(imageSelection.anchorId)
+              ? imageSelection.anchorId
+              : Array.from(imageSelection.selectedIds)[0];
+          const idx = images.findIndex((img) => img.id === anchor);
+          if (idx !== -1) {
+            event.preventDefault();
+            setQuickLook({ kind: "image", index: idx });
+            return;
+          }
+        }
+        if (folderSelection.selectedIds.size > 0 && visibleFolders.length > 0) {
+          const anchor =
+            folderSelection.anchorId &&
+            folderSelection.selectedIds.has(folderSelection.anchorId)
+              ? folderSelection.anchorId
+              : Array.from(folderSelection.selectedIds)[0];
+          const idx = visibleFolders.findIndex((f) => f.id === anchor);
+          if (idx !== -1) {
+            event.preventDefault();
+            setQuickLook({ kind: "folder", index: idx });
+            return;
+          }
+        }
+      }
       if (event.key === "Escape") {
         if (
           folderSelection.selectedIds.size > 0 ||
@@ -2756,13 +2797,17 @@ export function App() {
   }, [
     canTrashCurrentImages,
     duplicatesOpen,
+    folderSelection.anchorId,
     folderSelection.selectedIds,
     homeOpen,
+    imageSelection.anchorId,
     imageSelection.selectedIds,
     images,
     isAnyModalOpen,
+    quickLook,
     seriesOpen,
     statsOpen,
+    visibleFolders,
     viewerPageIndex,
     visibleFolderIds,
     visibleImageIds,
@@ -5282,6 +5327,15 @@ export function App() {
           onNextChapter={
             effectiveNextChapter ? handleViewerNextChapter : undefined
           }
+        />
+      )}
+      {quickLook !== null && viewerPageIndex === null && (
+        <QuickLookOverlay
+          state={quickLook}
+          images={images}
+          folders={visibleFolders}
+          onChangeState={setQuickLook}
+          onClose={() => setQuickLook(null)}
         />
       )}
       {perfPanelOpen && (
