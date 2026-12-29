@@ -19,6 +19,7 @@ export type ViewerKeyAction =
   | "toggle-bookmark"
   | "quick-copy"
   | "toggle-comfort-panel"
+  | "toggle-image-info"
   | "toggle-margin-crop"
   | "toggle-night-mode"
   | "fit-contain"
@@ -81,6 +82,9 @@ export function resolveViewerKeyAction(
     case "c":
     case "C":
       return "toggle-comfort-panel";
+    case "i":
+    case "I":
+      return "toggle-image-info";
     case "m":
     case "M":
       return "toggle-margin-crop";

@@ -1,9 +1,41 @@
+import type { CSSProperties } from "react";
+import { selectViewWidthTier } from "../services/backend";
+import type { ImageScalingFilter } from "../types/catalog";
 import type { ReadingMode } from "./readingModes";
 import type { FitMode } from "./viewerKeys";
 
 export interface DisplayDimensionHint {
   width?: number | null;
   height?: number | null;
+}
+
+export interface ServedImageTierInfo {
+  kind: "original" | "variant";
+  tierWidthPx: number | null;
+  reason: "actual" | "gif" | "fits-tier" | "downscaled";
+}
+
+export function scalingFilterToCssImageRendering(
+  filter: ImageScalingFilter,
+): CSSProperties["imageRendering"] {
+  switch (filter) {
+    case "crisp":
+      return "crisp-edges";
+    case "pixelated":
+      return "pixelated";
+    case "smooth":
+    default:
+      return "auto";
+  }
+}
+
+export function formatImageFileSize(sizeBytes: number): string {
+  if (!Number.isFinite(sizeBytes) || sizeBytes < 0) return "0 o";
+  if (sizeBytes < 1024) return `${Math.round(sizeBytes)} o`;
+  if (sizeBytes < 1024 * 1024) {
+    return `${(sizeBytes / 1024).toFixed(1).replace(".", ",")} Ko`;
+  }
+  return `${(sizeBytes / (1024 * 1024)).toFixed(2).replace(".", ",")} Mo`;
 }
 
 /**
@@ -51,4 +83,38 @@ export function computeTargetDisplayWidth(
   }
   // `contain`: bounded by both available width and available height
   return Math.max(1, Math.min(maxPhysicalWidth, heightBoundedPhysicalWidth));
+}
+
+/**
+ * Determines whether the viewer is serving the original file or a resized `/view`
+ * tier for the given image and viewport state (SHI-162).
+ */
+export function describeServedImageTier(
+  entry: DisplayDimensionHint & { isAnimatedGif?: boolean },
+  fitMode: FitMode,
+  readingMode: ReadingMode,
+  viewportCssWidth: number,
+  viewportCssHeight: number,
+  devicePixelRatio: number,
+): ServedImageTierInfo {
+  if (entry.isAnimatedGif) {
+    return { kind: "original", tierWidthPx: null, reason: "gif" };
+  }
+  if (fitMode === "actual") {
+    return { kind: "original", tierWidthPx: null, reason: "actual" };
+  }
+  const targetWidth = computeTargetDisplayWidth(
+    entry,
+    fitMode,
+    readingMode,
+    viewportCssWidth,
+    viewportCssHeight,
+    devicePixelRatio,
+  );
+  const tierWidthPx = selectViewWidthTier(targetWidth);
+  const imgW = entry.width ?? 0;
+  if (imgW > 0 && imgW <= tierWidthPx) {
+    return { kind: "original", tierWidthPx, reason: "fits-tier" };
+  }
+  return { kind: "variant", tierWidthPx, reason: "downscaled" };
 }

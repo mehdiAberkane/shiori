@@ -314,6 +314,7 @@ export function App() {
     readingDirection: AppSettings["defaultReadingDirection"];
     fitMode: AppSettings["defaultFitMode"];
     isolateCover: boolean;
+    scalingFilter: "smooth" | "crisp" | "pixelated";
   } | null>(null);
   const [temporarySession, setTemporarySession] =
     useState<ExternalOpenEvent | null>(null);
@@ -4202,6 +4203,10 @@ export function App() {
         sameSeriesSession?.isolateCover ??
         activeSeriesReadingPrefs?.isolateCover ??
         appSettings.isolateCover,
+      scalingFilter:
+        sameSeriesSession?.scalingFilter ??
+        activeSeriesReadingPrefs?.scalingFilter ??
+        ("smooth" as const),
     };
   }, [
     activeSeriesPreferenceFolderId,
@@ -4244,7 +4249,8 @@ export function App() {
         session.readingMode !== baseline.readingMode ||
         session.readingDirection !== baseline.readingDirection ||
         session.fitMode !== baseline.fitMode ||
-        session.isolateCover !== baseline.isolateCover;
+        session.isolateCover !== baseline.isolateCover ||
+        session.scalingFilter !== baseline.scalingFilter;
       if (!changed) {
         return;
       }
@@ -4253,6 +4259,7 @@ export function App() {
         readingDirection: session.readingDirection,
         fitMode: session.fitMode,
         isolateCover: session.isolateCover,
+        scalingFilter: session.scalingFilter,
       };
       viewerInitialSeriesPrefsRef.current = {
         seriesFolderId: seriesId,
@@ -5240,6 +5247,7 @@ export function App() {
           defaultReadingDirection={resolvedViewerDefaults.readingDirection}
           defaultFitMode={resolvedViewerDefaults.fitMode}
           defaultIsolateCover={resolvedViewerDefaults.isolateCover}
+          defaultScalingFilter={resolvedViewerDefaults.scalingFilter}
           defaultOpenFullscreen={appSettings.openViewerFullscreen}
           clickZonesEnabled={appSettings.clickZonesEnabled ?? true}
           clickZoneWidthPercent={appSettings.clickZoneWidthPercent ?? 30}
