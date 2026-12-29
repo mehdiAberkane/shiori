@@ -1575,6 +1575,14 @@ impl CatalogService {
             return;
         }
 
+        let Some(first_item) = work_items.first() else {
+            return;
+        };
+        let parent_dir = first_item.path.parent().map(Path::to_path_buf);
+        let dir_chain_ok = parent_dir
+            .as_deref()
+            .is_some_and(|dir| verify_dir_chain_under_root(dir, &first_item.library_root).is_ok());
+
         let _prio_guard = crate::cpu_budget::BackgroundThreadPriorityGuard::enter(
             crate::cpu_budget::WorkerPriority::BelowNormal,
         );
@@ -1600,8 +1608,13 @@ impl CatalogService {
             let results: Vec<EnrichResult> = slice
                 .par_iter()
                 .map(|item| {
-                    let ok_regular =
-                        verify_regular_file_under_root(&item.path, &item.library_root).is_ok();
+                    let ok_regular = if dir_chain_ok {
+                        parent_dir.as_deref().is_some_and(|dir| {
+                            verify_regular_file_in_verified_dir(&item.path, dir).is_ok()
+                        })
+                    } else {
+                        verify_regular_file_under_root(&item.path, &item.library_root).is_ok()
+                    };
                     if !ok_regular {
                         return EnrichResult {
                             id: item.id.clone(),
@@ -4327,17 +4340,26 @@ fn is_reparse_point(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn verify_regular_file_under_root(file_path: &Path, root: &Path) -> Result<(), AccessError> {
-    if !file_path.starts_with(root) {
+#[cfg(test)]
+static SYMLINK_METADATA_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+fn checked_symlink_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
+    #[cfg(test)]
+    SYMLINK_METADATA_CALLS.fetch_add(1, Ordering::Relaxed);
+    fs::symlink_metadata(path)
+}
+
+/// Verifies that `dir_path` is strictly inside `root` (or equal to `root`) and that no
+/// directory component from `root` to `dir_path` is a symlink/junction (SHI-141).
+fn verify_dir_chain_under_root(dir_path: &Path, root: &Path) -> Result<(), AccessError> {
+    if !dir_path.starts_with(root) {
         return Err(AccessError::Forbidden);
     }
-
-    // Verify no component between root and file_path was swapped with a symlink/junction
-    let rel = file_path
+    let rel = dir_path
         .strip_prefix(root)
         .map_err(|_| AccessError::Forbidden)?;
     let mut cursor = root.to_path_buf();
-    let root_meta = fs::symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
+    let root_meta = checked_symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
     if is_reparse_point(&root_meta) || !root_meta.is_dir() {
         return Err(AccessError::Forbidden);
     }
@@ -4347,14 +4369,68 @@ fn verify_regular_file_under_root(file_path: &Path, root: &Path) -> Result<(), A
             Component::Normal(part) => cursor.push(part),
             _ => return Err(AccessError::Forbidden),
         }
-        let meta = fs::symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
-        if is_reparse_point(&meta) {
+        let meta = checked_symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
+        if is_reparse_point(&meta) || !meta.is_dir() {
             return Err(AccessError::Forbidden);
         }
     }
+    Ok(())
+}
 
-    let final_meta = fs::symlink_metadata(file_path).map_err(|_| AccessError::NotFound)?;
-    if !final_meta.is_file() || is_reparse_point(&final_meta) {
+/// Verifies a single regular file directly inside an already-verified directory `verified_dir`
+/// using a single `symlink_metadata` syscall (SHI-141).
+fn verify_regular_file_in_verified_dir(
+    file_path: &Path,
+    verified_dir: &Path,
+) -> Result<(), AccessError> {
+    let rel = file_path
+        .strip_prefix(verified_dir)
+        .map_err(|_| AccessError::Forbidden)?;
+    let mut comps = rel.components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => return Err(AccessError::Forbidden),
+    }
+    let meta = checked_symlink_metadata(file_path).map_err(|_| AccessError::NotFound)?;
+    if !meta.is_file() || is_reparse_point(&meta) {
+        return Err(AccessError::Forbidden);
+    }
+    Ok(())
+}
+
+fn verify_regular_file_under_root(file_path: &Path, root: &Path) -> Result<(), AccessError> {
+    if !file_path.starts_with(root) {
+        return Err(AccessError::Forbidden);
+    }
+
+    // Verify no component between root and file_path was swapped with a symlink/junction,
+    // without re-statting the final file component twice (SHI-141).
+    let rel = file_path
+        .strip_prefix(root)
+        .map_err(|_| AccessError::Forbidden)?;
+    let mut cursor = root.to_path_buf();
+    let root_meta = checked_symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
+    if is_reparse_point(&root_meta) || !root_meta.is_dir() {
+        return Err(AccessError::Forbidden);
+    }
+
+    let mut last_meta: Option<fs::Metadata> = None;
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => cursor.push(part),
+            _ => return Err(AccessError::Forbidden),
+        }
+        let meta = checked_symlink_metadata(&cursor).map_err(|_| AccessError::NotFound)?;
+        if is_reparse_point(&meta) {
+            return Err(AccessError::Forbidden);
+        }
+        last_meta = Some(meta);
+    }
+
+    let Some(final_meta) = last_meta else {
+        return Err(AccessError::Forbidden);
+    };
+    if !final_meta.is_file() {
         return Err(AccessError::Forbidden);
     }
 
@@ -6942,5 +7018,35 @@ mod tests {
         assert!(!needs_enrich2);
         assert!(snap2[0].width.is_some());
         assert_eq!(snap2[1].width, None);
+    }
+
+    #[test]
+    fn verify_dir_chain_once_reduces_symlink_metadata_calls() {
+        let root = tempdir().expect("root");
+        let deep = root.path().join("a").join("b").join("c");
+        fs::create_dir_all(&deep).expect("mkdir");
+        let files: Vec<PathBuf> = (0..10)
+            .map(|i| {
+                let p = deep.join(format!("{i:02}.png"));
+                write_tiny_png(&p);
+                p
+            })
+            .collect();
+
+        // Single-file check: root + 3 dirs + file = 5 calls (no double final stat)
+        SYMLINK_METADATA_CALLS.store(0, Ordering::Relaxed);
+        verify_regular_file_under_root(&files[0], root.path()).expect("valid");
+        let single_calls = SYMLINK_METADATA_CALLS.load(Ordering::Relaxed);
+        assert_eq!(single_calls, 5);
+
+        // Batch check: verify dir chain once (4 calls) + 1 call per file (10) = 14 calls total
+        // instead of 10 * 5 = 50 calls.
+        SYMLINK_METADATA_CALLS.store(0, Ordering::Relaxed);
+        verify_dir_chain_under_root(&deep, root.path()).expect("dir chain");
+        for f in &files {
+            verify_regular_file_in_verified_dir(f, &deep).expect("file");
+        }
+        let batch_calls = SYMLINK_METADATA_CALLS.load(Ordering::Relaxed);
+        assert_eq!(batch_calls, 14);
     }
 }
