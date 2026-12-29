@@ -485,6 +485,58 @@ export function ImageViewer({
     onClose();
   }, [isFullscreen, onClose]);
 
+  // Stable viewport size used to pick `/view` width tiers (SHI-137).
+  // When opening directly in fullscreen, start with screen dimensions so the first page
+  // and its prefetched neighbors immediately request the fullscreen tier instead of 1280px.
+  const [viewportSize, setViewportSize] = useState(() => {
+    if (typeof window === "undefined") {
+      return { width: 1920, height: 1080, dpr: 1 };
+    }
+    const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    if (defaultOpenFullscreen && window.screen?.width > 0 && window.screen?.height > 0) {
+      return {
+        width: Math.max(window.innerWidth || 0, window.screen.width),
+        height: Math.max(window.innerHeight || 0, window.screen.height),
+        dpr,
+      };
+    }
+    return {
+      width: window.innerWidth > 0 ? window.innerWidth : 1920,
+      height: window.innerHeight > 0 ? window.innerHeight : 1080,
+      dpr,
+    };
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let timer: number | null = null;
+    const onResize = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        const nextWidth = window.innerWidth > 0 ? window.innerWidth : 1920;
+        const nextHeight = window.innerHeight > 0 ? window.innerHeight : 1080;
+        const nextDpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+        setViewportSize((prev) =>
+          prev.width === nextWidth &&
+          prev.height === nextHeight &&
+          prev.dpr === nextDpr
+            ? prev
+            : { width: nextWidth, height: nextHeight, dpr: nextDpr },
+        );
+      }, 120);
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, []);
+
   // Actual rendered display width in physical pixels for the current fit/reading mode.
   // In `actual` (1:1) mode or for animated GIFs, always serve the original image.
   const resolveDisplayUrl = useCallback(
@@ -492,29 +544,17 @@ export function ImageViewer({
       if (fitMode === "actual" || entry.isAnimatedGif) {
         return getImageUrl(entry.id, entry);
       }
-      const viewportCssWidth =
-        typeof window !== "undefined" && window.innerWidth > 0
-          ? window.innerWidth
-          : 1920;
-      const viewportCssHeight =
-        typeof window !== "undefined" && window.innerHeight > 0
-          ? window.innerHeight
-          : 1080;
-      const dpr =
-        typeof window !== "undefined" && window.devicePixelRatio > 0
-          ? window.devicePixelRatio
-          : 1;
       const targetWidth = computeTargetDisplayWidth(
         entry,
         fitMode,
         readingMode,
-        viewportCssWidth,
-        viewportCssHeight,
-        dpr,
+        viewportSize.width,
+        viewportSize.height,
+        viewportSize.dpr,
       );
       return getViewImageUrl(entry.id, targetWidth, entry);
     },
-    [fitMode, readingMode],
+    [fitMode, readingMode, viewportSize],
   );
 
   // Cancel abandoned `/view` prefetch generations when the viewer closes or switches folders
@@ -574,12 +614,14 @@ export function ImageViewer({
     const combined = [...activeIndices, ...neighborIndices];
 
     const candidates: PrefetchCandidate[] = [];
+    const keepIds: string[] = [];
     const seen = new Set<number>();
     for (const idx of combined) {
       if (seen.has(idx)) continue;
       seen.add(idx);
       const entry = images[idx];
       if (!entry) continue;
+      keepIds.push(entry.id);
       candidates.push({
         url: resolveDisplayUrl(entry),
         estimatedBytes: estimateDecodedImageBytes(
@@ -592,6 +634,14 @@ export function ImageViewer({
     }
 
     cache.syncWindow(candidates);
+
+    // Cancel any abandoned `/view` decodes outside the active + prefetch window (SHI-137).
+    const cancelTimer = window.setTimeout(() => {
+      void cancelPendingViews(keepIds).catch(() => {});
+    }, 80);
+    return () => {
+      window.clearTimeout(cancelTimer);
+    };
   }, [
     cache,
     currentSpread,
