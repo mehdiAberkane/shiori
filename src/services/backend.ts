@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   mockAddLibrary,
+  mockCancelPendingThumbs,
   mockCancelPendingViews,
   mockCheckForUpdate,
   mockClearQuickCopyDestination,
@@ -638,6 +639,15 @@ export async function cancelPendingViews(
     return mockCancelPendingViews(keepImageIds);
   }
   return invoke<number>("cancel_pending_views", { keepImageIds });
+}
+
+export async function cancelPendingThumbs(
+  keepImageIds: string[],
+): Promise<number> {
+  if (!isTauri()) {
+    return mockCancelPendingThumbs(keepImageIds);
+  }
+  return invoke<number>("cancel_pending_thumbs", { keepImageIds });
 }
 
 export async function exportReadingDataViaDialog(): Promise<BackupSummary | null> {

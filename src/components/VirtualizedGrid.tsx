@@ -22,6 +22,7 @@ export interface VirtualizedGridProps<T> {
   initialScrollTop?: number;
   scrollToIndexRequest?: { index: number; token: number } | null;
   onScrollTopChange?: (scrollTop: number) => void;
+  onVisibleRangeChange?: (startIndex: number, endIndex: number) => void;
   renderItem: (item: T, index: number, cardHeight: number) => ReactNode;
 }
 
@@ -62,6 +63,7 @@ export function VirtualizedGrid<T>({
   initialScrollTop = 0,
   scrollToIndexRequest = null,
   onScrollTopChange,
+  onVisibleRangeChange,
   renderItem,
 }: VirtualizedGridProps<T>) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -185,6 +187,15 @@ export function VirtualizedGrid<T>({
     () => items.slice(windowSlice.startIndex, windowSlice.endIndex),
     [items, windowSlice.startIndex, windowSlice.endIndex],
   );
+
+  const onVisibleRangeChangeRef = useRef(onVisibleRangeChange);
+  onVisibleRangeChangeRef.current = onVisibleRangeChange;
+  useEffect(() => {
+    onVisibleRangeChangeRef.current?.(
+      windowSlice.startIndex,
+      windowSlice.endIndex,
+    );
+  }, [windowSlice.startIndex, windowSlice.endIndex]);
 
   const cardHeight = Math.max(40, rowHeight - gap);
 

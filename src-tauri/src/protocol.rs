@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::archives::read_archive_entry_bytes;
 use crate::catalog::{AccessError, CatalogService};
-use crate::thumb_queue::{CancellationToken, ThumbnailQueue};
+use crate::thumb_queue::ThumbnailQueue;
 use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
     generate_view_variant_from_bytes, get_or_create_thumbnail_from_bytes,
@@ -393,7 +393,8 @@ pub fn handle_protocol_request_with_headers(
             }
 
             let estimated_bytes = ThumbnailQueue::estimate_decode_memory(record.size_bytes);
-            let cancel = CancellationToken::new();
+            let (cancel, _thumb_guard) =
+                catalog.thumb_queue().register_thumb_token(&record.image_id);
 
             match catalog.thumb_queue().run_deduplicated(
                 &cache_key,
