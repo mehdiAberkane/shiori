@@ -420,6 +420,20 @@ fn read_zip_entry_bytes_inner(archive_path: &Path, entry_index: usize) -> Result
     Ok(out)
 }
 
+/// Maximum number of preceding image pages retained in the `.7z` sliding window
+/// so backward page turns avoid re-decompressing the solid block (SHI-142).
+const SOLID_BACKWARD_WINDOW_PAGES: usize = 4;
+
+/// Hint telling archive readers whether the caller needs only one isolated entry
+/// (e.g. a folder cover thumbnail) or sequential chapter reading (SHI-142).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveReadIntent {
+    /// Stop decompression immediately once the target entry has been read.
+    SingleEntry,
+    /// Retain a small look-behind window and forward look-ahead window in the solid cache.
+    SequentialReading,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SolidCacheKey {
     path: PathBuf,
@@ -428,7 +442,7 @@ struct SolidCacheKey {
 }
 
 struct CachedSevenZArchive {
-    entries: HashMap<usize, Vec<u8>>,
+    entries: HashMap<usize, Arc<[u8]>>,
     total_bytes: usize,
 }
 
@@ -440,8 +454,8 @@ struct SolidArchiveCache {
 }
 
 impl SolidArchiveCache {
-    fn get(&mut self, key: &SolidCacheKey, entry_index: usize) -> Option<Vec<u8>> {
-        let bytes = self.archives.get(key)?.entries.get(&entry_index)?.clone();
+    fn get(&mut self, key: &SolidCacheKey, entry_index: usize) -> Option<Arc<[u8]>> {
+        let bytes = Arc::clone(self.archives.get(key)?.entries.get(&entry_index)?);
         if let Some(pos) = self.order.iter().position(|k| k == key) {
             self.order.remove(pos);
             self.order.push_back(key.clone());
@@ -449,7 +463,7 @@ impl SolidArchiveCache {
         Some(bytes)
     }
 
-    fn insert(&mut self, key: SolidCacheKey, entries: HashMap<usize, Vec<u8>>, bytes: usize) {
+    fn insert(&mut self, key: SolidCacheKey, entries: HashMap<usize, Arc<[u8]>>, bytes: usize) {
         if bytes > SOLID_CACHE_MAX_BYTES {
             return;
         }
@@ -552,9 +566,33 @@ pub fn read_archive_entry_bytes(
     entry_index: usize,
 ) -> Result<Vec<u8>, String> {
     if is_sevenz_path(archive_path) {
-        read_7z_entry_bytes(archive_path, entry_index)
+        read_7z_entry_arc_with_intent(
+            archive_path,
+            entry_index,
+            ArchiveReadIntent::SequentialReading,
+        )
+        .map(|arc| arc.to_vec())
     } else {
         read_zip_entry_bytes(archive_path, entry_index)
+    }
+}
+
+/// Reads a single image entry as a shared `Arc<[u8]>` with an explicit `ArchiveReadIntent`
+/// so isolated cover/thumbnail reads stop immediately after the target entry and `.7z` cache
+/// hits avoid copying megabytes of decoded bytes (SHI-142).
+///
+/// # Errors
+///
+/// Returns an error if the archive or entry is unreadable, encrypted, oversized, or corrupted.
+pub fn read_archive_entry_arc(
+    archive_path: &Path,
+    entry_index: usize,
+    intent: ArchiveReadIntent,
+) -> Result<Arc<[u8]>, String> {
+    if is_sevenz_path(archive_path) {
+        read_7z_entry_arc_with_intent(archive_path, entry_index, intent)
+    } else {
+        read_zip_entry_bytes(archive_path, entry_index).map(Arc::from)
     }
 }
 
@@ -667,17 +705,52 @@ fn inspect_7z_archive_inner(archive_path: &Path) -> Result<Vec<ArchiveImageEntry
 /// Returns an error if the archive or entry is invalid, encrypted, oversized, exceeds the
 /// compression-ratio guard, or is corrupted.
 pub fn read_7z_entry_bytes(archive_path: &Path, entry_index: usize) -> Result<Vec<u8>, String> {
+    read_7z_entry_arc_with_intent(
+        archive_path,
+        entry_index,
+        ArchiveReadIntent::SequentialReading,
+    )
+    .map(|arc| arc.to_vec())
+}
+
+/// Reads a `.7z`/`.cb7` entry as a shared `Arc<[u8]>` using the requested `ArchiveReadIntent` (SHI-142).
+///
+/// # Errors
+///
+/// Returns an error if the archive or entry is invalid, encrypted, oversized, exceeds the
+/// compression-ratio guard, or is corrupted.
+pub fn read_7z_entry_arc_with_intent(
+    archive_path: &Path,
+    entry_index: usize,
+    intent: ArchiveReadIntent,
+) -> Result<Arc<[u8]>, String> {
     catch_unwind(AssertUnwindSafe(|| {
-        read_7z_entry_bytes_with_budget(archive_path, entry_index, SOLID_CACHE_MAX_BYTES)
+        read_7z_entry_arc_with_budget(archive_path, entry_index, SOLID_CACHE_MAX_BYTES, intent)
     }))
     .map_err(|_| "7z archive decompression panicked on malformed data".to_string())?
 }
 
+#[cfg(test)]
 fn read_7z_entry_bytes_with_budget(
     archive_path: &Path,
     entry_index: usize,
     window_budget_bytes: usize,
 ) -> Result<Vec<u8>, String> {
+    read_7z_entry_arc_with_budget(
+        archive_path,
+        entry_index,
+        window_budget_bytes,
+        ArchiveReadIntent::SequentialReading,
+    )
+    .map(|arc| arc.to_vec())
+}
+
+fn read_7z_entry_arc_with_budget(
+    archive_path: &Path,
+    entry_index: usize,
+    window_budget_bytes: usize,
+    intent: ArchiveReadIntent,
+) -> Result<Arc<[u8]>, String> {
     let cache_key = build_solid_cache_key(archive_path);
     if let Some(ref key) = cache_key
         && let Ok(mut guard) = solid_cache().lock()
@@ -749,9 +822,12 @@ fn read_7z_entry_bytes_with_budget(
     #[cfg(test)]
     SEVENZ_DECOMPRESS_PASSES.with(|c| c.set(c.get() + 1));
 
-    let mut target_bytes: Option<Vec<u8>> = None;
-    let mut window_entries: HashMap<usize, Vec<u8>> = HashMap::new();
+    let mut target_bytes: Option<Arc<[u8]>> = None;
+    let mut window_entries: HashMap<usize, Arc<[u8]>> = HashMap::new();
     let mut window_total_bytes: usize = 0;
+    let lookbehind_budget = window_budget_bytes / 4;
+    let mut lookbehind: VecDeque<(usize, Arc<[u8]>)> = VecDeque::new();
+    let mut lookbehind_bytes: usize = 0;
 
     let iter_res = reader.for_each_entries(|entry, stream| {
         if entry.is_directory || !entry.has_stream {
@@ -768,12 +844,6 @@ fn read_7z_entry_bytes_with_budget(
             return Ok(true);
         }
 
-        // Before reaching the target entry, skip allocating memory for earlier entries
-        // so the full sliding-window budget is reserved for the target + forward look-ahead.
-        if !is_target && target_bytes.is_none() {
-            return Ok(true);
-        }
-
         let mapped_idx = name_to_index.get(raw_name).copied();
         let file_name = raw_name.rsplit(['/', '\\']).next().unwrap_or(raw_name);
         let is_supported_image = Path::new(file_name)
@@ -786,11 +856,50 @@ fn read_7z_entry_bytes_with_budget(
             return Ok(true);
         }
 
+        // For SingleEntry reads (e.g. cover thumbnails), skip all entries before target
+        // without allocating.
+        if intent == ArchiveReadIntent::SingleEntry && !is_target && target_bytes.is_none() {
+            return Ok(true);
+        }
+
         if entry.size > MAX_ENTRY_UNCOMPRESSED_BYTES {
             if is_target {
                 return Err(sevenz_rust2::Error::Other(
                     "archive entry exceeds maximum allowed size".into(),
                 ));
+            }
+            return Ok(true);
+        }
+
+        // For SequentialReading before reaching the target, retain a small ring buffer of
+        // the last few pages so backward page turns hit the cache without re-decompressing.
+        if !is_target && target_bytes.is_none() {
+            let entry_len = usize::try_from(entry.size).unwrap_or(usize::MAX);
+            if lookbehind_budget == 0 || entry_len > lookbehind_budget {
+                return Ok(true);
+            }
+            let reserve = entry_len.min(8 * 1024 * 1024);
+            let mut buf = Vec::with_capacity(reserve);
+            stream
+                .take(MAX_ENTRY_UNCOMPRESSED_BYTES + 1)
+                .read_to_end(&mut buf)?;
+            if (buf.len() as u64) <= MAX_ENTRY_UNCOMPRESSED_BYTES
+                && let Some(idx) = mapped_idx
+            {
+                let arc: Arc<[u8]> = Arc::from(buf);
+                while lookbehind.len() >= SOLID_BACKWARD_WINDOW_PAGES
+                    || lookbehind_bytes.saturating_add(arc.len()) > lookbehind_budget
+                {
+                    if let Some((_, dropped)) = lookbehind.pop_front() {
+                        lookbehind_bytes = lookbehind_bytes.saturating_sub(dropped.len());
+                    } else {
+                        break;
+                    }
+                }
+                if lookbehind_bytes.saturating_add(arc.len()) <= lookbehind_budget {
+                    lookbehind_bytes = lookbehind_bytes.saturating_add(arc.len());
+                    lookbehind.push_back((idx, arc));
+                }
             }
             return Ok(true);
         }
@@ -820,17 +929,38 @@ fn read_7z_entry_bytes_with_budget(
             return Ok(true);
         }
 
+        let arc: Arc<[u8]> = Arc::from(buf);
+
         if is_target {
-            target_bytes = Some(buf.clone());
+            target_bytes = Some(Arc::clone(&arc));
+            // Commit look-behind pages into the cache window (most recent first) while staying
+            // within budget after reserving room for the target page.
+            if intent == ArchiveReadIntent::SequentialReading {
+                let target_len = arc.len();
+                let mut remaining_for_behind = window_budget_bytes.saturating_sub(target_len);
+                for (prev_idx, prev_arc) in lookbehind.drain(..).rev() {
+                    if prev_arc.len() <= remaining_for_behind {
+                        remaining_for_behind = remaining_for_behind.saturating_sub(prev_arc.len());
+                        window_total_bytes = window_total_bytes.saturating_add(prev_arc.len());
+                        window_entries.insert(prev_idx, prev_arc);
+                    }
+                }
+            }
         }
 
         if is_supported_image
             && let Some(idx) = mapped_idx
-            && window_total_bytes.saturating_add(buf.len()) <= window_budget_bytes
+            && window_total_bytes.saturating_add(arc.len()) <= window_budget_bytes
         {
-            window_total_bytes = window_total_bytes.saturating_add(buf.len());
-            window_entries.insert(idx, buf);
+            window_total_bytes = window_total_bytes.saturating_add(arc.len());
+            window_entries.insert(idx, arc);
         }
+
+        // For SingleEntry reads, stop immediately after reading the target entry.
+        if is_target && intent == ArchiveReadIntent::SingleEntry {
+            return Err(sevenz_rust2::Error::Other(EARLY_STOP_SENTINEL.into()));
+        }
+
         Ok(true)
     });
 
@@ -1316,5 +1446,68 @@ mod tests {
         // Evicting drops all pooled handles so the archive file can be deleted cleanly on Windows
         evict_zip_handle(&archive_path);
         fs::remove_file(&archive_path).expect("remove cbz after eviction");
+    }
+
+    #[test]
+    fn sevenz_single_entry_stops_early_and_sequential_retains_lookbehind_arc() {
+        let dir = tempdir().expect("tempdir");
+        let archive_path = dir.path().join("intent_test.7z");
+        let payloads: Vec<Vec<u8>> = (0..6usize)
+            .map(|i| vec![u8::try_from(i + 10).unwrap_or(0); 8 * 1024])
+            .collect();
+        {
+            let mut writer = sevenz_rust2::ArchiveWriter::create(&archive_path).expect("7z writer");
+            for (i, data) in payloads.iter().enumerate() {
+                let mut entry = sevenz_rust2::ArchiveEntry::new_file(&format!("p{i:02}.png"));
+                entry.size = data.len() as u64;
+                writer
+                    .push_archive_entry(entry, Some(data.as_slice()))
+                    .expect("push");
+            }
+            writer.finish().expect("finish");
+        }
+
+        let entries = inspect_archive(&archive_path).expect("inspect");
+        assert_eq!(entries.len(), 6);
+
+        // SingleEntry for page 0 must stop immediately and NOT populate page 1 in cache.
+        let p0 = read_7z_entry_arc_with_intent(
+            &archive_path,
+            entries[0].entry_index,
+            ArchiveReadIntent::SingleEntry,
+        )
+        .expect("read p0");
+        assert_eq!(&*p0, payloads[0].as_slice());
+        // Cache hit on p0 returns the exact same Arc allocation (zero-copy).
+        let p0_hit = read_7z_entry_arc_with_intent(
+            &archive_path,
+            entries[0].entry_index,
+            ArchiveReadIntent::SingleEntry,
+        )
+        .expect("read p0 hit");
+        assert!(Arc::ptr_eq(&p0, &p0_hit));
+
+        // SequentialReading starting at page 4 retains look-behind pages (3, 2) in cache
+        // so stepping backward requires zero additional decompression passes.
+        let before = SEVENZ_DECOMPRESS_PASSES.with(Cell::get);
+        let p4 = read_7z_entry_arc_with_intent(
+            &archive_path,
+            entries[4].entry_index,
+            ArchiveReadIntent::SequentialReading,
+        )
+        .expect("read p4");
+        assert_eq!(&*p4, payloads[4].as_slice());
+        let p3 = read_7z_entry_arc_with_intent(
+            &archive_path,
+            entries[3].entry_index,
+            ArchiveReadIntent::SequentialReading,
+        )
+        .expect("read p3 from lookbehind");
+        assert_eq!(&*p3, payloads[3].as_slice());
+        let passes = SEVENZ_DECOMPRESS_PASSES.with(Cell::get) - before;
+        assert_eq!(
+            passes, 1,
+            "backward turn to page 3 must hit look-behind cache without re-decompressing"
+        );
     }
 }

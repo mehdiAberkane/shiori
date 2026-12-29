@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::archives::{
-    compress_images_to_cbz, extract_archive_to_dir, inspect_archive,
-    is_supported_archive_extension, read_archive_entry_bytes,
+    ArchiveReadIntent, compress_images_to_cbz, extract_archive_to_dir, inspect_archive,
+    is_supported_archive_extension, read_archive_entry_arc, read_archive_entry_bytes,
 };
 use crate::catalog_index::{
     PersistedDir, PersistedImage, PersistedLibraryIndex, library_index_path, load_library_index,
@@ -3728,8 +3728,11 @@ impl CatalogService {
                             return;
                         }
                         if let Some(entry_idx) = rec.archive_entry_index {
-                            if let Ok(raw) = read_archive_entry_bytes(&rec.absolute_path, entry_idx)
-                            {
+                            if let Ok(raw) = read_archive_entry_arc(
+                                &rec.absolute_path,
+                                entry_idx,
+                                ArchiveReadIntent::SingleEntry,
+                            ) {
                                 let _ = get_or_create_thumbnail_from_bytes(
                                     &lib_cache,
                                     &rec.image_id,
