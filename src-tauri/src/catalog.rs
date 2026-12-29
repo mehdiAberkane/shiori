@@ -1487,7 +1487,8 @@ impl CatalogService {
                         let folders_mut = Arc::make_mut(folders_arc);
                         if let Some(f) = folders_mut.iter_mut().find(|f| f.id == *folder_id) {
                             f.image_count = new_imgs.len();
-                            f.cover_image_id = new_imgs.first().map(|i| i.id.to_string_id());
+                            f.cover_image_id =
+                                select_smart_cover_image(new_imgs).map(|i| i.id.to_string_id());
                             let names: Vec<&str> =
                                 new_imgs.iter().map(|i| i.name.as_ref()).collect();
                             f.missing_pages = detect_missing_page_numbers(&names);
@@ -3866,7 +3867,7 @@ fn prepare_scanned_library_state(
     let mut total_counts: Vec<usize> = scanned_dirs.iter().map(|d| d.images.len()).collect();
     let mut covers: Vec<Option<String>> = scanned_dirs
         .iter()
-        .map(|d| d.images.first().map(|img| img.id.to_string_id()))
+        .map(|d| select_smart_cover_image(&d.images).map(|img| img.id.to_string_id()))
         .collect();
 
     let mut depth_order: Vec<usize> = (0..scanned_dirs.len()).collect();
@@ -4789,6 +4790,116 @@ fn scan_single_dir_flat_images_only(
         dir_added_at_ms,
         images: Arc::new(images),
     }
+}
+
+/// Selects the best default cover image for a folder (SHI-163):
+/// 1. Explicit cover filenames (`cover.*`, `folder.*`, `front.*`, `frontcover.*`, `*_cover.*`, `cover_*.*`).
+/// 2. First substantial (`>= 10 KiB`) non-credits/non-blank page (when the folder contains at least one
+///    image `>= 10 KiB`, so tiny synthetic test fixtures still work).
+/// 3. First non-credits/non-blank image, or finally `images.first()`.
+///
+/// User-defined custom covers (SHI-73) are applied later in `list_library_folders` and always take priority.
+fn select_smart_cover_image(images: &[StoredImage]) -> Option<&StoredImage> {
+    const MIN_SUBSTANTIAL_COVER_BYTES: u64 = 10 * 1024;
+
+    if images.is_empty() {
+        return None;
+    }
+
+    let has_substantial = images
+        .iter()
+        .any(|img| img.size_bytes >= MIN_SUBSTANTIAL_COVER_BYTES);
+
+    // 1. Explicit cover file name (prefer substantial if available)
+    if has_substantial
+        && let Some(explicit) = images.iter().find(|img| {
+            img.size_bytes >= MIN_SUBSTANTIAL_COVER_BYTES && is_explicit_cover_name(&img.name)
+        })
+    {
+        return Some(explicit);
+    }
+    if let Some(explicit) = images.iter().find(|img| is_explicit_cover_name(&img.name)) {
+        return Some(explicit);
+    }
+
+    // 2. First substantial non-credits/non-blank page
+    if has_substantial
+        && let Some(page) = images.iter().find(|img| {
+            img.size_bytes >= MIN_SUBSTANTIAL_COVER_BYTES && !is_ignored_cover_candidate(&img.name)
+        })
+    {
+        return Some(page);
+    }
+
+    // 3. First non-credits/non-blank image, then fallback to first image
+    images
+        .iter()
+        .find(|img| !is_ignored_cover_candidate(&img.name))
+        .or_else(|| images.first())
+}
+
+fn normalized_cover_stem(file_name: &str) -> String {
+    Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_explicit_cover_name(file_name: &str) -> bool {
+    let stem = normalized_cover_stem(file_name);
+    if stem.is_empty() {
+        return false;
+    }
+    const EXACT_NAMES: &[&str] = &[
+        "cover",
+        "folder",
+        "front",
+        "frontcover",
+        "front_cover",
+        "front-cover",
+    ];
+    if EXACT_NAMES.contains(&stem.as_str()) {
+        return true;
+    }
+    stem.starts_with("cover_")
+        || stem.starts_with("cover-")
+        || stem.starts_with("cover ")
+        || stem.ends_with("_cover")
+        || stem.ends_with("-cover")
+        || stem.ends_with(" cover")
+}
+
+fn is_ignored_cover_candidate(file_name: &str) -> bool {
+    let stem = normalized_cover_stem(file_name);
+    if stem.is_empty() {
+        return false;
+    }
+    const IGNORED_WORDS: &[&str] = &[
+        "credit",
+        "credits",
+        "blank",
+        "spacer",
+        "readme",
+        "notes",
+        "info",
+        "recruit",
+        "recruitment",
+        "disclaimer",
+        "banner",
+        "thumb",
+        "thumbs",
+    ];
+    IGNORED_WORDS.iter().any(|kw| {
+        stem == *kw
+            || stem.starts_with(&format!("{kw}_"))
+            || stem.starts_with(&format!("{kw}-"))
+            || stem.starts_with(&format!("{kw} "))
+            || stem.ends_with(&format!("_{kw}"))
+            || stem.ends_with(&format!("-{kw}"))
+            || stem.ends_with(&format!(" {kw}"))
+    })
 }
 
 /// Extracts a positive integer page number from an image filename, ignoring
@@ -7718,6 +7829,66 @@ mod tests {
         assert!(detect_missing_page_numbers(&["img_20261201.jpg", "img_20261229.jpg"]).is_empty());
         assert!(
             detect_missing_page_numbers(&["art_1.png", "art_50.png", "art_120.png"]).is_empty()
+        );
+    }
+
+    #[test]
+    fn select_smart_cover_prefers_cover_folder_and_skips_tiny_or_credits() {
+        let make_img = |name: &str, size_bytes: u64| StoredImage {
+            id: CompactImageId::from_hash_input(name),
+            name: Box::from(name),
+            extension: "jpg",
+            size_bytes,
+            modified_ms: 0,
+            is_animated_gif: false,
+            gif_checked: true,
+            dims_checked: false,
+            width: None,
+            height: None,
+            archive_entry_index: None,
+        };
+
+        // Prefers explicit cover.* / folder.* over numbered pages
+        let with_cover = vec![
+            make_img("001.jpg", 120_000),
+            make_img("002.jpg", 130_000),
+            make_img("cover.jpg", 95_000),
+        ];
+        assert_eq!(
+            select_smart_cover_image(&with_cover).map(|i| i.name.as_ref()),
+            Some("cover.jpg")
+        );
+
+        let with_folder = vec![make_img("001.jpg", 120_000), make_img("folder.png", 80_000)];
+        assert_eq!(
+            select_smart_cover_image(&with_folder).map(|i| i.name.as_ref()),
+            Some("folder.png")
+        );
+
+        // Skips credits and tiny (<10 KiB) blank pages when substantial pages exist
+        let with_credits_and_blank = vec![
+            make_img("000_credits.jpg", 45_000),
+            make_img("001_blank.jpg", 2_048),
+            make_img("002.jpg", 1_500),
+            make_img("003.jpg", 150_000),
+        ];
+        assert_eq!(
+            select_smart_cover_image(&with_credits_and_blank).map(|i| i.name.as_ref()),
+            Some("003.jpg")
+        );
+
+        // Tiny-only fixtures fall back gracefully to the first non-credits image
+        let tiny_only = vec![make_img("a.png", 68), make_img("b.png", 68)];
+        assert_eq!(
+            select_smart_cover_image(&tiny_only).map(|i| i.name.as_ref()),
+            Some("a.png")
+        );
+
+        // Credits-only folder falls back to first image rather than None
+        let credits_only = vec![make_img("credits.jpg", 50_000)];
+        assert_eq!(
+            select_smart_cover_image(&credits_only).map(|i| i.name.as_ref()),
+            Some("credits.jpg")
         );
     }
 }
