@@ -108,6 +108,23 @@ pub struct VerifiedImageRecord {
     pub archive_entry_index: Option<usize>,
 }
 
+impl VerifiedImageRecord {
+    /// Returns a path-independent cache identity (`file_name` or `archive_name:entry_index`)
+    /// so renaming or moving a folder never invalidates already-generated thumbnails (SHI-140).
+    #[must_use]
+    pub fn thumb_cache_identity(&self) -> String {
+        let leaf = self
+            .absolute_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&self.image_id);
+        match self.archive_entry_index {
+            Some(idx) => format!("{leaf}:{idx}"),
+            None => leaf.to_string(),
+        }
+    }
+}
+
 /// Compact representation of an image identifier: standard `img_<24 hex>` hashes are stored
 /// inline as a 96-bit integer inside `u128` with zero heap allocation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
