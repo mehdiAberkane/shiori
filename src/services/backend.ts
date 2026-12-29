@@ -146,23 +146,29 @@ export interface AssetVersion {
   sizeBytes: number;
 }
 
+export type AssetVersionParam = AssetVersion | string | null | undefined;
+
 export function buildShioriAssetUrl(
   kind: "image" | "thumb" | "view",
   imageId: string,
   size: ThumbnailSize = "grid",
-  version?: AssetVersion,
+  version?: AssetVersionParam,
   viewWidthPx?: number,
 ): string {
   const base =
     kind === "thumb" && size === "compact"
       ? `${SHIORI_PROTOCOL_ORIGIN}/thumb/compact/${encodeURIComponent(imageId)}`
-      : `${SHIORI_PROTOCOL_ORIGIN}/${kind}/${encodeURIComponent(imageId)}`;
+      : kind === "thumb" && size === "medium"
+        ? `${SHIORI_PROTOCOL_ORIGIN}/thumb/medium/${encodeURIComponent(imageId)}`
+        : `${SHIORI_PROTOCOL_ORIGIN}/${kind}/${encodeURIComponent(imageId)}`;
 
   const params: string[] = [];
   if (kind === "view" && typeof viewWidthPx === "number") {
     params.push(`w=${selectViewWidthTier(viewWidthPx)}`);
   }
-  if (version) {
+  if (typeof version === "string" && version.length > 0) {
+    params.push(`v=${encodeURIComponent(version)}`);
+  } else if (version && typeof version === "object") {
     params.push(
       `v=${encodeURIComponent(`${version.modifiedMs}-${version.sizeBytes}`)}`,
     );
@@ -173,7 +179,7 @@ export function buildShioriAssetUrl(
 export function getThumbnailUrl(
   imageId: string,
   size: ThumbnailSize = "grid",
-  version?: AssetVersion,
+  version?: AssetVersionParam,
 ): string {
   if (!isTauri()) {
     return mockSvgCoverDataUri(imageId);

@@ -24,6 +24,7 @@ export interface FolderEntry {
   subfolderCount: number;
   totalImageCount: number;
   coverImageId: string | null;
+  coverVersion?: string | null;
   addedAtMs?: number;
 }
 

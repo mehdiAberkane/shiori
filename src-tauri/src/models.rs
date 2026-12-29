@@ -34,6 +34,8 @@ pub struct FolderEntry {
     pub subfolder_count: usize,
     pub total_image_count: usize,
     pub cover_image_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_version: Option<String>,
     pub added_at_ms: u64,
 }
 
