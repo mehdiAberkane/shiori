@@ -73,12 +73,15 @@ export function VirtualizedGrid<T>({
   const [firstVisibleRow, setFirstVisibleRow] = useState(() =>
     Math.floor(Math.max(0, initialScrollTop) / rowHeight),
   );
+  const [scrollDirection, setScrollDirection] = useState<"down" | "up">("down");
+  const lastScrollTopRef = useRef(Math.max(0, initialScrollTop));
   const [viewport, setViewport] = useState({
     width: 0,
     height: defaultViewportHeight,
   });
 
-  useEffect(() => {
+  // Measure synchronously before paint so the very first render uses the real column count (SHI-134).
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
 
@@ -127,6 +130,12 @@ export function VirtualizedGrid<T>({
 
     const onScroll = () => {
       const currentTop = Math.max(0, el.scrollTop);
+      if (currentTop > lastScrollTopRef.current) {
+        setScrollDirection((prev) => (prev === "down" ? prev : "down"));
+      } else if (currentTop < lastScrollTopRef.current) {
+        setScrollDirection((prev) => (prev === "up" ? prev : "up"));
+      }
+      lastScrollTopRef.current = currentTop;
       if (!isRestoringScrollRef.current) {
         onScrollTopChangeRef.current?.(currentTop);
       }
@@ -163,6 +172,13 @@ export function VirtualizedGrid<T>({
     onScrollTopChangeRef.current?.(targetTop);
   }, [scrollToIndexRequest, columns, rowHeight, items.length]);
 
+  const forwardOverscan = Math.max(4, overscanRows * 2);
+  const backwardOverscan = 1;
+  const overscanBefore =
+    scrollDirection === "up" ? forwardOverscan : backwardOverscan;
+  const overscanAfter =
+    scrollDirection === "down" ? forwardOverscan : backwardOverscan;
+
   const windowSlice = useMemo(
     () =>
       computeVirtualWindow({
@@ -172,6 +188,8 @@ export function VirtualizedGrid<T>({
         viewportHeight: viewport.height,
         scrollTop: firstVisibleRow * rowHeight,
         overscanRows,
+        overscanBefore,
+        overscanAfter,
       }),
     [
       items.length,
@@ -180,6 +198,8 @@ export function VirtualizedGrid<T>({
       viewport.height,
       firstVisibleRow,
       overscanRows,
+      overscanBefore,
+      overscanAfter,
     ],
   );
 

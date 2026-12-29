@@ -345,7 +345,6 @@ const FolderCard = memo(function FolderCard({
           <img
             src={getThumbnailUrl(folder.coverImageId, "grid", folder.coverVersion)}
             alt={`Couverture de ${folder.name}`}
-            loading="lazy"
             decoding="async"
             className="h-full w-full object-cover"
           />
