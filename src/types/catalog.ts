@@ -121,11 +121,14 @@ export interface PageBookmark {
   createdAtMs: number;
 }
 
+export type ImageScalingFilter = "smooth" | "crisp" | "pixelated";
+
 export interface SeriesReadingPreferences {
   readingMode: DefaultReadingMode;
   readingDirection: DefaultReadingDirection;
   fitMode: DefaultFitMode;
   isolateCover: boolean;
+  scalingFilter?: ImageScalingFilter;
 }
 
 export interface FolderMetadata {
