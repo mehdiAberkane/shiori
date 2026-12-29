@@ -220,6 +220,9 @@ describe("LibrarySidebar mouse resizing", () => {
     const dot1 = screen.getByTestId("library-sync-dot-lib_1");
     expect(dot1.getAttribute("data-sync-state")).toBe("watching");
     expect(dot1.getAttribute("title")).toMatch(/Dernière synchro à/i);
+    expect(screen.getByTestId("library-sync-time-lib_1").textContent).toMatch(
+      /Synchro 10:15/,
+    );
 
     const dot2 = screen.getByTestId("library-sync-dot-lib_2");
     expect(dot2.getAttribute("data-sync-state")).toBe("error");
