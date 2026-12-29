@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
@@ -148,6 +150,27 @@ pub fn purge_library_thumbnails(thumbnails_root: &Path, library_id: &str) -> usi
     count
 }
 
+/// Bounded in-memory access log (`path -> unix_nanos`) so LRU eviction remains accurate
+/// on Windows NTFS where filesystem `atime` updates are disabled or deferred (SHI-139).
+const MAX_ACCESS_LOG_ENTRIES: usize = 32_768;
+
+fn access_log() -> &'static Mutex<HashMap<PathBuf, u128>> {
+    static LOG: OnceLock<Mutex<HashMap<PathBuf, u128>>> = OnceLock::new();
+    LOG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn record_thumbnail_access(path: &Path) {
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    if let Ok(mut map) = access_log().lock() {
+        if map.len() >= MAX_ACCESS_LOG_ENTRIES && !map.contains_key(path) {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), now_nanos);
+    }
+}
+
 /// Tracks cumulative thumbnail bytes written during the active session so the cache
 /// cap is enforced continuously without walking the cache directory on every single write (SHI-60).
 static SESSION_WRITTEN_THUMB_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -182,10 +205,22 @@ pub fn enforce_cache_size_limit(thumbnails_root: &Path, max_bytes: u64) -> usize
         return 0;
     }
 
-    // Oldest modification time first; tie-break by path for deterministic eviction
+    // Oldest effective LRU timestamp first; tie-break by path for deterministic eviction.
+    // Merge in-memory access timestamps with disk mtime so recently-read covers survive
+    // eviction even when OS atime updates are disabled (SHI-139).
+    if let Ok(log) = access_log().lock() {
+        for (path, _, lru_nanos) in &mut files {
+            if let Some(&mem_nanos) = log.get(path)
+                && mem_nanos > *lru_nanos
+            {
+                *lru_nanos = mem_nanos;
+            }
+        }
+    }
     files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut evicted = 0usize;
+    let mut evicted_paths = Vec::new();
     for (path, size, _) in files {
         if total_bytes <= max_bytes {
             break;
@@ -199,6 +234,14 @@ pub fn enforce_cache_size_limit(thumbnails_root: &Path, max_bytes: u64) -> usize
                 // Best-effort cleanup of empty shard directories
                 let _ = fs::remove_dir(parent);
             }
+            evicted_paths.push(path);
+        }
+    }
+    if !evicted_paths.is_empty()
+        && let Ok(mut log) = access_log().lock()
+    {
+        for p in evicted_paths {
+            log.remove(&p);
         }
     }
     evicted
@@ -323,12 +366,14 @@ pub fn try_read_cached_thumbnail(
     if let Ok(existing) = fs::read(&jpg_cache_path)
         && !existing.is_empty()
     {
+        record_thumbnail_access(&jpg_cache_path);
         return Some((existing, "image/jpeg"));
     }
     let webp_cache_path = shard_dir.join(format!("{stem}.webp"));
     if let Ok(existing) = fs::read(&webp_cache_path)
         && !existing.is_empty()
     {
+        record_thumbnail_access(&webp_cache_path);
         return Some((existing, "image/webp"));
     }
     None
@@ -1280,6 +1325,37 @@ mod tests {
         assert!(
             final_bytes <= cap_bytes,
             "thumbnail cache exceeded session cap: {final_bytes} > {cap_bytes}"
+        );
+    }
+
+    #[test]
+    fn eviction_preserves_recently_read_thumbnail_via_access_log() {
+        let dir = tempdir().expect("tempdir");
+        let thumbs_root = dir.path().join("thumbnails");
+        let lib_cache = library_cache_dir(&thumbs_root, "lib_lru");
+        fs::create_dir_all(&lib_cache).expect("mkdir");
+
+        // Create two files: `oldest` first, then `newer` after a short pause so `newer` has a higher mtime
+        let oldest = lib_cache.join("oldest.jpg");
+        let newer = lib_cache.join("newer.jpg");
+        fs::write(&oldest, vec![1u8; 5_000]).expect("write oldest");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&newer, vec![2u8; 5_000]).expect("write newer");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        // Re-reading `oldest` records a fresh in-memory LRU timestamp (even if OS atime is disabled)
+        record_thumbnail_access(&oldest);
+
+        // Cap at 6,000 bytes -> must evict `newer` and keep `oldest`!
+        let evicted = enforce_cache_size_limit(&thumbs_root, 6_000);
+        assert_eq!(evicted, 1);
+        assert!(
+            oldest.exists(),
+            "recently accessed thumbnail must be preserved"
+        );
+        assert!(
+            !newer.exists(),
+            "less recently accessed thumbnail must be evicted"
         );
     }
 }
