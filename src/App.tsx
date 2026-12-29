@@ -55,6 +55,11 @@ const ShortcutsHelpModal = lazy(() =>
     default: m.ShortcutsHelpModal,
   })),
 );
+const PerfDiagnosticsPanel = lazy(() =>
+  import("./components/PerfDiagnosticsPanel").then((m) => ({
+    default: m.PerfDiagnosticsPanel,
+  })),
+);
 import {
   DEFAULT_FOLDER_IMAGES_CACHE_CAPACITY,
   FolderImagesLruCache,
@@ -366,6 +371,14 @@ export function App() {
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [perfPanelOpen, setPerfPanelOpen] = useState(false);
+  const [lastFolderOpenMs, setLastFolderOpenMs] = useState<number | null>(null);
+  const [lastFolderOpenSource, setLastFolderOpenSource] = useState<
+    "cache" | "ipc" | null
+  >(null);
+  const [lastScanDurationMs, setLastScanDurationMs] = useState<number | null>(
+    null,
+  );
   const [globalFolders, setGlobalFolders] = useState<GlobalFolderItem[]>([]);
   const [recentFolderIds, setRecentFolderIds] = useState<string[]>([]);
   const [recentlyOpenedMap, setRecentlyOpenedMap] = useState<RecentlyOpenedMap>(
@@ -1223,11 +1236,14 @@ export function App() {
       });
 
       if (folder.imageCount > 0) {
+        const openStarted = performance.now();
         const cachedImages = folderImagesCacheRef.current.get(folder.id);
         if (cachedImages) {
           // Instant display from LRU cache without clearing or showing a spinner (SHI-132)
           setImages(cachedImages);
           setFolderLoadState(null);
+          setLastFolderOpenMs(performance.now() - openStarted);
+          setLastFolderOpenSource("cache");
         } else {
           setImages([]);
           // Defer spinner by 150ms so fast local/cached folder opens never flash a loader (SHI-132)
@@ -1247,6 +1263,10 @@ export function App() {
           const nextImages = await listFolderImages(folder.id);
           if (requestSeq !== folderRequestSeqRef.current) {
             return;
+          }
+          if (!cachedImages) {
+            setLastFolderOpenMs(performance.now() - openStarted);
+            setLastFolderOpenSource("ipc");
           }
           if (folderLoadTimerRef.current !== null) {
             window.clearTimeout(folderLoadTimerRef.current);
@@ -1923,6 +1943,7 @@ export function App() {
         setScanProgress((prev) =>
           prev?.libraryId === event.libraryId ? null : prev,
         );
+        setLastScanDurationMs(event.scanDurationMs);
         setSyncStatusByLibrary((prev) => ({
           ...prev,
           [event.libraryId]: {
@@ -4380,6 +4401,30 @@ export function App() {
     selectedLibraryId,
   ]);
 
+  // Toggle hidden performance diagnostics panel with Ctrl+Shift+D (SHI-164)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "d"
+      ) {
+        event.preventDefault();
+        setPerfPanelOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            void getThumbnailCacheStats()
+              .then(setCacheStats)
+              .catch(() => {});
+          }
+          return next;
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
       <LibrarySidebar
@@ -5177,6 +5222,27 @@ export function App() {
             effectiveNextChapter ? handleViewerNextChapter : undefined
           }
         />
+      )}
+      {perfPanelOpen && (
+        <Suspense fallback={null}>
+          <PerfDiagnosticsPanel
+            metrics={{
+              lastFolderOpenMs,
+              lastFolderOpenSource,
+              lastScanDurationMs,
+              folderCount: folders.length,
+              currentImageCount: images.length,
+              cachedFoldersCount: 0,
+            }}
+            cacheStats={cacheStats}
+            onRefreshCacheStats={() => {
+              void getThumbnailCacheStats()
+                .then(setCacheStats)
+                .catch(() => {});
+            }}
+            onClose={() => setPerfPanelOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );
