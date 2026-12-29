@@ -1,17 +1,49 @@
 import { describe, expect, it } from "vitest";
 import {
   buildShioriAssetUrl,
+  cancelPendingThumbs,
   cancelPendingViews,
+  checkForUpdate,
+  clearQuickCopyDestination,
+  clearThumbnailCache,
   convertFolderToCbzViaDialog,
+  dismissMetadataLoadWarning,
+  dismissTemporarySession,
   exportReadingDataViaDialog,
   extractArchiveFolderViaDialog,
   findDuplicateFolders,
+  getAppInfo,
+  getAppSettings,
   getFolderComicInfo,
   getImageUrl,
+  getMetadataLoadWarning,
+  getQuickCopyDestination,
+  getReadingQueue,
+  getThumbnailCacheStats,
+  getThumbnailUrl,
   getViewImageUrl,
   importReadingDataViaDialog,
+  listBookmarks,
+  listFavoriteFolders,
+  listFolderMetadata,
+  listReadingProgress,
+  listTagColors,
+  restoreLatestMetadataBackup,
   selectViewWidthTier,
   setFolderCustomCover,
+  setFolderFavorite,
+  setFolderRating,
+  setFolderTags,
+  setReadingQueue,
+  setTagColor,
+  subscribeExternalOpenEvents,
+  subscribeFolderImagesUpdatedEvents,
+  subscribeFolderLoadProgressEvents,
+  subscribeUpdateProgressEvents,
+  subscribeWatcherStatusEvents,
+  updateAppSettings,
+  updateReadingProgress,
+  warmFolderThumbnails,
 } from "./backend";
 
 describe("backend protocol URLs", () => {
@@ -21,6 +53,11 @@ describe("backend protocol URLs", () => {
     );
     expect(buildShioriAssetUrl("thumb", "img_abc123", "compact")).toBe(
       "http://shiori.localhost/thumb/compact/img_abc123",
+    );
+    expect(
+      buildShioriAssetUrl("thumb", "img_abc123", "medium", "1760000000000-42000"),
+    ).toBe(
+      "http://shiori.localhost/thumb/medium/img_abc123?v=1760000000000-42000",
     );
     expect(buildShioriAssetUrl("image", "img_abc123")).toBe(
       "http://shiori.localhost/image/img_abc123",
@@ -89,5 +126,46 @@ describe("backend protocol URLs", () => {
     const imported = await importReadingDataViaDialog();
     expect(imported).not.toBeNull();
     expect(await cancelPendingViews([])).toBe(0);
+    expect(await cancelPendingThumbs([])).toBe(0);
+    expect(await warmFolderThumbnails("fld_1", 16)).toBe(0);
+    await dismissTemporarySession();
+    expect(typeof (await listFolderMetadata())).toBe("object");
+    expect((await getAppInfo()).name).toBeTruthy();
+    expect((await getAppSettings()).theme).toBeTruthy();
+    expect(typeof (await getThumbnailCacheStats()).fileCount).toBe("number");
+    expect(Array.isArray(await getReadingQueue())).toBe(true);
+    expect(await getMetadataLoadWarning()).toBeNull();
+    await dismissMetadataLoadWarning();
+    expect(await getQuickCopyDestination()).toBeNull();
+    await clearQuickCopyDestination();
+    expect(Array.isArray(await listBookmarks())).toBe(true);
+    expect(Array.isArray(await listFavoriteFolders())).toBe(true);
+    expect(typeof (await listReadingProgress())).toBe("object");
+    expect(typeof (await listTagColors())).toBe("object");
+    expect(await checkForUpdate()).not.toBeNull();
+    expect(await clearThumbnailCache()).toBeDefined();
+    expect(typeof (await setFolderFavorite("fld_1", true))).toBe("boolean");
+    expect((await setFolderRating("fld_1", 5)).rating).toBe(5);
+    expect(Array.isArray((await setFolderTags("fld_1", ["manga"])).tags)).toBe(
+      true,
+    );
+    expect(Array.isArray(await setReadingQueue(["fld_1"]))).toBe(true);
+    expect(typeof (await setTagColor("manga", "rose"))).toBe("object");
+    const settings = await getAppSettings();
+    expect((await updateAppSettings(settings)).theme).toBe(settings.theme);
+    expect(
+      (await updateReadingProgress("fld_1", 0, 10)).folderId,
+    ).toBe("fld_1");
+    expect((await restoreLatestMetadataBackup()).folderCount).toBeGreaterThanOrEqual(0);
+    (await subscribeExternalOpenEvents(() => {}))();
+    (await subscribeFolderImagesUpdatedEvents(() => {}))();
+    (await subscribeFolderLoadProgressEvents(() => {}))();
+    (await subscribeUpdateProgressEvents(() => {}))();
+    (await subscribeWatcherStatusEvents(() => {}))();
+    expect(
+      getThumbnailUrl("img_demo_ch1_1", "medium", "1-2").startsWith(
+        "data:image/svg+xml",
+      ),
+    ).toBe(true);
   });
 });
