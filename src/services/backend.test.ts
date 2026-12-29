@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   buildShioriAssetUrl,
+  cancelPendingThumbs,
   cancelPendingViews,
   convertFolderToCbzViaDialog,
+  dismissTemporarySession,
   exportReadingDataViaDialog,
   extractArchiveFolderViaDialog,
   findDuplicateFolders,
   getFolderComicInfo,
   getImageUrl,
+  getThumbnailUrl,
   getViewImageUrl,
   importReadingDataViaDialog,
+  listFolderMetadata,
   selectViewWidthTier,
   setFolderCustomCover,
+  warmFolderThumbnails,
 } from "./backend";
 
 describe("backend protocol URLs", () => {
@@ -21,6 +26,11 @@ describe("backend protocol URLs", () => {
     );
     expect(buildShioriAssetUrl("thumb", "img_abc123", "compact")).toBe(
       "http://shiori.localhost/thumb/compact/img_abc123",
+    );
+    expect(
+      buildShioriAssetUrl("thumb", "img_abc123", "medium", "1760000000000-42000"),
+    ).toBe(
+      "http://shiori.localhost/thumb/medium/img_abc123?v=1760000000000-42000",
     );
     expect(buildShioriAssetUrl("image", "img_abc123")).toBe(
       "http://shiori.localhost/image/img_abc123",
@@ -89,5 +99,14 @@ describe("backend protocol URLs", () => {
     const imported = await importReadingDataViaDialog();
     expect(imported).not.toBeNull();
     expect(await cancelPendingViews([])).toBe(0);
+    expect(await cancelPendingThumbs([])).toBe(0);
+    expect(await warmFolderThumbnails("fld_1", 16)).toBe(0);
+    await dismissTemporarySession();
+    expect(typeof (await listFolderMetadata())).toBe("object");
+    expect(
+      getThumbnailUrl("img_demo_ch1_1", "medium", "1-2").startsWith(
+        "data:image/svg+xml",
+      ),
+    ).toBe(true);
   });
 });
