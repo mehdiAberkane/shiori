@@ -3,17 +3,29 @@ import {
   buildShioriAssetUrl,
   cancelPendingThumbs,
   cancelPendingViews,
+  clearQuickCopyDestination,
   convertFolderToCbzViaDialog,
+  dismissMetadataLoadWarning,
   dismissTemporarySession,
   exportReadingDataViaDialog,
   extractArchiveFolderViaDialog,
   findDuplicateFolders,
+  getAppInfo,
+  getAppSettings,
   getFolderComicInfo,
   getImageUrl,
+  getMetadataLoadWarning,
+  getQuickCopyDestination,
+  getReadingQueue,
+  getThumbnailCacheStats,
   getThumbnailUrl,
   getViewImageUrl,
   importReadingDataViaDialog,
+  listBookmarks,
+  listFavoriteFolders,
   listFolderMetadata,
+  listReadingProgress,
+  listTagColors,
   selectViewWidthTier,
   setFolderCustomCover,
   warmFolderThumbnails,
@@ -103,6 +115,18 @@ describe("backend protocol URLs", () => {
     expect(await warmFolderThumbnails("fld_1", 16)).toBe(0);
     await dismissTemporarySession();
     expect(typeof (await listFolderMetadata())).toBe("object");
+    expect((await getAppInfo()).name).toBeTruthy();
+    expect((await getAppSettings()).theme).toBeTruthy();
+    expect(typeof (await getThumbnailCacheStats()).fileCount).toBe("number");
+    expect(Array.isArray(await getReadingQueue())).toBe(true);
+    expect(await getMetadataLoadWarning()).toBeNull();
+    await dismissMetadataLoadWarning();
+    expect(await getQuickCopyDestination()).toBeNull();
+    await clearQuickCopyDestination();
+    expect(Array.isArray(await listBookmarks())).toBe(true);
+    expect(Array.isArray(await listFavoriteFolders())).toBe(true);
+    expect(typeof (await listReadingProgress())).toBe("object");
+    expect(typeof (await listTagColors())).toBe("object");
     expect(
       getThumbnailUrl("img_demo_ch1_1", "medium", "1-2").startsWith(
         "data:image/svg+xml",
