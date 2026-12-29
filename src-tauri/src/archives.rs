@@ -6,7 +6,7 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::natural_sort::natural_cmp;
 
@@ -23,8 +23,13 @@ const RATIO_CHECK_MIN_UNCOMPRESSED_BYTES: u64 = 1024 * 1024;
 pub const SOLID_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum number of `.7z` archives retained concurrently in the solid cache.
 pub const SOLID_CACHE_MAX_ARCHIVES: usize = 2;
-/// Maximum number of open `.cbz`/`.zip` archive handles kept in the LRU cache (SHI-60).
-pub const MAX_OPEN_ZIP_ARCHIVES: usize = 4;
+/// Maximum number of `.cbz`/`.zip` archives kept in the LRU handle pool (SHI-60, SHI-143).
+pub const MAX_OPEN_ZIP_ARCHIVES: usize = 24;
+/// Maximum number of concurrent pooled handles kept per `.cbz`/`.zip` archive (SHI-143).
+pub const MAX_ZIP_HANDLES_PER_ARCHIVE: usize = 4;
+/// Short TTL for cached `fs::metadata` results on open archives to avoid repeated `stat()`
+/// syscalls on every page during sequential reading or thumbnail bursts (SHI-143).
+const ARCHIVE_STAT_CACHE_TTL: Duration = Duration::from_secs(2);
 const EARLY_STOP_SENTINEL: &str = "__shiori_7z_early_stop__";
 #[cfg(test)]
 thread_local! {
@@ -250,81 +255,135 @@ pub fn read_zip_entry_bytes(archive_path: &Path, entry_index: usize) -> Result<V
 }
 
 #[derive(Default)]
-struct ZipHandleCache {
+struct ZipHandlePool {
     order: VecDeque<SolidCacheKey>,
-    handles: HashMap<SolidCacheKey, Arc<Mutex<zip::ZipArchive<File>>>>,
+    /// Idle open `ZipArchive<File>` handles per archive key (up to `MAX_ZIP_HANDLES_PER_ARCHIVE`).
+    pools: HashMap<SolidCacheKey, Vec<zip::ZipArchive<File>>>,
+    /// Short-lived `fs::metadata` cache keyed by archive path to skip redundant `stat()` calls.
+    stat_cache: HashMap<PathBuf, (Instant, u64, u64)>,
 }
 
-impl ZipHandleCache {
-    fn get_or_open(
-        &mut self,
-        archive_path: &Path,
-        key: SolidCacheKey,
-    ) -> Result<Arc<Mutex<zip::ZipArchive<File>>>, String> {
-        if let Some(existing) = self.handles.get(&key).cloned() {
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
-                self.order.remove(pos);
-                self.order.push_back(key);
-            }
-            return Ok(existing);
+impl ZipHandlePool {
+    fn resolve_key(&mut self, archive_path: &Path) -> Result<SolidCacheKey, String> {
+        let now = Instant::now();
+        if let Some(&(checked_at, modified_ms, file_size)) = self.stat_cache.get(archive_path)
+            && now.duration_since(checked_at) < ARCHIVE_STAT_CACHE_TTL
+        {
+            return Ok(SolidCacheKey {
+                path: archive_path.to_path_buf(),
+                modified_ms,
+                file_size,
+            });
         }
+        let meta =
+            fs::metadata(archive_path).map_err(|e| format!("failed to inspect archive: {e}"))?;
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let file_size = meta.len();
+        if self.stat_cache.len() > MAX_OPEN_ZIP_ARCHIVES * 4 {
+            self.stat_cache
+                .retain(|_, (ts, _, _)| now.duration_since(*ts) < ARCHIVE_STAT_CACHE_TTL);
+        }
+        self.stat_cache
+            .insert(archive_path.to_path_buf(), (now, modified_ms, file_size));
+        Ok(SolidCacheKey {
+            path: archive_path.to_path_buf(),
+            modified_ms,
+            file_size,
+        })
+    }
 
-        let file = File::open(archive_path).map_err(|e| format!("failed to open archive: {e}"))?;
-        let archive =
-            zip::ZipArchive::new(file).map_err(|e| format!("invalid zip/cbz archive: {e}"))?;
-        let handle = Arc::new(Mutex::new(archive));
+    fn checkout(&mut self, key: &SolidCacheKey) -> Option<zip::ZipArchive<File>> {
+        let pool = self.pools.get_mut(key)?;
+        let handle = pool.pop()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key.clone());
+        }
+        Some(handle)
+    }
 
-        while self.order.len() >= MAX_OPEN_ZIP_ARCHIVES {
-            if let Some(oldest) = self.order.pop_front() {
-                self.handles.remove(&oldest);
+    fn checkin(&mut self, key: SolidCacheKey, handle: zip::ZipArchive<File>) {
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        } else {
+            while self.order.len() >= MAX_OPEN_ZIP_ARCHIVES {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.pools.remove(&oldest);
+                }
             }
         }
         self.order.push_back(key.clone());
-        self.handles.insert(key, Arc::clone(&handle));
-        Ok(handle)
+        let entry = self.pools.entry(key).or_default();
+        if entry.len() < MAX_ZIP_HANDLES_PER_ARCHIVE {
+            entry.push(handle);
+        }
     }
 
     fn evict_path(&mut self, archive_path: &Path) {
         self.order.retain(|k| k.path != archive_path);
-        self.handles.retain(|k, _| k.path != archive_path);
+        self.pools.retain(|k, _| k.path != archive_path);
+        self.stat_cache.remove(archive_path);
     }
 }
 
-fn zip_handle_cache() -> &'static Mutex<ZipHandleCache> {
-    static CACHE: OnceLock<Mutex<ZipHandleCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(ZipHandleCache::default()))
+fn zip_handle_pool() -> &'static Mutex<ZipHandlePool> {
+    static POOL: OnceLock<Mutex<ZipHandlePool>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(ZipHandlePool::default()))
 }
 
-/// Drops any cached open file handle for `archive_path` (e.g. before trashing or moving).
+struct ZipHandleLease {
+    key: SolidCacheKey,
+    handle: Option<zip::ZipArchive<File>>,
+}
+
+impl Drop for ZipHandleLease {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take()
+            && let Ok(mut pool) = zip_handle_pool().lock()
+        {
+            pool.checkin(self.key.clone(), handle);
+        }
+    }
+}
+
+/// Drops any cached open file handles for `archive_path` (e.g. before trashing or moving).
 pub fn evict_zip_handle(archive_path: &Path) {
-    if let Ok(mut cache) = zip_handle_cache().lock() {
-        cache.evict_path(archive_path);
+    if let Ok(mut pool) = zip_handle_pool().lock() {
+        pool.evict_path(archive_path);
     }
 }
 
 fn read_zip_entry_bytes_inner(archive_path: &Path, entry_index: usize) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(archive_path).map_err(|e| format!("failed to inspect archive: {e}"))?;
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0);
-    let key = SolidCacheKey {
-        path: archive_path.to_path_buf(),
-        modified_ms,
-        file_size: meta.len(),
+    // 1. Resolve cache key (with short TTL stat cache) and try to check out an idle handle.
+    let (key, existing_handle) = {
+        let mut pool = zip_handle_pool()
+            .lock()
+            .map_err(|_| "zip handle pool poisoned".to_string())?;
+        let key = pool.resolve_key(archive_path)?;
+        let handle = pool.checkout(&key);
+        (key, handle)
     };
 
-    let archive_handle = {
-        let mut cache = zip_handle_cache()
-            .lock()
-            .map_err(|_| "zip handle cache poisoned".to_string())?;
-        cache.get_or_open(archive_path, key)?
+    // 2. Open outside the global pool lock so concurrent threads never block on I/O (SHI-143).
+    let archive = match existing_handle {
+        Some(h) => h,
+        None => {
+            let file =
+                File::open(archive_path).map_err(|e| format!("failed to open archive: {e}"))?;
+            zip::ZipArchive::new(file).map_err(|e| format!("invalid zip/cbz archive: {e}"))?
+        }
     };
-    let mut archive = archive_handle
-        .lock()
-        .map_err(|_| "zip archive handle poisoned".to_string())?;
+
+    let mut lease = ZipHandleLease {
+        key,
+        handle: Some(archive),
+    };
+    let archive = lease.handle.as_mut().expect("zip handle present in lease");
 
     if entry_index >= archive.len() {
         return Err("archive entry index out of bounds".to_string());
@@ -1212,5 +1271,50 @@ mod tests {
             !dest_dir.exists(),
             "rejected archive must not write anything into destination directory"
         );
+    }
+
+    #[test]
+    fn zip_handle_pool_supports_parallel_reads_and_eviction() {
+        let dir = tempdir().expect("tempdir");
+        let archive_path = dir.path().join("parallel_pool.cbz");
+        build_test_cbz(
+            &archive_path,
+            &[
+                ("001.png", b"PAGE_ONE"),
+                ("002.png", b"PAGE_TWO"),
+                ("003.png", b"PAGE_THREE"),
+                ("004.png", b"PAGE_FOUR"),
+            ],
+        );
+        let entries = inspect_archive(&archive_path).expect("inspect");
+        assert_eq!(entries.len(), 4);
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let path = archive_path.clone();
+            let idx = entry.entry_index;
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let bytes = read_zip_entry_bytes(&path, idx).expect("parallel read");
+                (i, bytes)
+            }));
+        }
+
+        for h in handles {
+            let (i, bytes) = h.join().expect("thread");
+            let expected: &[u8] = match i {
+                0 => b"PAGE_ONE",
+                1 => b"PAGE_TWO",
+                2 => b"PAGE_THREE",
+                _ => b"PAGE_FOUR",
+            };
+            assert_eq!(bytes, expected);
+        }
+
+        // Evicting drops all pooled handles so the archive file can be deleted cleanly on Windows
+        evict_zip_handle(&archive_path);
+        fs::remove_file(&archive_path).expect("remove cbz after eviction");
     }
 }
