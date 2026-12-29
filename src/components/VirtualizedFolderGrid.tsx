@@ -462,7 +462,7 @@ const FolderCard = memo(function FolderCard({
                 <img
                   key={item.imageId}
                   src={getThumbnailUrl(item.imageId, "compact", item.version)}
-                  alt={`Aperçu ${item.name}`}
+                  alt={slotIdx === 0 ? `Couverture de ${folder.name}` : ""}
                   decoding="async"
                   className="h-full w-full object-cover"
                 />
