@@ -106,6 +106,7 @@ import {
 import {
   buildReadStatusUndoBatch,
   buildSeriesList,
+  formatMissingChaptersList,
   type ReadStatusUndoBatch,
   type SeriesSummary,
 } from "./lib/series";
@@ -4941,9 +4942,25 @@ export function App() {
                   }`}
                 >
                   <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-4 pb-3">
-                    <h3 className="text-sm font-semibold text-zinc-300">
-                      Pages de « {currentFolder.name} » ({images.length})
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-zinc-300">
+                        Pages de « {currentFolder.name} » ({images.length})
+                      </h3>
+                      {currentFolder.missingPages &&
+                        currentFolder.missingPages.length > 0 && (
+                          <span
+                            data-testid="chapter-missing-pages-badge"
+                            title={`Pages manquantes : ${formatMissingChaptersList(currentFolder.missingPages)}`}
+                            className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-medium text-amber-300 ring-1 ring-amber-500/40"
+                          >
+                            {currentFolder.missingPages.length}{" "}
+                            {currentFolder.missingPages.length > 1
+                              ? "pages manquantes"
+                              : "page manquante"}{" "}
+                            ({formatMissingChaptersList(currentFolder.missingPages)})
+                          </span>
+                        )}
+                    </div>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"

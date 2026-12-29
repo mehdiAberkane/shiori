@@ -1488,6 +1488,9 @@ impl CatalogService {
                         if let Some(f) = folders_mut.iter_mut().find(|f| f.id == *folder_id) {
                             f.image_count = new_imgs.len();
                             f.cover_image_id = new_imgs.first().map(|i| i.id.to_string_id());
+                            let names: Vec<&str> =
+                                new_imgs.iter().map(|i| i.name.as_ref()).collect();
+                            f.missing_pages = detect_missing_page_numbers(&names);
                         }
                     }
                 }
@@ -3908,6 +3911,13 @@ fn prepare_scanned_library_state(
         let folder_id_arc: Arc<str> = Arc::from(dir.folder_id.as_str());
         let rel_box: Box<str> = dir.relative_path.as_str().into();
 
+        let missing_pages = if children_indices[idx].is_empty() && dir.images.len() >= 2 {
+            let names: Vec<&str> = dir.images.iter().map(|i| i.name.as_ref()).collect();
+            detect_missing_page_numbers(&names)
+        } else {
+            Vec::new()
+        };
+
         let folder_entry = FolderEntry {
             id: dir.folder_id.clone(),
             library_id: stored.id.clone(),
@@ -3923,6 +3933,7 @@ fn prepare_scanned_library_state(
             total_image_count: total_counts[idx],
             cover_image_id: covers[idx].clone(),
             cover_version: None,
+            missing_pages,
             added_at_ms: if dir.dir_added_at_ms > 0 {
                 dir.dir_added_at_ms
             } else {
@@ -4778,6 +4789,147 @@ fn scan_single_dir_flat_images_only(
         dir_added_at_ms,
         images: Arc::new(images),
     }
+}
+
+/// Extracts a positive integer page number from an image filename, ignoring
+/// non-numbered special files (covers, credits, extras), bracketed tags, and
+/// fractional bonus pages (e.g. `012.5.jpg`). Split pages like `012a.jpg` / `012b.jpg`
+/// map to `12` so they do not create false gaps (SHI-167).
+fn extract_page_number(file_name: &str) -> Option<u32> {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())?
+        .trim();
+    if stem.is_empty() {
+        return None;
+    }
+
+    // Strip [...] and (...) tags (scanlation groups, resolutions, etc.)
+    let mut cleaned = String::with_capacity(stem.len());
+    let mut bracket_depth = 0usize;
+    let mut paren_depth = 0usize;
+    for ch in stem.chars() {
+        match ch {
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            _ if bracket_depth == 0 && paren_depth == 0 => cleaned.push(ch),
+            _ => {}
+        }
+    }
+    let trimmed = cleaned.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    // Ignore non-numbered special pages (cover, credits, omake, etc.)
+    const IGNORED_KEYWORDS: &[&str] = &[
+        "cover", "credit", "credits", "thumb", "folder", "banner", "readme", "notes", "info",
+        "extra", "omake", "bonus",
+    ];
+    if IGNORED_KEYWORDS.iter().any(|kw| {
+        lower == *kw
+            || lower.starts_with(&format!("{kw}_"))
+            || lower.starts_with(&format!("{kw}-"))
+            || lower.starts_with(&format!("{kw} "))
+    }) {
+        return None;
+    }
+
+    // Find the last numeric token in `trimmed` (skipping decimal fractions like `12.5`).
+    let bytes = trimmed.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 {
+        // Allow a single trailing ASCII letter suffix on split pages (e.g. `012a`, `012b`)
+        if i == bytes.len()
+            && bytes[i - 1].is_ascii_alphabetic()
+            && i >= 2
+            && bytes[i - 2].is_ascii_digit()
+        {
+            i -= 1;
+        }
+        if bytes[i - 1].is_ascii_digit() {
+            let end = i;
+            while i > 0 && bytes[i - 1].is_ascii_digit() {
+                i -= 1;
+            }
+            let start = i;
+            // If immediately preceded by `.` or `,` with a digit before it, it's a fractional page (e.g. 12.5) -> skip
+            if start >= 2
+                && (bytes[start - 1] == b'.' || bytes[start - 1] == b',')
+                && bytes[start - 2].is_ascii_digit()
+            {
+                return None;
+            }
+            let token = &trimmed[start..end];
+            if token.len() > 6 {
+                // Likely a timestamp or random ID (e.g. 20261229) rather than a page number
+                return None;
+            }
+            let parsed = token.parse::<u32>().ok()?;
+            return (parsed > 0).then_some(parsed);
+        }
+        i -= 1;
+    }
+    None
+}
+
+/// Detects missing integer page numbers inside a chapter folder (SHI-167).
+///
+/// Guardrails to avoid false positives on unnumbered art folders or random IDs:
+/// - Requires at least 2 distinct numbered pages.
+/// - Span `max - min` must be `<= 500`.
+/// - Density `distinct_count / (max - min + 1)` must be at least 50%.
+/// - Caps returned missing list at 50 entries.
+#[must_use]
+pub fn detect_missing_page_numbers(image_names: &[&str]) -> Vec<u32> {
+    const MAX_PAGE_SPAN: u32 = 500;
+    const MAX_REPORTED_MISSING: usize = 50;
+
+    if image_names.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut numbers = HashSet::with_capacity(image_names.len());
+    let mut min_page = u32::MAX;
+    let mut max_page = 0u32;
+
+    for name in image_names {
+        if let Some(num) = extract_page_number(name) {
+            numbers.insert(num);
+            if num < min_page {
+                min_page = num;
+            }
+            if num > max_page {
+                max_page = num;
+            }
+        }
+    }
+
+    if numbers.len() < 2 || max_page <= min_page {
+        return Vec::new();
+    }
+    let span = max_page - min_page;
+    if span > MAX_PAGE_SPAN {
+        return Vec::new();
+    }
+    let expected_count = (span + 1) as usize;
+    // Require at least 50% density so sparse/random numbering never triggers false warnings.
+    if numbers.len().saturating_mul(2) < expected_count {
+        return Vec::new();
+    }
+
+    let mut missing = Vec::new();
+    for page in (min_page + 1)..max_page {
+        if !numbers.contains(&page) {
+            missing.push(page);
+            if missing.len() >= MAX_REPORTED_MISSING {
+                break;
+            }
+        }
+    }
+    missing
 }
 
 fn static_extension(ext: &str) -> &'static str {
@@ -7538,5 +7690,34 @@ mod tests {
         }
         let batch_calls = SYMLINK_METADATA_CALLS.load(Ordering::Relaxed);
         assert_eq!(batch_calls, 14);
+    }
+
+    #[test]
+    fn detect_missing_page_numbers_finds_gaps_and_ignores_bonus_or_random_ids() {
+        // Basic gap: pages 1, 2, 4, 5 -> missing 3
+        assert_eq!(
+            detect_missing_page_numbers(&["001.jpg", "002.jpg", "004.jpg", "005.jpg"]),
+            vec![3]
+        );
+        // Ignores cover/credits/bonus/fractional pages and handles split 002a/002b
+        assert_eq!(
+            detect_missing_page_numbers(&[
+                "cover.jpg",
+                "001.png",
+                "002a.png",
+                "002b.png",
+                "002.5.png",
+                "004 [Team].png",
+                "credits.png",
+            ]),
+            vec![3]
+        );
+        // Complete sequence -> empty
+        assert!(detect_missing_page_numbers(&["p01.webp", "p02.webp", "p03.webp"]).is_empty());
+        // Random/sparse IDs or timestamps -> empty (no false positives)
+        assert!(detect_missing_page_numbers(&["img_20261201.jpg", "img_20261229.jpg"]).is_empty());
+        assert!(
+            detect_missing_page_numbers(&["art_1.png", "art_50.png", "art_120.png"]).is_empty()
+        );
     }
 }

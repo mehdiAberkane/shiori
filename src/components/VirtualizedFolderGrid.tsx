@@ -1,10 +1,17 @@
 import { memo, useCallback } from "react";
-import { CheckCircle2, Folder, Image as ImageIcon, Star } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Folder,
+  Image as ImageIcon,
+  Star,
+} from "lucide-react";
 import { getFolderViewMetrics } from "../lib/folderViewModes";
 import {
   computeProgressPercent,
   getFolderReadingStatus,
 } from "../lib/readingProgress";
+import { formatMissingChaptersList } from "../lib/series";
 import { getThumbnailUrl } from "../services/backend";
 import type {
   FolderEntry,
@@ -381,6 +388,20 @@ const FolderCard = memo(function FolderCard({
             className="absolute bottom-2 left-2 rounded-md bg-emerald-500/95 px-2 py-0.5 text-[10px] font-semibold text-zinc-950 shadow"
           >
             Nouveau
+          </span>
+        )}
+
+        {folder.missingPages && folder.missingPages.length > 0 && (
+          <span
+            data-testid="folder-missing-pages-badge"
+            title={`Pages manquantes : ${formatMissingChaptersList(folder.missingPages)}`}
+            className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-amber-500/95 px-2 py-0.5 text-[10px] font-semibold text-zinc-950 shadow"
+          >
+            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+            {folder.missingPages.length}{" "}
+            {folder.missingPages.length > 1
+              ? "pages manquantes"
+              : "page manquante"}
           </span>
         )}
 
