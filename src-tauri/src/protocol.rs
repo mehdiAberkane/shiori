@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::archives::read_archive_entry_bytes;
 use crate::catalog::{AccessError, CatalogService};
-use crate::thumb_queue::ThumbnailQueue;
+use crate::thumb_queue::{QueuePriority, ThumbnailQueue};
 use crate::thumbnails::{
     MAX_SOURCE_IMAGE_BYTES, ThumbnailSize, cache_stem_for, generate_view_variant_bytes,
     generate_view_variant_from_bytes, get_or_create_thumbnail_from_bytes,
@@ -279,9 +279,10 @@ pub fn handle_protocol_request_with_headers(
             let (cancel, _token_guard) =
                 catalog.thumb_queue().register_view_token(&record.image_id);
 
-            match catalog.thumb_queue().run_deduplicated(
+            match catalog.thumb_queue().run_deduplicated_with_priority(
                 &cache_key,
                 estimated_bytes,
+                QueuePriority::View,
                 &cancel,
                 || {
                     let variant = if let Some(entry_idx) = record.archive_entry_index {
@@ -396,9 +397,10 @@ pub fn handle_protocol_request_with_headers(
             let (cancel, _thumb_guard) =
                 catalog.thumb_queue().register_thumb_token(&record.image_id);
 
-            match catalog.thumb_queue().run_deduplicated(
+            match catalog.thumb_queue().run_deduplicated_with_priority(
                 &cache_key,
                 estimated_bytes,
+                QueuePriority::VisibleThumb,
                 &cancel,
                 || {
                     if let Some(entry_idx) = record.archive_entry_index {
