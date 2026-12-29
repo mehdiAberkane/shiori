@@ -348,8 +348,9 @@ pub fn handle_protocol_request_with_headers(
 
             let cache_control =
                 cache_control_for_version(query_version, record.modified_ms, record.size_bytes);
+            let thumb_cache_id = record.thumb_cache_identity();
             let cache_key = cache_stem_for(
-                &record.image_id,
+                &thumb_cache_id,
                 record.size_bytes,
                 record.modified_ms,
                 thumb_size,
@@ -368,7 +369,7 @@ pub fn handle_protocol_request_with_headers(
             // Disk cache hits bypass both symlink verification and the generation queue
             if let Some((bytes, mime)) = try_read_cached_thumbnail(
                 &lib_cache,
-                &record.image_id,
+                &thumb_cache_id,
                 record.size_bytes,
                 record.modified_ms,
                 thumb_size,
@@ -416,7 +417,7 @@ pub fn handle_protocol_request_with_headers(
                         }
                         get_or_create_thumbnail_from_bytes(
                             &lib_cache,
-                            &record.image_id,
+                            &thumb_cache_id,
                             &raw,
                             record.extension,
                             record.size_bytes,
@@ -426,7 +427,7 @@ pub fn handle_protocol_request_with_headers(
                     } else {
                         get_or_create_thumbnail_sized(
                             &lib_cache,
-                            &record.image_id,
+                            &thumb_cache_id,
                             &record.absolute_path,
                             record.extension,
                             record.size_bytes,
