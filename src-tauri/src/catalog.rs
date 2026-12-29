@@ -2247,6 +2247,52 @@ impl CatalogService {
 
     /// Lazily inspects a single GIF image (e.g. during thumbnail generation) and memoizes
     /// the animation flag in the in-memory index.
+    /// Records decoded image dimensions `(width, height)` into the in-memory index
+    /// (typically for archive entries whose dimensions are discovered on first read) and
+    /// schedules a coalesced index save (SHI-146).
+    pub fn record_image_dimensions(&self, image_id: &str, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let compact_id = CompactImageId::from_str_id(image_id);
+        let dirty_library_id = {
+            let mut guard = self.state.write().expect("catalog state poisoned");
+            let Some(loc) = guard.images_by_id.get(&compact_id).cloned() else {
+                return;
+            };
+            let mut updated = false;
+            if let Some(entries_arc) = guard.images_by_folder.get_mut(loc.folder_id.as_ref()) {
+                if let Some(existing) = entries_arc.get(loc.index)
+                    && existing.width == Some(width)
+                    && existing.height == Some(height)
+                    && existing.dims_checked
+                {
+                    return;
+                }
+                let entries = Arc::make_mut(entries_arc);
+                if let Some(entry) = entries.get_mut(loc.index)
+                    && entry.id == compact_id
+                {
+                    entry.width = Some(width);
+                    entry.height = Some(height);
+                    entry.dims_checked = true;
+                    updated = true;
+                }
+            }
+            if updated {
+                guard
+                    .folder_disk_meta
+                    .get(loc.folder_id.as_ref())
+                    .map(|m| m.library_id.to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(lib_id) = dirty_library_id {
+            self.mark_library_index_dirty(&lib_id);
+        }
+    }
+
     pub fn ensure_gif_animated_checked(&self, image_id: &str, absolute_path: &Path) {
         let compact_id = CompactImageId::from_str_id(image_id);
         let locator = {

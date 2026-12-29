@@ -779,6 +779,21 @@ pub fn safe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     .flatten()
 }
 
+/// Reads image dimensions from an in-memory buffer (e.g. a decompressed CBZ/7z entry)
+/// without decoding pixel data (SHI-146).
+#[must_use]
+pub fn safe_image_dimensions_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    catch_unwind(AssertUnwindSafe(|| {
+        image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    }))
+    .ok()
+    .flatten()
+}
+
 pub fn build_decoder_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DECODE_DIMENSION);
