@@ -104,6 +104,7 @@ import {
   saveReadingLog,
 } from "./lib/readingStats";
 import {
+  buildMissingChaptersByFolderMap,
   buildReadStatusUndoBatch,
   buildSeriesList,
   formatMissingChaptersList,
@@ -3557,6 +3558,10 @@ export function App() {
     () => (seriesOpen ? buildSeriesList(folders, progressByFolder) : []),
     [seriesOpen, folders, progressByFolder],
   );
+  const missingChaptersByFolder = useMemo(
+    () => buildMissingChaptersByFolderMap(folderIndex.childrenByParent),
+    [folderIndex.childrenByParent],
+  );
 
   const handleMarkSeriesReadStatus = useCallback(
     async (series: SeriesSummary, markRead: boolean) => {
@@ -4473,6 +4478,7 @@ export function App() {
         currentFolderId={currentFolder?.id ?? null}
         selectedFolderIds={folderSelection.selectedIds}
         recentlyOpenedIds={recentlyOpenedIds}
+        missingChaptersByFolder={missingChaptersByFolder}
         expandedIds={expandedIds}
         onAddLibrary={onAddLibraryClick}
         onSelectLibrary={onSelectLibraryClick}
@@ -4859,6 +4865,7 @@ export function App() {
                         progressByFolder={progressByFolder}
                         favoriteIds={favoriteIds}
                         newFolderIds={currentLibraryNewFolderIds}
+                        missingChaptersByFolder={missingChaptersByFolder}
                         gridDensity={appSettings.gridDensity}
                         viewMode={appSettings.folderViewMode}
                         scrollKey={folderScrollKey}

@@ -1,6 +1,13 @@
 import { memo, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+} from "lucide-react";
 import type { FolderIndex } from "../lib/explorer";
+import { formatMissingChaptersList } from "../lib/series";
 import type { FolderEntry } from "../types/catalog";
 
 interface FolderTreeProps {
@@ -8,6 +15,7 @@ interface FolderTreeProps {
   currentFolderId: string | null;
   selectedFolderIds?: ReadonlySet<string>;
   recentlyOpenedIds?: ReadonlySet<string>;
+  missingChaptersByFolder?: ReadonlyMap<string, number[]>;
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (
@@ -29,6 +37,7 @@ interface TreeBranchProps {
   currentFolderId: string | null;
   selectedFolderIds?: ReadonlySet<string>;
   recentlyOpenedIds?: ReadonlySet<string>;
+  missingChaptersByFolder?: ReadonlyMap<string, number[]>;
   expandedIds: Set<string>;
   onToggleExpand: (folderId: string) => void;
   onSelectFolder: (
@@ -48,6 +57,7 @@ const TreeBranch = memo(function TreeBranch({
   currentFolderId,
   selectedFolderIds,
   recentlyOpenedIds,
+  missingChaptersByFolder,
   expandedIds,
   onToggleExpand,
   onSelectFolder,
@@ -61,6 +71,7 @@ const TreeBranch = memo(function TreeBranch({
   const isSelected = selectedFolderIds?.has(folder.id) ?? false;
   const isRecentlyOpened =
     folder.parentId !== null && (recentlyOpenedIds?.has(folder.id) ?? false);
+  const missingChapters = missingChaptersByFolder?.get(folder.id);
   const shownChildren = isExpanded ? children.slice(0, visibleLimit) : [];
   const remaining = children.length - shownChildren.length;
 
@@ -129,6 +140,16 @@ const TreeBranch = memo(function TreeBranch({
               className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
             />
           )}
+          {missingChapters && missingChapters.length > 0 && (
+            <span
+              data-testid="tree-missing-chapters-badge"
+              title={`Chapitres manquants : ${formatMissingChaptersList(missingChapters)}`}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300"
+            >
+              <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
+              {missingChapters.length}
+            </span>
+          )}
           <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
             {folder.totalImageCount}
           </span>
@@ -146,6 +167,7 @@ const TreeBranch = memo(function TreeBranch({
               currentFolderId={currentFolderId}
               selectedFolderIds={selectedFolderIds}
               recentlyOpenedIds={recentlyOpenedIds}
+              missingChaptersByFolder={missingChaptersByFolder}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               onSelectFolder={onSelectFolder}
@@ -174,6 +196,7 @@ export const FolderTree = memo(function FolderTree({
   currentFolderId,
   selectedFolderIds,
   recentlyOpenedIds,
+  missingChaptersByFolder,
   expandedIds,
   onToggleExpand,
   onSelectFolder,
@@ -196,6 +219,7 @@ export const FolderTree = memo(function FolderTree({
           currentFolderId={currentFolderId}
           selectedFolderIds={selectedFolderIds}
           recentlyOpenedIds={recentlyOpenedIds}
+          missingChaptersByFolder={missingChaptersByFolder}
           expandedIds={expandedIds}
           onToggleExpand={onToggleExpand}
           onSelectFolder={onSelectFolder}
