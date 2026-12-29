@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -19,11 +21,40 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { BookmarksModal } from "./components/BookmarksModal";
-import {
-  ReadingQueueModal,
-  type QueuedFolderItem,
-} from "./components/ReadingQueueModal";
+import type { QueuedFolderItem } from "./components/ReadingQueueModal";
+const BookmarksModal = lazy(() =>
+  import("./components/BookmarksModal").then((m) => ({
+    default: m.BookmarksModal,
+  })),
+);
+const ReadingQueueModal = lazy(() =>
+  import("./components/ReadingQueueModal").then((m) => ({
+    default: m.ReadingQueueModal,
+  })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  })),
+);
+const DuplicatesView = lazy(() =>
+  import("./components/DuplicatesView").then((m) => ({
+    default: m.DuplicatesView,
+  })),
+);
+const StatsView = lazy(() =>
+  import("./components/StatsView").then((m) => ({ default: m.StatsView })),
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  })),
+);
+const ShortcutsHelpModal = lazy(() =>
+  import("./components/ShortcutsHelpModal").then((m) => ({
+    default: m.ShortcutsHelpModal,
+  })),
+);
 import {
   DEFAULT_FOLDER_IMAGES_CACHE_CAPACITY,
   FolderImagesLruCache,
@@ -36,7 +67,6 @@ import {
   resolveNextQueuedFolderId,
 } from "./lib/readingQueue";
 import { getWindowFullscreen, setWindowFullscreen } from "./services/window";
-import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerToolbar } from "./components/ExplorerToolbar";
 import { FolderMetadataBar } from "./components/FolderMetadataBar";
 import { HomeView } from "./components/HomeView";
@@ -53,13 +83,11 @@ import {
   ImageViewer,
   type ViewerSessionState,
 } from "./components/ImageViewer";
-import { DuplicatesView } from "./components/DuplicatesView";
 import {
   LibrarySidebar,
   type LibrarySyncStatus,
 } from "./components/LibrarySidebar";
 import { SeriesView } from "./components/SeriesView";
-import { StatsView } from "./components/StatsView";
 import {
   MAX_PAGE_DWELL_MS,
   type ReadingLogEntry,
@@ -86,8 +114,6 @@ import {
   saveSavedFilters,
   upsertSavedFilter,
 } from "./lib/folderFilters";
-import { SettingsModal } from "./components/SettingsModal";
-import { ShortcutsHelpModal } from "./components/ShortcutsHelpModal";
 import {
   type ShortcutMap,
   loadCustomShortcuts,
@@ -4681,22 +4707,26 @@ export function App() {
               onDismissUndo={() => setSeriesUndoBatch(null)}
             />
           ) : duplicatesOpen ? (
-            <DuplicatesView
-              groups={duplicateGroups}
-              scanning={duplicatesScanning}
-              scopeAllLibraries={duplicatesAllLibs}
-              onToggleScope={handleToggleDuplicatesScope}
-              onRescan={() => void runDuplicateScan(duplicatesAllLibs)}
-              onOpenItem={handleOpenDuplicateItem}
-              onConfirmTrashItem={(item) => void handleTrashDuplicateItem(item)}
-              onClose={() => setDuplicatesOpen(false)}
-            />
+            <Suspense fallback={null}>
+              <DuplicatesView
+                groups={duplicateGroups}
+                scanning={duplicatesScanning}
+                scopeAllLibraries={duplicatesAllLibs}
+                onToggleScope={handleToggleDuplicatesScope}
+                onRescan={() => void runDuplicateScan(duplicatesAllLibs)}
+                onOpenItem={handleOpenDuplicateItem}
+                onConfirmTrashItem={(item) => void handleTrashDuplicateItem(item)}
+                onClose={() => setDuplicatesOpen(false)}
+              />
+            </Suspense>
           ) : statsOpen && readingStats ? (
-            <StatsView
-              stats={readingStats}
-              onClearStats={handleClearReadingStats}
-              onClose={() => setStatsOpen(false)}
-            />
+            <Suspense fallback={null}>
+              <StatsView
+                stats={readingStats}
+                onClearStats={handleClearReadingStats}
+                onClose={() => setStatsOpen(false)}
+              />
+            </Suspense>
           ) : folders.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center text-zinc-500">
               <FolderOpen
@@ -5013,77 +5043,93 @@ export function App() {
         />
       )}
 
-      <CommandPalette
-        open={paletteOpen}
-        folders={globalFolders}
-        recentFolderIds={recentFolderIds}
-        canResumeLastReading={mostRecentProgress !== null}
-        onClose={() => setPaletteOpen(false)}
-        onSelectFolder={handleSelectGlobalFolder}
-        onSelectImage={handleSelectGlobalImage}
-        onSearchImages={handleSearchPaletteImages}
-        onResumeLastReading={handleResumeLastReading}
-        onOpenRandomFolder={handleOpenRandomFolder}
-        onAddLibrary={onAddLibraryClick}
-        onOpenSettings={handleOpenSettings}
-        onChangeDefaultReadingMode={handleChangeDefaultReadingMode}
-        onOpenShortcutsHelp={() => setShortcutsOpen(true)}
-        savedFilters={savedFilters}
-        onApplySavedFilter={handleApplySavedFilter}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            folders={globalFolders}
+            recentFolderIds={recentFolderIds}
+            canResumeLastReading={mostRecentProgress !== null}
+            onClose={() => setPaletteOpen(false)}
+            onSelectFolder={handleSelectGlobalFolder}
+            onSelectImage={handleSelectGlobalImage}
+            onSearchImages={handleSearchPaletteImages}
+            onResumeLastReading={handleResumeLastReading}
+            onOpenRandomFolder={handleOpenRandomFolder}
+            onAddLibrary={onAddLibraryClick}
+            onOpenSettings={handleOpenSettings}
+            onChangeDefaultReadingMode={handleChangeDefaultReadingMode}
+            onOpenShortcutsHelp={() => setShortcutsOpen(true)}
+            savedFilters={savedFilters}
+            onApplySavedFilter={handleApplySavedFilter}
+          />
+        </Suspense>
+      )}
 
-      <ShortcutsHelpModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-        customShortcuts={customShortcuts}
-      />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsHelpModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+            customShortcuts={customShortcuts}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        open={settingsOpen}
-        info={info}
-        settings={appSettings}
-        cacheStats={cacheStats}
-        clearingCache={clearingCache}
-        checkingUpdate={checkingUpdate}
-        quickCopyDestination={quickCopyDestination}
-        onClose={() => setSettingsOpen(false)}
-        onUpdateSettings={handleUpdateSettings}
-        onResetSettings={handleResetSettings}
-        onClearCache={handleClearThumbnailCache}
-        onCheckUpdate={onCheckUpdateClick}
-        onPickQuickCopyDestination={handlePickQuickCopyDestination}
-        onClearQuickCopyDestination={handleClearQuickCopyDestination}
-        onExportReadingData={() => void handleExportReadingData()}
-        onImportReadingData={() => void handleImportReadingData()}
-        backupFeedback={backupFeedback}
-        errorMessage={settingsOpen ? errorMessage : null}
-        onDismissError={() => setErrorMessage(null)}
-        customShortcuts={customShortcuts}
-        onUpdateCustomShortcuts={handleUpdateCustomShortcuts}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            info={info}
+            settings={appSettings}
+            cacheStats={cacheStats}
+            clearingCache={clearingCache}
+            checkingUpdate={checkingUpdate}
+            quickCopyDestination={quickCopyDestination}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={handleUpdateSettings}
+            onResetSettings={handleResetSettings}
+            onClearCache={handleClearThumbnailCache}
+            onCheckUpdate={onCheckUpdateClick}
+            onPickQuickCopyDestination={handlePickQuickCopyDestination}
+            onClearQuickCopyDestination={handleClearQuickCopyDestination}
+            onExportReadingData={() => void handleExportReadingData()}
+            onImportReadingData={() => void handleImportReadingData()}
+            backupFeedback={backupFeedback}
+            errorMessage={settingsOpen ? errorMessage : null}
+            onDismissError={() => setErrorMessage(null)}
+            customShortcuts={customShortcuts}
+            onUpdateCustomShortcuts={handleUpdateCustomShortcuts}
+          />
+        </Suspense>
+      )}
 
       {readingQueueOpen && (
-        <ReadingQueueModal
-          items={queuedFolderItems}
-          onClose={() => setReadingQueueOpen(false)}
-          onStartQueue={handleStartReadingQueue}
-          onPlayItem={handlePlayQueuedFolder}
-          onMoveItem={handleMoveQueueItem}
-          onReorderItem={handleReorderQueueItem}
-          onRemoveItem={handleRemoveFromQueue}
-          onClearQueue={handleClearReadingQueue}
-        />
+        <Suspense fallback={null}>
+          <ReadingQueueModal
+            items={queuedFolderItems}
+            onClose={() => setReadingQueueOpen(false)}
+            onStartQueue={handleStartReadingQueue}
+            onPlayItem={handlePlayQueuedFolder}
+            onMoveItem={handleMoveQueueItem}
+            onReorderItem={handleReorderQueueItem}
+            onRemoveItem={handleRemoveFromQueue}
+            onClearQueue={handleClearReadingQueue}
+          />
+        </Suspense>
       )}
 
       {bookmarksOpen && (
-        <BookmarksModal
-          bookmarks={bookmarks}
-          onClose={() => setBookmarksOpen(false)}
-          onOpenBookmark={handleOpenBookmark}
-          onRemoveBookmark={(folderId, pageIndex) =>
-            void handleRemoveBookmark(folderId, pageIndex)
-          }
-        />
+        <Suspense fallback={null}>
+          <BookmarksModal
+            bookmarks={bookmarks}
+            onClose={() => setBookmarksOpen(false)}
+            onOpenBookmark={handleOpenBookmark}
+            onRemoveBookmark={(folderId, pageIndex) =>
+              void handleRemoveBookmark(folderId, pageIndex)
+            }
+          />
+        </Suspense>
       )}
 
       {viewerPageIndex !== null && currentFolder && images.length > 0 && (
