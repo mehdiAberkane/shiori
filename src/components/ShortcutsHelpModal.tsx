@@ -48,6 +48,7 @@ export function ShortcutsHelpModal({
       label: def.label,
     })),
     { keys: "1 / 2 / 3 / 4", label: "Ajuster : Écran, Largeur, Hauteur, 1:1" },
+    { keys: "I", label: "Afficher / masquer les détails de l'image" },
     { keys: "Ctrl + Molette", label: "Zoom libre centré sur le pointeur" },
     { keys: "Échap", label: "Quitter le plein écran puis fermer la visionneuse" },
   ];

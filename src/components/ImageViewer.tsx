@@ -10,6 +10,7 @@ import {
   Columns2,
   Film,
   GalleryVertical,
+  Info,
   LayoutGrid,
   Maximize2,
   Minimize2,
@@ -81,9 +82,18 @@ import {
   DEFAULT_CLICK_ZONE_WIDTH_PERCENT,
   resolveClickZoneAction,
 } from "../lib/viewerClickZones";
-import { computeTargetDisplayWidth } from "../lib/viewerScale";
+import {
+  computeTargetDisplayWidth,
+  describeServedImageTier,
+  formatImageFileSize,
+  scalingFilterToCssImageRendering,
+} from "../lib/viewerScale";
 import { getWindowFullscreen, setWindowFullscreen } from "../services/window";
-import type { ImageEntry, PageBookmark } from "../types/catalog";
+import type {
+  ImageEntry,
+  ImageScalingFilter,
+  PageBookmark,
+} from "../types/catalog";
 import { AnimatedGifCanvas } from "./AnimatedGifCanvas";
 import {
   AUTOSCROLL_SPEED_STEP,
@@ -97,6 +107,7 @@ export interface ViewerSessionState {
   readingDirection: ReadingDirection;
   fitMode: FitMode;
   isolateCover: boolean;
+  scalingFilter: ImageScalingFilter;
   webtoonAutoScrollActive: boolean;
   webtoonAutoScrollSpeed: number;
   webtoonAutoAdvance: boolean;
@@ -117,6 +128,7 @@ interface ImageViewerProps {
   defaultReadingDirection?: ReadingDirection;
   defaultFitMode?: FitMode;
   defaultIsolateCover?: boolean;
+  defaultScalingFilter?: ImageScalingFilter;
   defaultOpenFullscreen?: boolean;
   clickZonesEnabled?: boolean;
   clickZoneWidthPercent?: number;
@@ -148,6 +160,15 @@ const READING_MODE_OPTIONS: ReadonlyArray<{ mode: ReadingMode; label: string }> 
   { mode: "single", label: "Simple" },
   { mode: "double", label: "Double" },
   { mode: "webtoon", label: "Webtoon" },
+];
+
+const SCALING_FILTER_OPTIONS: ReadonlyArray<{
+  value: ImageScalingFilter;
+  label: string;
+}> = [
+  { value: "smooth", label: "Lisse" },
+  { value: "crisp", label: "Net" },
+  { value: "pixelated", label: "Pixelisé" },
 ];
 
 function getImageClassForFit(mode: FitMode): string {
@@ -191,6 +212,7 @@ export function ImageViewer({
   defaultReadingDirection = "rtl",
   defaultFitMode = "contain",
   defaultIsolateCover = true,
+  defaultScalingFilter = "smooth",
   defaultOpenFullscreen = false,
   clickZonesEnabled = true,
   clickZoneWidthPercent = DEFAULT_CLICK_ZONE_WIDTH_PERCENT,
@@ -214,7 +236,10 @@ export function ImageViewer({
     defaultReadingDirection,
   );
   const [isolateCover, setIsolateCover] = useState(defaultIsolateCover);
+  const [scalingFilter, setScalingFilter] =
+    useState<ImageScalingFilter>(defaultScalingFilter);
   const [fitMode, setFitMode] = useState<FitMode>(defaultFitMode);
+  const [imageInfoOpen, setImageInfoOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const chromeHiddenManuallyRef = useRef(false);
@@ -269,6 +294,7 @@ export function ImageViewer({
       readingDirection,
       fitMode,
       isolateCover,
+      scalingFilter,
       webtoonAutoScrollActive,
       webtoonAutoScrollSpeed,
       webtoonAutoAdvance,
@@ -279,6 +305,7 @@ export function ImageViewer({
     onSessionChange,
     readingDirection,
     readingMode,
+    scalingFilter,
     webtoonAutoAdvance,
     webtoonAutoScrollActive,
     webtoonAutoScrollSpeed,
@@ -834,6 +861,9 @@ export function ImageViewer({
           break;
         case "toggle-comfort-panel":
           setComfortOpen((prev) => !prev);
+          break;
+        case "toggle-image-info":
+          setImageInfoOpen((prev) => !prev);
           break;
         case "toggle-margin-crop":
           updateComfort((prev) => ({
@@ -1458,6 +1488,22 @@ export function ImageViewer({
 
           <button
             type="button"
+            aria-pressed={imageInfoOpen}
+            aria-label="Détails de l'image"
+            title="Afficher / masquer les détails de l'image (I)"
+            onClick={() => setImageInfoOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              imageInfoOpen
+                ? "border-sky-500/70 bg-sky-500/20 text-sky-200"
+                : "border-zinc-700/80 bg-zinc-900/90 text-zinc-100 hover:border-zinc-500 hover:text-white"
+            }`}
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Détails</span>
+          </button>
+
+          <button
+            type="button"
             aria-expanded={comfortOpen}
             aria-label="Confort de lecture"
             title="Confort de lecture : marges, luminosité, mode nuit (C)"
@@ -1600,13 +1646,132 @@ export function ImageViewer({
                 className="h-1.5 w-full cursor-pointer accent-amber-500"
               />
             </label>
+            <div className="border-t border-zinc-800 pt-3">
+              <div className="mb-1.5 flex items-center justify-between text-[11px] text-zinc-400">
+                <span>Rendu à l&apos;agrandissement (série)</span>
+              </div>
+              <div
+                role="group"
+                aria-label="Rendu à l'agrandissement"
+                className="grid grid-cols-3 gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 p-0.5"
+              >
+                {SCALING_FILTER_OPTIONS.map((opt) => {
+                  const active = scalingFilter === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setScalingFilter(opt.value)}
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                        active
+                          ? "bg-rose-600 text-white"
+                          : "text-zinc-300 hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
       )}
 
+      {imageInfoOpen && currentImage && (() => {
+        const tierInfo = describeServedImageTier(
+          currentImage,
+          fitMode,
+          readingMode,
+          viewportSize.width,
+          viewportSize.height,
+          viewportSize.dpr,
+        );
+        const isCurrentLoaded =
+          readingMode === "webtoon" || pageIndex === renderedPageIndex;
+        const isOriginalLoaded = tierInfo.kind === "original" && isCurrentLoaded;
+        const scalingLabel =
+          SCALING_FILTER_OPTIONS.find((opt) => opt.value === scalingFilter)
+            ?.label ?? "Lisse";
+        return (
+          <aside
+            data-testid="viewer-image-info-hud"
+            aria-label="Détails de l'image"
+            className="absolute top-14 left-4 z-30 w-72 rounded-xl border border-zinc-700/90 bg-zinc-950/92 p-3.5 text-xs text-zinc-200 shadow-2xl backdrop-blur-md"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="truncate font-semibold text-white" title={currentImage.name}>
+                {currentImage.name}
+              </span>
+              {isOriginalLoaded ? (
+                <span
+                  data-testid="image-info-original-badge"
+                  className="shrink-0 rounded-full border border-emerald-500/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200"
+                >
+                  Original chargé
+                </span>
+              ) : tierInfo.kind === "original" ? (
+                <span className="shrink-0 rounded-full border border-zinc-600 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
+                  Chargement…
+                </span>
+              ) : (
+                <span
+                  data-testid="image-info-variant-badge"
+                  className="shrink-0 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200"
+                >
+                  Variante réduite
+                </span>
+              )}
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px]">
+              <dt className="text-zinc-400">Dimensions</dt>
+              <dd className="text-right font-medium text-zinc-100 tabular-nums">
+                {currentImage.width && currentImage.height
+                  ? `${currentImage.width} × ${currentImage.height} px`
+                  : "Inconnues"}
+              </dd>
+              <dt className="text-zinc-400">Poids</dt>
+              <dd className="text-right font-medium text-zinc-100 tabular-nums">
+                {formatImageFileSize(currentImage.sizeBytes)}
+              </dd>
+              <dt className="text-zinc-400">Format</dt>
+              <dd className="text-right font-medium text-zinc-100">
+                {currentImage.extension.toUpperCase()}
+                {currentImage.isAnimatedGif ? " (GIF animé)" : ""}
+              </dd>
+              <dt className="text-zinc-400">Palier servi</dt>
+              <dd className="text-right font-medium text-zinc-100">
+                {tierInfo.kind === "original"
+                  ? tierInfo.reason === "actual"
+                    ? "Original (1:1)"
+                    : tierInfo.reason === "gif"
+                      ? "Original (GIF animé)"
+                      : `Original (≤ ${tierInfo.tierWidthPx} px)`
+                  : `Variante réduite (${tierInfo.tierWidthPx} px)`}
+              </dd>
+              <dt className="text-zinc-400">Agrandissement</dt>
+              <dd className="text-right font-medium text-zinc-100">
+                {scalingLabel}
+              </dd>
+            </dl>
+            {tierInfo.kind === "variant" && readingMode !== "webtoon" && (
+              <button
+                type="button"
+                onClick={() => setFitMode("actual")}
+                className="mt-2.5 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-rose-500/60 hover:text-white"
+              >
+                Charger l&apos;original (1:1)
+              </button>
+            )}
+          </aside>
+        );
+      })()}
+
       {readingMode === "webtoon" ? (
         <div
           data-testid="viewer-webtoon-stage"
+          data-scaling-filter={scalingFilter}
           onClick={handleStageClick}
           className="relative flex-1 overflow-hidden"
           style={comfortFilter ? { filter: comfortFilter } : undefined}
@@ -1616,6 +1781,7 @@ export function ImageViewer({
             images={images}
             jumpTarget={webtoonJump}
             fullWidth={fitMode === "width"}
+            scalingFilter={scalingFilter}
             onActivePageChange={setPageIndex}
             onDoubleClick={() => void toggleFullscreen()}
             autoScrollActive={webtoonAutoScrollActive}
@@ -1648,6 +1814,7 @@ export function ImageViewer({
             data-testid="viewer-zoom-layer"
             data-night-mode={comfort.nightMode ? "true" : "false"}
             data-auto-crop={comfort.autoCropMargins ? "true" : "false"}
+            data-scaling-filter={scalingFilter}
             style={{
               ...(comfort.autoCropMargins
                 ? buildCropStyle(cropByImageId[currentImage.id])
@@ -1679,6 +1846,10 @@ export function ImageViewer({
                       decoding="async"
                       fetchPriority="high"
                       draggable={false}
+                      style={{
+                        imageRendering:
+                          scalingFilterToCssImageRendering(scalingFilter),
+                      }}
                       className={
                         isPair
                           ? "max-h-full max-w-[50%] object-contain select-none"
@@ -1712,6 +1883,10 @@ export function ImageViewer({
                   decoding="async"
                   fetchPriority="high"
                   draggable={false}
+                  style={{
+                    imageRendering:
+                      scalingFilterToCssImageRendering(scalingFilter),
+                  }}
                   className={getImageClassForFit(fitMode)}
                 />
               ) : (
@@ -1722,6 +1897,10 @@ export function ImageViewer({
                   decoding="async"
                   fetchPriority="high"
                   draggable={false}
+                  style={{
+                    imageRendering:
+                      scalingFilterToCssImageRendering(scalingFilter),
+                  }}
                   className={getImageClassForFit(fitMode)}
                 />
               )
@@ -1738,6 +1917,7 @@ export function ImageViewer({
                 height: "220px",
                 backgroundImage: `url("${resolveDisplayUrl(renderedImage)}")`,
                 backgroundRepeat: "no-repeat",
+                imageRendering: scalingFilterToCssImageRendering(scalingFilter),
                 willChange: "transform, background-position",
               }}
               className="pointer-events-none absolute top-0 left-0 z-30 rounded-full border-2 border-rose-400/90 bg-black shadow-2xl ring-2 ring-black/60"

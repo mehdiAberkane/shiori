@@ -108,6 +108,7 @@ export function findShortcutConflict(
 const RESERVED_FIXED_VIEWER_KEYS: Readonly<Record<string, string>> = {
   n: "Mode nuit",
   c: "Rognage automatique des marges",
+  i: "Détails de l'image",
   m: "Mode de rognage",
   d: "Sens de lecture (RTL / LTR)",
   a: "Défilement automatique Webtoon",
