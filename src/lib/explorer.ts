@@ -243,9 +243,13 @@ export function computeVirtualWindow(params: {
   viewportHeight: number;
   scrollTop: number;
   overscanRows?: number;
+  overscanBefore?: number;
+  overscanAfter?: number;
 }): VirtualWindow {
   const columns = Math.max(1, params.columns);
   const overscan = params.overscanRows ?? 2;
+  const overscanBefore = params.overscanBefore ?? overscan;
+  const overscanAfter = params.overscanAfter ?? overscan;
   const totalRows = Math.ceil(params.itemCount / columns);
   const totalHeight = totalRows * params.rowHeight;
 
@@ -263,11 +267,18 @@ export function computeVirtualWindow(params: {
 
   const safeScrollTop = Math.max(0, params.scrollTop);
   const safeViewport = Math.max(params.rowHeight, params.viewportHeight);
-  const firstVisibleRow = Math.floor(safeScrollTop / params.rowHeight);
   const visibleRowCount = Math.ceil(safeViewport / params.rowHeight);
+  const maxFirstRow = Math.max(0, totalRows - visibleRowCount);
+  const firstVisibleRow = Math.min(
+    maxFirstRow,
+    Math.floor(safeScrollTop / params.rowHeight),
+  );
 
-  const startRow = Math.max(0, firstVisibleRow - overscan);
-  const endRow = Math.min(totalRows, firstVisibleRow + visibleRowCount + overscan);
+  const startRow = Math.max(0, firstVisibleRow - overscanBefore);
+  const endRow = Math.min(
+    totalRows,
+    firstVisibleRow + visibleRowCount + overscanAfter,
+  );
   const startIndex = startRow * columns;
   const endIndex = Math.min(params.itemCount, endRow * columns);
 
